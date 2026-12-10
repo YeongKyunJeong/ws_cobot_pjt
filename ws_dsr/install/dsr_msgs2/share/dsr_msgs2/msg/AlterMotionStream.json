@@ -1,0 +1,26 @@
+{
+  "type_description_msg": {
+    "type_description": {
+      "type_name": "dsr_msgs2/msg/AlterMotionStream",
+      "fields": [
+        {
+          "name": "pos",
+          "type": {
+            "type_id": 59,
+            "capacity": 6,
+            "string_capacity": 0,
+            "nested_type_name": ""
+          },
+          "default_value": ""
+        }
+      ]
+    },
+    "referenced_type_descriptions": []
+  },
+  "type_hashes": [
+    {
+      "type_name": "dsr_msgs2/msg/AlterMotionStream",
+      "hash_string": "RIHS01_9e9f78b1c3f16617ae6490c9b03328894a2356d8f0b76803bcf4428c213ff04d"
+    }
+  ]
+}

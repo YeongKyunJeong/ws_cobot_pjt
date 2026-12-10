@@ -1,0 +1,46 @@
+{
+  "type_description_msg": {
+    "type_description": {
+      "type_name": "onrobot_rg_msgs/msg/OnRobotRGOutput",
+      "fields": [
+        {
+          "name": "rgfr",
+          "type": {
+            "type_id": 5,
+            "capacity": 0,
+            "string_capacity": 0,
+            "nested_type_name": ""
+          },
+          "default_value": ""
+        },
+        {
+          "name": "rgwd",
+          "type": {
+            "type_id": 5,
+            "capacity": 0,
+            "string_capacity": 0,
+            "nested_type_name": ""
+          },
+          "default_value": ""
+        },
+        {
+          "name": "rctr",
+          "type": {
+            "type_id": 3,
+            "capacity": 0,
+            "string_capacity": 0,
+            "nested_type_name": ""
+          },
+          "default_value": ""
+        }
+      ]
+    },
+    "referenced_type_descriptions": []
+  },
+  "type_hashes": [
+    {
+      "type_name": "onrobot_rg_msgs/msg/OnRobotRGOutput",
+      "hash_string": "RIHS01_e53e894ac87ebee95aed462823d1aabf79ee92e2f0b9dee293ecf0582491fd11"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+source;share/dsr_moveit_config_r100_a0509_dual/hook/cmake_prefix_path.ps1
+source;share/dsr_moveit_config_r100_a0509_dual/hook/cmake_prefix_path.dsv
+source;share/dsr_moveit_config_r100_a0509_dual/hook/cmake_prefix_path.sh
+source;share/dsr_moveit_config_r100_a0509_dual/hook/ld_library_path_lib.ps1
+source;share/dsr_moveit_config_r100_a0509_dual/hook/ld_library_path_lib.dsv
+source;share/dsr_moveit_config_r100_a0509_dual/hook/ld_library_path_lib.sh
+source;share/dsr_moveit_config_r100_a0509_dual/local_setup.bash
+source;share/dsr_moveit_config_r100_a0509_dual/local_setup.dsv
+source;share/dsr_moveit_config_r100_a0509_dual/local_setup.ps1
+source;share/dsr_moveit_config_r100_a0509_dual/local_setup.sh
+source;share/dsr_moveit_config_r100_a0509_dual/local_setup.zsh

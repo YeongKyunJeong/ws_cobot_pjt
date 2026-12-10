@@ -1,0 +1,8 @@
+msg/OnRobotRGInput.idl
+msg/OnRobotRGInput.msg
+msg/OnRobotRGOutput.idl
+msg/OnRobotRGOutput.msg
+srv/GripperPose.idl
+srv/GripperPose.srv
+srv/SetCommand.idl
+srv/SetCommand.srv
