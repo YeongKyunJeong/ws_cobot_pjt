@@ -17,7 +17,7 @@ from robot import SafetyError  # noqa: E402
 from trials import COMMANDS, ESTIMATE_MIN  # noqa: E402
 
 HELP = {
-    'jog': '노트북에서 로봇 조금씩 움직이기 + 닿기 직전 찾기(touch) + 좌표 저장(save)',
+    'jog': '키로 로봇 움직이기(방향키·u·d) + 닿기 직전 찾기(t) + 좌표 저장(s)',
     'where': '현재 위치(TCP)와 힘 값 보기 (연결·센서 확인용)',
     'grip': '그리퍼 닫기',
     'release': '그리퍼 열기',
@@ -148,82 +148,139 @@ def cmd_simple(cmd, cfg):
 
 
 JOG_HELP = '''
-  x+ x- y+ y- z+ z-   현재 단위만큼 이동 (베이스 기준, mm)
-  숫자 (예: 1, 0.5)    이동 단위 바꾸기 (최대 20mm)
-  touch               천천히 내려가 2N 닿으면 멈추고 0.5mm 올라감 (닿기 직전 위치)
-  save 이름           현재 위치를 poses.yaml 에 저장 (예: save sponge_origin)
-  grip / release      그리퍼 닫기 / 열기
-  where               현재 위치·힘
-  q                   끝
+  방향키 ↑↓  x 앞뒤      ←→  y 좌우      u / d  위 / 아래   (베이스 기준)
+  1~5        이동 단위 (config jog.steps, 기본 0.5 / 1 / 2 / 5 / 10mm)
+  t          touch: 천천히 내려가 2N 닿으면 멈추고 0.5mm 위로 (닿기 직전 위치)
+  s          현재 위치 저장 (이름 입력, 예: sponge_origin)
+  g / r      그리퍼 닫기 / 열기
+  w          현재 위치·힘          h  도움말          q  끝
+  Ctrl+C     중단
+  ※ 키를 꾹 눌러도 한 번에 한 칸만 움직이고, 움직이는 동안 눌린 키는 버린다.
 '''
+
+KEY_MOVES = {'\x1b[A': (0, +1), '\x1b[B': (0, -1),     # ↑ ↓  → x
+             '\x1b[D': (1, +1), '\x1b[C': (1, -1),     # ← →  → y
+             'u': (2, +1), 'd': (2, -1)}
+
+
+class _Keys:
+    """터미널을 한 글자 입력 모드(cbreak)로. Ctrl+C 는 그대로 동작."""
+
+    def __init__(self):
+        import termios
+        import tty
+        self.termios, self.tty = termios, tty
+        self.fd = sys.stdin.fileno()
+        self.old = termios.tcgetattr(self.fd)
+
+    def __enter__(self):
+        self.tty.setcbreak(self.fd)
+        return self
+
+    def __exit__(self, *exc):
+        self.termios.tcsetattr(self.fd, self.termios.TCSADRAIN, self.old)
+
+    def read(self):
+        import os
+        import select
+        ch = os.read(self.fd, 1).decode(errors='ignore')
+        if ch == '\x1b':  # 방향키: ESC [ A
+            while select.select([self.fd], [], [], 0.05)[0] and len(ch) < 3:
+                ch += os.read(self.fd, 1).decode(errors='ignore')
+        return ch
+
+    def flush(self):
+        """움직이는 동안 쌓인 키 입력 버림 (꾹 누름으로 계속 움직이는 것 방지)."""
+        self.termios.tcflush(self.fd, self.termios.TCIFLUSH)
+
+    def line(self, prompt):
+        self.termios.tcsetattr(self.fd, self.termios.TCSADRAIN, self.old)
+        try:
+            return input(prompt).strip()
+        finally:
+            self.tty.setcbreak(self.fd)
 
 
 def cmd_jog(args, cfg):
-    """노트북에서 조그. 직접 교시·TP 를 못 쓸 때 교시용."""
+    """노트북에서 키로 조그. 직접 교시·TP 를 못 쓸 때 교시용."""
     from robot import DsrRobot, FakeRobot
+    if not sys.stdin.isatty():
+        raise SystemExit('jog 는 터미널에서 직접 실행하세요 (키 입력 필요)')
+    jc = cfg['jog']
     poses = load_poses(demo=args.dry_run)
-    robot = FakeRobot(cfg, poses) if args.dry_run else DsrRobot(cfg, poses, node_name='day1_jog')
-    step, max_step, vel = 5.0, 20.0, 30.0
-    touch_travel, touch_vel = 100.0, 5.0
-    axes = {'x': 0, 'y': 1, 'z': 2}
+    robot = FakeRobot(cfg, poses, verbose=False) if args.dry_run else \
+        DsrRobot(cfg, poses, node_name='day1_jog')
+    steps = [float(v) for v in jc['steps']]
+    step = steps[min(2, len(steps) - 1)]
+    sign = {0: jc.get('up_x', 1), 1: jc.get('left_y', 1), 2: 1}
     print(JOG_HELP)
+
+    def status(msg=''):
+        p = robot.posx()
+        print(f'\r[단위 {step:g}mm] x={p[0]:8.2f} y={p[1]:8.2f} z={p[2]:8.2f}  {msg}'.ljust(78),
+              end='', flush=True)
+
     try:
-        while True:
-            p = robot.posx()
-            try:
-                line = input(f'[jog 단위 {step:g}mm | x={p[0]:.1f} y={p[1]:.1f} z={p[2]:.1f}] > ').strip()
-            except EOFError:
-                break
-            if not line:
-                continue
-            cmd, *rest = line.split()
-            try:
-                if cmd == 'q':
-                    break
-                if cmd in ('h', 'help', '?'):
-                    print(JOG_HELP)
-                elif len(cmd) == 2 and cmd[0] in axes and cmd[1] in '+-':
-                    t = list(p)
-                    t[axes[cmd[0]]] += step if cmd[1] == '+' else -step
-                    robot.move(t, vel=vel)
-                elif cmd == 'touch':
-                    robot.do_tare()
-                    t = list(p)
-                    t[2] -= touch_travel
-                    hit, hp, _ = robot.move_until(t, cfg['press']['contact_n'], touch_vel)
-                    if hit:
-                        up = robot.posx()
-                        up[2] = hp[2] + 0.5
-                        robot.move(up, vel=10)
-                        print(f'  닿음 z={hp[2]:.2f} → 0.5mm 위 z={up[2]:.2f} 에서 멈춤')
-                    else:
-                        print(f'  {touch_travel:g}mm 내려가도 닿지 않음')
-                elif cmd == 'save' and rest:
-                    if args.dry_run:
-                        print(f'  (dry-run: 저장 안 함) {rest[0]} = {[round(v, 2) for v in p]}')
-                    else:
-                        save_pose(rest[0], p)
-                        print(f'  저장: {rest[0]} = {[round(v, 2) for v in p]}')
-                elif cmd == 'grip':
-                    robot.grip()
-                elif cmd == 'release':
-                    robot.release()
-                elif cmd == 'where':
-                    f = robot.force()
-                    print(f'  위치 {[round(v, 2) for v in p]}  힘(영점 후) {[round(v, 2) for v in f]}')
-                else:
-                    step = min(float(cmd), max_step)
-                    if step <= 0:
-                        raise ValueError
-                    print(f'  이동 단위 {step:g}mm')
-            except ValueError:
-                print('  모르는 명령입니다. h 로 도움말')
-            except SafetyError as e:
-                print(f'  ⛔ {e}')
+        with _Keys() as keys:
+            status()
+            while True:
+                k = keys.read()
+                msg = ''
+                try:
+                    if k == 'q':
+                        break
+                    if k in KEY_MOVES:
+                        axis, d = KEY_MOVES[k]
+                        t = robot.posx()
+                        t[axis] += d * sign[axis] * step
+                        robot.move(t, vel=jc['vel'])
+                    elif k.isdigit() and 1 <= int(k) <= len(steps):
+                        step = steps[int(k) - 1]
+                    elif k == 't':
+                        status('touch: 내려가는 중...')
+                        robot.do_tare()
+                        p = robot.posx()
+                        t = list(p)
+                        t[2] -= jc['touch_travel']
+                        hit, hp, _ = robot.move_until(t, cfg['press']['contact_n'], jc['touch_vel'])
+                        if hit:
+                            up = robot.posx()
+                            up[2] = hp[2] + 0.5
+                            robot.move(up, vel=10)
+                            msg = f'닿음 z={hp[2]:.2f} → 0.5mm 위'
+                        else:
+                            msg = f'{jc["touch_travel"]:g}mm 내려가도 안 닿음'
+                    elif k == 's':
+                        print()
+                        name = keys.line('  저장할 이름 (취소: 엔터): ')
+                        if name:
+                            p = robot.posx()
+                            if args.dry_run:
+                                msg = f'(dry-run 저장 안 함) {name}'
+                            else:
+                                save_pose(name, p)
+                                msg = f'저장: {name}'
+                    elif k == 'g':
+                        robot.grip()
+                        msg = '그리퍼 닫음'
+                    elif k == 'r':
+                        robot.release()
+                        msg = '그리퍼 엶'
+                    elif k == 'w':
+                        f = robot.force()
+                        p = robot.posx()
+                        print(f'\n  위치 {[round(v, 2) for v in p]}  힘(영점 후) {[round(v, 2) for v in f]}')
+                    elif k == 'h':
+                        print(JOG_HELP)
+                except SafetyError as e:
+                    msg = f'⛔ {e}'
+                keys.flush()
+                status(msg)
     except KeyboardInterrupt:
         print('\n  중단: 정지')
         robot.stop()
     finally:
+        print()
         robot.close()
 
 

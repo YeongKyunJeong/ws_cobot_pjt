@@ -19,6 +19,14 @@ gripper:                          # 컨트롤러 디지털 출력 (기존 grip_t
   # (YAML 에서 on/off 는 참·거짓으로 읽혀서 키 이름을 pin_low/pin_high 로 씀)
   wait_s: 1.0
 
+jog:                              # python3 day1.py jog (키 조작 교시)
+  vel: 30.0                       # 조그 속도 (speed_scale 곱해짐)
+  steps: [0.5, 1.0, 2.0, 5.0, 10.0]   # 숫자키 1~5 이동 단위 (mm)
+  up_x: 1                         # ↑ 키가 베이스 +x 면 1, -x 면 -1
+  left_y: 1                       # ← 키가 베이스 +y 면 1, -y 면 -1
+  touch_travel: 100.0             # touch 최대 하강 거리
+  touch_vel: 5.0
+
 tool: finger                      # finger(그리퍼 끝) / indenter(압자: 아직 없음, TODO)
 
 press:
