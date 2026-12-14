@@ -160,11 +160,12 @@ def probe_height(robot, cfg, log, *, base_pose, point_id, xy, surface_z, trial=0
     return hit_pos[2]
 
 
-def seat_check(robot, cfg, log, poses, trial=0, ref='board_c'):
+def seat_check(robot, cfg, log, poses, trial=0, ref=None):
     """기준점을 seat_check_n(기본 5N, 28N)으로 눌러 끝 높이 차이(mm)를 돌려준다.
 
     압자: 착좌가 덜 됐으면 30N 에서 더 밀려 들어감. 손가락 끝: 고무 패드 눌림량.
     """
+    ref = ref or cfg['press']['rigid_ref']
     pose = poses[ref]
     out = {}
     lo, hi = cfg['press']['seat_check_n']

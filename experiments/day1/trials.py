@@ -31,7 +31,8 @@ def t11_chain(ctx):
     c = ctx.cfg['tests']['t11']
     require_poses(ctx.poses, c['points'] + ['sponge_origin'])
     trials = _n(ctx, c['trials'])
-    ctx.ask(f'측정 사슬: {", ".join(c["points"])} 를 0→{c["max_n"]}N 각 {trials}회 (올릴 때도 기록)')
+    ctx.ask(f'측정 사슬: {", ".join(c["points"])} 를 0→{c["max_n"]}N 각 {trials}회 (올릴 때도 기록)\n'
+            '  ⚠️ 블럭판 위(ⓑ·ⓒ)를 누르므로 스펀지를 치운 상태여야 합니다')
     ctx.robot.move(with_z(ctx.poses[c['points'][0]], ctx.poses[c['points'][0]][2] + 50))
     for name in c['points']:
         pose = ctx.poses[name]
@@ -68,11 +69,12 @@ def t12_tare(ctx):
 def t13_speed(ctx):
     """도마와 스펀지 위에서 접근 속도별 접촉 높이."""
     c = ctx.cfg['tests']['t13']
-    require_poses(ctx.poses, ['board_c', 'sponge_origin'])
+    ref = ctx.cfg['press']['rigid_ref']
+    require_poses(ctx.poses, [ref, 'sponge_origin'])
     trials = _n(ctx, c['trials'])
-    ctx.ask(f'접근 속도 {c["speeds"]} mm/s × {trials}회, 도마 ⓒ 와 스펀지 {c["sponge_point"]}')
+    ctx.ask(f'접근 속도 {c["speeds"]} mm/s × {trials}회, 단단한 면 {ref} 와 스펀지 {c["sponge_point"]}')
     sxy = c['sponge_point']
-    targets = [('board', ctx.poses['board_c'], (0.0, 0.0), ctx.poses['board_c'][2]),
+    targets = [('board', ctx.poses[ref], (0.0, 0.0), ctx.poses[ref][2]),
                ('sponge', sponge_to_base(ctx.cfg, ctx.poses, *sxy), tuple(sxy),
                 ctx.poses['sponge_origin'][2])]
     for surface, pose, xy, sz in targets:
@@ -156,14 +158,15 @@ def t19_tool(ctx):
     if tool != 'finger':
         raise SystemExit('압자(indenter) 시험은 아직 없음 (TODO: 압자 준비 후 재장착·rail_pick 추가)')
     c = ctx.cfg['tests']['t19']
-    require_poses(ctx.poses, ['board_c', 'sponge_origin'])
+    ref = ctx.cfg['press']['rigid_ref']
+    require_poses(ctx.poses, [ref, 'sponge_origin'])
     ctx.ask(f'도구 비교 (그리퍼 끝): 착좌 확인, 끝 높이 → {c["presses"]}회 누름 → 끝 높이, '
             f'같은 점 {c["repeat"]}회 반복')
     r, cfg, poses, log = ctx.robot, ctx.cfg, ctx.poses, ctx.log
     print('  (재장착 10회는 압자 전용이라 건너뜀)')
-    d = seat_check(r, cfg, log, poses, trial=1)
+    d = seat_check(r, cfg, log, poses, trial=1, ref=ref)
     print(f'  착좌 확인: 5N↔{cfg["press"]["seat_check_n"][1]}N 끝 높이 차 {d:.3f}mm')
-    bc = poses['board_c']
+    bc = poses[ref]
     tip = lambda tag: probe_height(r, cfg, log, base_pose=bc, point_id=f'tip_{tag}', xy=(0.0, 0.0),
                                    surface_z=bc[2], note_extra={'tip': tag})
     before = tip('before')
