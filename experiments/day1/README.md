@@ -20,19 +20,23 @@ ROS 패키지가 아니라 **빌드 없이 `python3 day1.py`로 바로 실행**�
 
 ## 실행 준비
 
+두산 드라이버는 저장소 밖의 빌드된 워크스페이스 `~/ws_cobot_pjt/ws_dsr` 를 쓴다
+(저장소 안 `ws_dsr/install` 은 일부 파일만 있어서 실행용이 아님). `~/.bashrc` 의 alias 를 쓰면 된다.
+
 ```bash
 # 터미널 1: 로봇 드라이버
-source ~/ws_cobot_pjt/ws_cobot_pjt/ws_dsr/install/setup.bash
-ros2 launch m0609_rg2_bringup bringup.launch.py mode:=real host:=192.168.137.100   # 실제 로봇
-# ros2 launch m0609_rg2_bringup bringup.launch.py                                   # virtual (Docker 에뮬레이터 필요)
+sod          # = source ~/ws_cobot_pjt/ws_dsr/install/setup.bash
+sodreal      # 실제 로봇 (host:=192.168.1.100)
+# sodvir     # virtual (Docker 에뮬레이터 필요)
 
 # 터미널 2: 시험
-source ~/ws_cobot_pjt/ws_cobot_pjt/ws_dsr/install/setup.bash
+sod
 cd ~/ws_cobot_pjt/ws_cobot_pjt/experiments/day1
 python3 day1.py -h
 ```
 
-- 컨트롤러 IP 는 기획서 기본값(192.168.137.100). 실습실 값이 다르면 `host:=` 만 바꾼다.
+- 컨트롤러 IP 는 `sodreal` 의 192.168.1.100 (실습실 설정). 기획서의 192.168.137.100 은 두산 기본값이다.
+- 두 터미널이 서로 못 찾으면(`서비스 대기 ...` 가 계속 나오면) 두 터미널 모두 `ds_off` 후 다시 실행.
 - 모든 명령은 시작 전에 요약(무엇을, 어디서, 몇 회, 예상 시간)을 보여주고 **엔터를 받아야 시작**한다.
 - **Ctrl+C**: 정지 → 힘·순응 해제 → 위로 30mm 빠짐. 그때까지 기록은 CSV 로 남는다.
 
