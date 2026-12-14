@@ -1,6 +1,6 @@
 from setuptools import find_packages, setup
 
-package_name = 'seat_web'
+package_name = 'seat_server'
 
 setup(
     name=package_name,
@@ -24,7 +24,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'web_bridge = seat_web.web_bridge:main'
+            'web_bridge = seat_server.web_bridge:main'
         ],
     },
 )
