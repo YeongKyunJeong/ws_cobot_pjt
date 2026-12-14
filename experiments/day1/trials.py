@@ -204,28 +204,46 @@ def t17_scan(ctx):
 
 
 # ---------------------------------------------------------------- 1-9
-def t19_tool(ctx):
+def t19_finger(ctx):
+    """1-9 손가락 끝 점검: ① 닫았을 때 틈 ② 누를 때 폼 끼임 관찰 ③ 그리퍼 열고 닫은 뒤 기준점 5N·30N 높이."""
     c = ctx.cfg['tests']['t19']
     ref = ctx.cfg['press']['rigid_ref']
     require_poses(ctx.poses, [ref, 'sponge_origin'])
-    ctx.ask(f'그리퍼 끝 점검: 끝 눌림 확인, 끝 높이 → {c["presses"]}회 누름 → 끝 높이, '
-            f'같은 점 {c["repeat"]}회 반복')
+    lo, hi = ctx.cfg['press']['seat_check_n']
+    ctx.ask(f'손가락 끝 점검: ① 틈 입력 ② 스펀지 {c["point"]} {c["pinch_presses"]}회 누르며 끼임 관찰 '
+            f'③ 그리퍼 열고 닫기 → 기준점({ref}) {lo:g}N·{hi:g}N 높이 {c["regrip"]}회')
     r, cfg, poses, log = ctx.robot, ctx.cfg, ctx.poses, ctx.log
-    d = seat_check(r, cfg, log, poses, trial=1, ref=ref)
-    print(f'  끝 눌림: 5N↔{cfg["press"]["seat_check_n"][1]}N 끝 높이 차 {d:.3f}mm')
-    bc = poses[ref]
-    tip = lambda tag: probe_height(r, cfg, log, base_pose=bc, point_id=f'tip_{tag}', xy=(0.0, 0.0),
-                                   surface_z=bc[2], note_extra={'tip': tag})
-    before = tip('before')
-    for k in range(1, c['presses'] + 1):
-        _sponge_press(ctx, c['point'], 'wear', k)
-    after = tip('after')
-    log.log(r.now(), 0, 'tip', 0.0, 0.0, None, None, 'tip_drift',
-            make_note(before=before, after=after, drift=after - before))
-    print(f'  끝 높이 밀림: {after - before:+.3f}mm')
-    for k in range(1, c['repeat'] + 1):
-        res = _sponge_press(ctx, c['point'], 'R', k)
-        print(f'  반복 #{k}: 깊이 {res["depth"]:.2f}')
+    ask = not (ctx.args.yes or ctx.args.dry_run)
+
+    # ① 틈
+    gap = None
+    if ask:
+        v = input('  ① 손가락을 끝까지 닫은 상태에서 끝 사이 틈(mm)을 재서 입력 (모르면 엔터): ').strip()
+        gap = float(v) if v else None
+    log.log(r.now(), 0, 'gap', None, None, None, None, 'gap', make_note(gap_mm=gap))
+
+    # ② 끼임
+    r.grip()
+    pinch = []
+    for k in range(1, c['pinch_presses'] + 1):
+        res = _sponge_press(ctx, c['point'], 'pinch', k)
+        p = None
+        if ask:
+            v = input(f'  ② #{k} 깊이 {res["depth"]:.2f}mm. 손가락 사이에 폼이 끼었나요? (y/엔터=아니오): ')
+            p = 1 if v.strip().lower().startswith('y') else 0
+        pinch.append(p)
+        log.log(r.now(), k, 'pinch', None, None, None, None, 'pinch',
+                make_note(pinch=p, depth=res['depth']))
+    n_pinch = sum(x for x in pinch if x)
+    print(f'  ② 끼임 {n_pinch}/{len(pinch)}회' + ('' if ask else ' (관찰 안 함)'))
+
+    # ③ 열고 닫은 뒤 기준점 높이
+    for k in range(1, c['regrip'] + 1):
+        r.move(with_z(poses[ref], poses[ref][2] + cfg['press']['safe_height']))
+        r.release()
+        r.grip()
+        d = seat_check(r, cfg, log, poses, trial=k, ref=ref)
+        print(f'  ③ #{k}: {lo:g}N z={d["lo_z"]:.3f}  {hi:g}N z={d["hi_z"]:.3f}  차 {d["delta"]:.3f}mm')
 
 
 # ---------------------------------------------------------------- 1-10
@@ -310,12 +328,14 @@ def t2_cycle(ctx):
             ('2_pick_carry', lambda: _pick_carry(ctx)),
             ('3_place', lambda: _place(ctx, c)),
             ('4_align', lambda: _align(ctx, c)),
-            ('5_tool_mount', lambda: 'skip: 그리퍼 끝 사용'),
-            ('6_scan', lambda: _scan27(ctx, cyc)),
-            ('7_tool_return', lambda: 'skip: 그리퍼 끝 사용'),
-            ('8_eject', lambda: _eject(ctx, c)),
-            ('9_sort', lambda: _sort(ctx, c, sort_slot)),
+            ('5_ref_scan', lambda: _ref_scan(ctx, cyc)),
+            ('6_pen_pick', lambda: _pen_step(ctx, c, '펜 집기·끝 높이')),
+            ('7_mark', lambda: _pen_step(ctx, c, '표시 X·△·O')),
+            ('8_pen_return', lambda: _pen_step(ctx, c, '펜 반납')),
+            ('9_eject', lambda: _eject(ctx, c)),
+            ('10_sort', lambda: _sort(ctx, c, sort_slot)),
         ]
+        limit = c['cycle_limit_mark_s'] if c['pen'] else c['cycle_limit_s']
         t_cycle = r.now()
         manual = 0
         for name, fn in steps:
@@ -341,8 +361,9 @@ def t2_cycle(ctx):
                 ctx.ask('실패. 사람이 정리한 뒤 엔터 (수동 개입 1회로 기록)', summary=False)
         total = r.now() - t_cycle
         log.log(r.now(), cyc, 'cycle', None, None, None, None, 'cycle',
-                make_note(total_s=total, manual=manual, limit=c['cycle_limit_s']))
-        print(f'  사이클 {cyc}: {total:.1f}s (기준 ≤{c["cycle_limit_s"]}s), 수동 개입 {manual}회')
+                make_note(total_s=total, manual=manual, limit=limit, pen=int(c['pen'])))
+        print(f'  사이클 {cyc}: {total:.1f}s (기준 ≤{limit:g}s{", 표시 포함" if c["pen"] else ""}), '
+              f'수동 개입 {manual}회')
         r.move(p['home'])
 
 
@@ -420,6 +441,19 @@ def _align(ctx, c):
     return True, f'반대쪽 변 기대 대비 dx={dx:+.1f} dy={dy:+.1f}mm'
 
 
+def _ref_scan(ctx, cyc):
+    """기준점 확인(5N·30N) → 27점 스캔."""
+    d = seat_check(ctx.robot, ctx.cfg, ctx.log, ctx.poses, trial=cyc)
+    ok, detail = _scan27(ctx, cyc)
+    return ok, f'기준점 차 {d["delta"]:.3f}mm, 스캔 {detail}'
+
+
+def _pen_step(ctx, c, what):
+    if not c['pen']:
+        return f'skip: 펜 없음 ({what})'
+    raise NotImplementedError(f'{what}: 1-11 펜 표시를 만든 뒤 연결 (TODO)')
+
+
 def _scan27(ctx, cyc):
     n = 0
     for pid, x, y in serpentine(grid27()):
@@ -459,11 +493,11 @@ def _sort(ctx, c, slot):
 COMMANDS = {
     't0_check': t0_check, 't11_chain': t11_chain, 't12_tare': t12_tare, 't13_speed': t13_speed,
     't14_force': t14_force, 't15_recovery': t15_recovery, 't16_repeat': t16_repeat,
-    't17_scan': t17_scan, 't19_tool': t19_tool, 't110_signal': t110_signal,
+    't17_scan': t17_scan, 't19_finger': t19_finger, 't110_signal': t110_signal,
     't2_cycle': t2_cycle,
 }
 
 # 소요 시간 추정 (README·요약용, 분)
 ESTIMATE_MIN = {'t0_check': 3, 't11_chain': 10, 't12_tare': 10, 't13_speed': 25, 't14_force': 15,
-                't15_recovery': 15, 't16_repeat': 5, 't17_scan': 25, 't19_tool': 15,
+                't15_recovery': 15, 't16_repeat': 5, 't17_scan': 25, 't19_finger': 15,
                 't110_signal': 40, 't2_cycle': 15}

@@ -317,16 +317,31 @@ def s_t17(rows, cfg, o):
 
 
 def s_t19(rows, cfg, o):
-    seat = [r['note_d'].get('seat_delta') for r in rows if r['phase'] == 'seat_check']
-    drift = [r['note_d'].get('drift') for r in rows if r['phase'] == 'tip_drift']
-    c = s_t16(rows, cfg, o, title='t19', key=None)
-    lim = cfg['criteria']['t19_drift_mm']
-    ok = all(abs(v) <= lim for v in seat + drift if v is not None)
-    o.md.append('| 도구 | 재장착 σ | 착좌 차 | 밀림량 | CV | 판정 |\n|---|---|---|---|---|---|')
-    o.md.append(f'| {rows[0]["tool"] if rows else "-"} | - | {fmt(seat[0] if seat else None)} | '
-                f'{fmt(drift[0] if drift else None)} | {fmt(c * 100, 2)}% | {pf(ok)} |\n')
-    o.decide.append(('측정 도구', '그리퍼 끝',
-                     't19 표', pf(ok)))
+    c = cfg['criteria']
+    gap = next((r['note_d'].get('gap_mm') for r in rows if r['phase'] == 'gap'), None)
+    pin = [r['note_d'].get('pinch') for r in rows if r['phase'] == 'pinch']
+    seen = [p for p in pin if p is not None]
+    n_pinch = int(sum(seen))
+    seat = [r['note_d'] for r in rows if r['phase'] == 'seat_check']
+    lo = [s['lo_z'] for s in seat]
+    hi = [s['hi_z'] for s in seat]
+    dl = [s['seat_delta'] for s in seat]
+    sd = lambda v: float(np.std(v, ddof=1)) if len(v) > 1 else float('nan')
+    s_lo, s_hi = sd(lo), sd(hi)
+    ok_sig = max(s_lo, s_hi) <= c['t19_ref_sigma_mm']
+    ok_pin = n_pinch <= c['t19_pinch_max'] if seen else None
+    lo_n, hi_n = cfg['press']['seat_check_n']
+    o.md.append('| 항목 | 값 | 기준 | 판정 |\n|---|---|---|---|')
+    o.md.append(f'| 닫았을 때 틈 | {fmt(gap, 2)} mm | 기록 | - |')
+    o.md.append(f'| 폼 끼임 | {n_pinch}/{len(seen)}회' + ('' if seen else ' (관찰 안 함)') +
+                f' | {c["t19_pinch_max"]}회 | {pf(ok_pin) if ok_pin is not None else "-"} |')
+    o.md.append(f'| 기준점 {lo_n:g}N 높이 σ | {fmt(s_lo)} mm | ≤{c["t19_ref_sigma_mm"]} | {pf(s_lo <= c["t19_ref_sigma_mm"])} |')
+    o.md.append(f'| 기준점 {hi_n:g}N 높이 σ | {fmt(s_hi)} mm | ≤{c["t19_ref_sigma_mm"]} | {pf(s_hi <= c["t19_ref_sigma_mm"])} |')
+    o.md.append(f'| {lo_n:g}N↔{hi_n:g}N 차 (기준점 확인 기준값) | 평균 {fmt(np.mean(dl) if dl else None)} mm, '
+                f'σ {fmt(sd(dl))} | 기록 | - |\n')
+    ok = ok_sig and (ok_pin is not False)
+    o.decide.append(('손가락 끝', f'끼임 {n_pinch}회, 기준점 σ {fmt(max(s_lo, s_hi))}mm, '
+                     f'기준점 차 {fmt(np.mean(dl) if dl else None)}mm (매 장 ±0.3mm)', 't19 표', pf(ok)))
 
 
 def s_t110(rows, cfg, o):
@@ -417,11 +432,12 @@ def s_t2(rows, cfg, o):
             steps[r['point_id']].append(r['note_d'])
     cyc = [r['note_d'] for r in rows if r['phase'] == 'cycle']
     o.md.append('| 단계 | 평균 시간 s | 통과 |\n|---|---|---|')
-    for s, v in sorted(steps.items()):
+    for s, v in sorted(steps.items(), key=lambda kv: int(kv[0].split('_')[0]) if kv[0][0].isdigit() else 99):
         o.md.append(f'| {s} | {fmt(np.mean([x["dt"] for x in v]), 1)} | '
                     f'{sum(int(x["ok"]) for x in v)}/{len(v)} |')
     lim = cfg['tests']['t2']['cycle_limit_s']
-    ok = bool(cyc) and all(x['total_s'] <= lim and x['manual'] == 0 for x in cyc)
+    ok = bool(cyc) and all(x['total_s'] <= x.get('limit', lim) and x['manual'] == 0 for x in cyc)
+    lim = cyc[0].get('limit', lim) if cyc else lim
     o.md.append('\n사이클: ' + ', '.join(f'{x["total_s"]:.1f}s(수동 {int(x["manual"])})' for x in cyc)
                 + f' → {pf(ok)} (기준 ≤{lim:g}s, 수동 0)\n')
     o.decide.append(('한 사이클', ', '.join(f'{x["total_s"]:.0f}s' for x in cyc), 't2 표', pf(ok)))
@@ -430,7 +446,7 @@ def s_t2(rows, cfg, o):
 SUMMARIZERS = [('t11_chain', '1-1 측정 사슬', s_t11), ('t12_tare', '1-2 공중 힘·영점', s_t12),
                ('t13_speed', '1-3 접근 속도', s_t13), ('t14_force', '1-4 목표 힘', s_t14),
                ('t15_recovery', '1-5 회복 간격', s_t15), ('t16_repeat', '1-6 같은 점 반복', s_t16),
-               ('t17_scan', '1-7 27점 스캔', s_t17), ('t19_tool', '1-9 도구', s_t19),
+               ('t17_scan', '1-7 27점 스캔', s_t17), ('t19_finger', '1-9 손가락 끝', s_t19),
                ('t110_signal', '1-10 기공 신호', s_t110), ('t2_cycle', '시험 2 한 사이클', s_t2)]
 
 

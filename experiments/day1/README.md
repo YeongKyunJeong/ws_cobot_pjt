@@ -59,7 +59,7 @@ python3 day1.py poses              # 필요한 좌표 목록과 빠진 것 (❌)
 python3 day1.py teach sponge_origin   # 직접 교시로 옮긴 뒤 엔터 → poses.yaml 에 저장
 ```
 
-오전 시험(시험 1)에 필요한 좌표: `sponge_origin`, `board_a`(작업대, t13·t19 의 단단한 면)
+오전 시험(시험 1)에 필요한 좌표: `sponge_origin`, `board_a`(작업대: t13·t19·시험 2 기준점 확인의 단단한 면)
 - `sponge_origin`: ㄱ자 가이드 모서리에서 **그리퍼 끝이 스펀지 윗면에 막 닿은** 자세. 이 z 가 표면 예측 높이, 이 a·b·c 가 모든 누름 자세.
 - `board_a`: 그리퍼 끝이 작업대 표면에 막 닿은 자세. z 하한은 이 z − 3mm 로 자동 설정.
 
@@ -76,7 +76,7 @@ python3 day1.py teach sponge_origin   # 직접 교시로 옮긴 뒤 엔터 → p
 | 5 | `python3 day1.py t15_recovery` | 간격 0/5/15/30초 각 3회 | 15분 |
 | 6 | `python3 day1.py t16_repeat` | 같은 점 10회 | 5분 |
 | 7 | `python3 day1.py t17_scan --rep 4 --angle 90 --sheet 1` | 27점 스캔 4회 (회마다 사람이 90° 돌려 놓고 엔터). ② 는 `--sheet 2` | 회당 약 6분 |
-| 오후 8 | `python3 day1.py t19_tool` | 그리퍼 끝: 착좌 확인, 20회 전후 끝 높이, 반복 10회 | 15분 |
+| 오후 8 | `python3 day1.py t19_finger` | 손가락 끝: 틈 입력, 누르며 폼 끼임 10회(y/엔터), 그리퍼 열고 닫은 뒤 기준점 5N·28N 10회 | 15분 |
 | 9 | `python3 day1.py t110_signal` | 시편 ③: ⓐ 거리별 ⓑ 하중 곡선 ⓒ 경계 탐색 (`--part a` 처럼 나눠서도 가능) | 40분 |
 | 10 | `python3 day1.py t2_cycle --cycles 3` | 한 사이클, 단계마다 엔터 (`--auto` 는 연속) | 15분 |
 

@@ -162,7 +162,9 @@ def probe_height(robot, cfg, log, *, base_pose, point_id, xy, surface_z, trial=0
 
 
 def seat_check(robot, cfg, log, poses, trial=0, ref=None):
-    """기준점을 seat_check_n(기본 5N, 28N)으로 눌러 끝 높이 차이(mm)를 돌려준다.
+    """기준점 확인: 기준점을 seat_check_n(기본 5N, 28N)으로 눌러 끝 높이를 잰다.
+
+    반환 dict: lo_z, hi_z (각 힘에서 끝 높이), delta (= lo_z − hi_z, 끝·사슬 눌림)
 
     그리퍼 끝: 손가락 끝(패드)이 큰 힘에서 더 눌리는 양.
     """
@@ -177,5 +179,5 @@ def seat_check(robot, cfg, log, poses, trial=0, ref=None):
         out[n] = r['contact_z'] - r['depth']
     delta = out[lo] - out[hi]
     log.log(robot.now(), trial, f'seat_{ref}', 0.0, 0.0, None, None, 'seat_check',
-            make_note(seat_delta=delta))
-    return delta
+            make_note(seat_delta=delta, lo_z=out[lo], hi_z=out[hi]))
+    return dict(lo_z=out[lo], hi_z=out[hi], delta=delta)
