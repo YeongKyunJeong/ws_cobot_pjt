@@ -20,5 +20,6 @@ rail_pick: null
 sort_1: null
 sort_2: null
 sort_3: null
-sponge_origin: [596.752, 181.825, 176.62, 176.87, 179.936, -3.162]
+sponge_origin: [578.25, 146.784, 376.36, 4.353, -179.803, -175.643]
+sponge_xcorner: [331.1, 141.793, 374.352, 4.545, -179.792, -175.447]
 transfer_via: null
