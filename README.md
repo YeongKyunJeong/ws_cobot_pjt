@@ -18,6 +18,8 @@ ws_cobot_pjt/
 │       ├── seat_test        fake_evaluate, tc_recorder, fake_publisher (검사 / 백·프)
 │       ├── seat_hmi         hmi_node: PyQt 제어 HMI               (백엔드·프론트엔드)
 │       └── seat_web         web_bridge: FastAPI + rclpy + SQLite  (백엔드·프론트엔드)
+├── experiments/             측정·타당성 실험 (ROS 패키지 아님, 빌드 없이 python3 로 실행)
+│   └── day1/                1일차 시험 1·2 + 기록 데이터(data/)
 ├── frontend/                React 대시보드 (조회 전용, 5173)
 ├── ws_dsr/                  두산 M0609 + RG2 실행 환경
 │   └── src/                 (submodule: cobot_rg2)

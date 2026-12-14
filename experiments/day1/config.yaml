@@ -1,0 +1,100 @@
+# 1일차 시험 변수. 사람이 직접 고치는 파일이다.
+# 교시 좌표는 여기가 아니라 poses.yaml 에 있다 (teach 명령이 자동으로 씀).
+# 단위: 길이 mm, 힘 N, 시간 s, 속도 mm/s
+
+robot:
+  id: dsr01
+  model: m0609
+  tool_weight: "Tool Weight"      # 컨트롤러에 등록된 툴 무게 이름 (기존 코드와 같음)
+  tcp: "GripperDA_v1"             # 그리퍼 끝 TCP (기존 코드와 같음)
+  speed_scale: 0.3                # 모든 이동 속도·가속도에 곱함. 실제 로봇 첫 실행은 0.3 이하
+  move_vel: 100                   # 일반 이동 속도
+  move_acc: 200
+  z_floor: null                   # 절대 z 하한(베이스 기준). null 이면 도마 기준점 z - 3mm 로 자동 설정
+  sample_dt: 0.0                  # 연속 기록 사이 추가 대기. 0 = 가능한 최고 주기
+
+gripper:                          # 컨트롤러 디지털 출력 (기존 grip_test.py 와 같음)
+  close: {pin_low: 1, pin_high: 2}   # 닫기 = DO1 OFF → DO2 ON
+  open:  {pin_low: 2, pin_high: 1}   # 열기 = DO2 OFF → DO1 ON
+  # (YAML 에서 on/off 는 참·거짓으로 읽혀서 키 이름을 pin_low/pin_high 로 씀)
+  wait_s: 1.0
+
+tool: finger                      # finger(그리퍼 끝) / indenter(압자: 아직 없음, TODO)
+
+press:
+  method: velocity                # velocity: 일정 속도로 눌러 목표 힘에서 정지(검증된 기본 동작)
+                                  # force: 컨트롤러 힘 제어(set_desired_force). 부호 확인 전까지 쓰지 말 것
+  contact_n: 2.0                  # 접촉 감지 힘
+  safe_height: 30.0               # 점 위 안전 높이 (예측 표면 위)
+  fast_margin: 3.0                # 예측 높이 + 이 값까지는 빠르게
+  fast_vel: 50.0
+  approach_vel: 5.0               # 접촉 감지 접근 속도
+  search_depth: 15.0              # 예측 표면 아래로 이만큼 내려가도 접촉 없으면 실패
+  target_n: 20.0                  # 목표 힘
+  press_vel: 5.0                  # 접촉 후 누르는 속도 (하중 증가 속도 ≈ press_vel × 강성)
+  hold_s: 1.0                     # 목표 힘에서 유지 시간
+  read_s: 0.5                     # 유지 마지막 이 구간을 평균해 판독
+  force_max: 30.0                 # 힘 상한. 넘으면 즉시 들어 올리고 중단
+                                  # (상한과 겹치면 멈춤 순간 넘을 수 있어서 30N 시험은 28N 으로 함)
+  seat_check_n: [5.0, 28.0]       # 착좌 확인: 이 두 힘에서 끝 높이 차이
+  max_depth_ratio: 0.5            # 최대 누름 깊이 = 두께 × 이 값
+  rigid_max_depth: 3.0            # 도마처럼 딱딱한 곳에서 최대 누름 깊이
+  curve_max_n: 25.0               # curve 모드 최대 힘
+  tare_samples: 10                # 공중 영점 평균 횟수
+  tare_settle_s: 0.3              # 정지 후 영점 전 대기
+  tare_each_point: true           # true: 점마다 영점 / false: 시작할 때 한 번 (t12 결과로 결정)
+  compliance_stx: [3000, 3000, 1500, 200, 200, 200]   # method=force 일 때 순응 강성
+
+sponge:
+  size: 300.0
+  thickness: 60.0                 # 공칭 두께
+  yaw_deg: 0.0                    # 스펀지 x축이 베이스 x축에서 돌아간 각도
+
+# 기공 시편 ③ 정답 (스펀지 좌표, mm)
+voids:
+  V25: {center: [90, 126], diameter: 25}
+  V20: {center: [195, 200], diameter: 20}
+
+tests:
+  t11: {trials: 5, max_n: 28.0, points: [board_a, board_b, board_c]}
+  t12: {reads: 3}
+  t13: {speeds: [1, 2, 5, 10], trials: 5, sponge_point: [150, 126]}
+  t14: {forces: [5, 10, 15, 20, 25], trials: 3, rest_s: 30, point: [150, 126]}
+  t15: {intervals: [0, 5, 15, 30], trials: 3, point: [150, 126]}
+  t16: {trials: 10, point: [150, 126]}
+  t19: {presses: 20, repeat: 10, point: [150, 126]}
+  t110:
+    distances: [0, 10, 20, 30, 40]
+    direction_deg: 0              # V25 중심에서 이 방향으로 거리를 늘림
+    trials: 3
+    normal_point: [240, 270]      # 기공에서 먼 정상 점
+    curve_trials: 3
+    search_trials: 3
+    search_r_max: 40.0
+    search_bisect: 3
+    inside_ratio: 0.5             # 증가율이 중심의 이 비율 이상이면 안쪽
+  t2:
+    slot_check_n: 3.0             # 칸 확인 감지 힘
+    slot_check_depth: 80.0        # 칸 위에서 이만큼 내려가도 없으면 빈 칸
+    place_n: 5.0                  # 내려놓을 때 닿는 힘 상한
+    push_n: 3.0                   # 정렬 밀기 힘
+    push_travel: 40.0             # 밀기 최대 이동
+    edge_n: 1.0                   # 가장자리 짚기 힘
+    edge_travel: 30.0
+    sort_n: 3.0                   # 분류대 접촉 놓기 힘
+    cycle_limit_s: 130.0
+
+# 판정 기준 (report 가 씀)
+criteria:
+  t11_sigma_mm: 0.05
+  t11_warn_mm: 0.4                # 20N 변위 합계가 20mm 의 2% 넘으면 경고
+  t12_range_n: 0.3
+  t13_err_mm: 0.3
+  t14_depth_mm: [15, 24]
+  t15_change: 0.01
+  cv_max: 0.05
+  t17_sheet_diff: 0.10
+  t17_point_s: 1.9
+  thickness_sigma_mm: 1.0
+  t19_drift_mm: 0.3
+  t110_detect_ratio: 0.10         # 정상 대비 깊이 증가율이 이 값 이상이면 감지
