@@ -196,6 +196,10 @@ class DsrRobot(RobotBase):
                     dr._ros2_get_robot_mode, dr._ros2_set_robot_mode, self._stop_cli):
             while not cli.wait_for_service(timeout_sec=1.0):
                 print(f'  서비스 대기: {cli.srv_name} ... (bringup 이 떠 있나요?)')
+        # 서비스가 보여도 막 띄운 직후엔 응답 통로가 덜 연결돼 응답이 유실될 수 있다
+        # (드라이버 로그: "failed to send response ... client will not receive response").
+        # DSR_ROBOT2 는 시간 제한 없이 기다려 멈추므로, 시간 제한을 둔 시험 호출로 먼저 확인한다.
+        self._warm_up(dr)
         self.ensure_autonomous()
         dr.set_tool(rc['tool_weight'])
         dr.set_tcp(rc['tcp'])
@@ -219,6 +223,25 @@ class DsrRobot(RobotBase):
         if f == -1 or f is None:
             raise RuntimeError('get_tool_force 실패')
         return list(f)
+
+    def _warm_up(self, dr, tries=10):
+        from dsr_msgs2.srv import GetCurrentPosx, GetRobotMode, GetRobotState, GetToolForce
+        checks = [(dr._ros2_get_robot_mode, GetRobotMode.Request()),
+                  (dr._ros2_get_robot_state, GetRobotState.Request()),
+                  (dr._ros2_get_current_posx, GetCurrentPosx.Request()),
+                  (dr._ros2_get_tool_force, GetToolForce.Request())]
+        time.sleep(0.5)
+        for cli, req in checks:
+            for i in range(tries):
+                fut = cli.call_async(req)
+                self._rclpy.spin_until_future_complete(self.node, fut, timeout_sec=1.0)
+                if fut.done() and fut.result() is not None:
+                    break
+                print(f'  응답 대기 재시도 {i + 1}/{tries}: {cli.srv_name}')
+                time.sleep(0.5)
+            else:
+                raise RuntimeError(f'{cli.srv_name} 응답 없음. sodreal 을 다시 띄워 보세요.')
+        time.sleep(0.3)
 
     def ensure_autonomous(self):
         """ROS 이동 명령(movel 등)은 자동 모드에서만 실행된다. 수동이면 자동으로 바꾼다 (공식 예제와 같음)."""
