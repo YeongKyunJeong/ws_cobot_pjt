@@ -14,6 +14,17 @@ class SafetyError(RuntimeError):
     """힘 상한·깊이 상한·z 하한 위반."""
 
 
+STATE_NAMES = {0: 'INITIALIZING(초기화 중)', 1: 'STANDBY(대기)', 2: 'MOVING(이동 중)',
+               3: 'SAFE_OFF(서보 꺼짐)', 4: 'TEACHING(직접 교시 중)',
+               5: 'SAFE_STOP(안전 정지: TP 에서 알람 확인 후 해제)',
+               6: 'EMERGENCY_STOP(비상 정지 버튼)', 7: 'HOMMING', 8: 'RECOVERY(복구 모드)',
+               9: 'SAFE_STOP2(안전 정지)', 10: 'SAFE_OFF2(서보 꺼짐)', 15: 'NOT_READY'}
+
+
+class RobotStateError(SafetyError):
+    """로봇이 움직일 수 없는 상태 (안전 정지·비상 정지 등)."""
+
+
 class RobotBase:
     def __init__(self, cfg, poses):
         self.cfg = cfg
@@ -176,7 +187,8 @@ class DsrRobot(RobotBase):
                     dr._ros2_check_motion, dr._ros2_move_wait, dr._ros2_set_ref_coord,
                     dr._ros2_task_compliance_ctrl, dr._ros2_release_compliance_ctrl,
                     dr._ros2_set_desired_force, dr._ros2_release_force,
-                    dr._ros2_get_current_posx, dr._ros2_get_tool_force, self._stop_cli):
+                    dr._ros2_get_current_posx, dr._ros2_get_tool_force,
+                    dr._ros2_get_robot_state, dr._ros2_get_last_alarm, self._stop_cli):
             while not cli.wait_for_service(timeout_sec=1.0):
                 print(f'  서비스 대기: {cli.srv_name} ... (bringup 이 떠 있나요?)')
         dr.set_tool(rc['tool_weight'])
@@ -202,10 +214,20 @@ class DsrRobot(RobotBase):
             raise RuntimeError('get_tool_force 실패')
         return list(f)
 
+    def check_state(self):
+        """움직일 수 있는 상태가 아니면 이유와 함께 예외. 조용히 안 움직이는 것 방지."""
+        st = self.dr.get_robot_state()
+        if st not in (1, 2):
+            alarm = self.dr.get_last_alarm()
+            al = f'마지막 알람 group={alarm.group} index={alarm.index}' if alarm else ''
+            raise RobotStateError(f'로봇 상태 {STATE_NAMES.get(st, st)} → 이동 불가. {al}')
+
     def _move(self, pose, vel, acc):
+        self.check_state()
         self.dr.movel(self.dr.posx(pose), vel=vel, acc=acc, ref=self.dr.DR_BASE)
 
     def _amove(self, pose, vel, acc):
+        self.check_state()
         self.dr.amovel(self.dr.posx(pose), vel=vel, acc=acc, ref=self.dr.DR_BASE)
 
     def is_moving(self):

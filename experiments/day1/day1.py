@@ -127,6 +127,13 @@ def cmd_simple(cmd, cfg):
             robot.release()
             print('  그리퍼 엶 (DO2=0, DO1=1)')
         p = robot.posx()
+        if hasattr(robot, 'dr'):
+            from robot import STATE_NAMES
+            st = robot.dr.get_robot_state()
+            print(f'  로봇 상태: {STATE_NAMES.get(st, st)}')
+            if st not in (1, 2):
+                a = robot.dr.get_last_alarm()
+                print(f'  ⚠️ 움직일 수 없는 상태. 마지막 알람 group={a.group} index={a.index}')
         fs = []
         for _ in range(10):
             fs.append(robot.raw_force())
