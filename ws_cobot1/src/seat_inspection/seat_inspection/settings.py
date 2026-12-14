@@ -4,8 +4,8 @@ import math
 
 
 DEFAULTS = {
-    'start_pose': [335.0, -97.5, 186.0, 47.85, 179.97, -132.18],
-    'transfer_z_mm': 350.0,
+    'start_pose': [335.0, -97.5, 374.0, 47.85, 179.97, -132.18],
+    'transfer_z_mm': 443.0,
     'count_x': 5,
     'count_y': 5,
     'spacing_x_mm': 60.0,
