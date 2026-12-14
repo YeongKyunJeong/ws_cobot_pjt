@@ -17,6 +17,9 @@ from robot import SafetyError  # noqa: E402
 from trials import COMMANDS, ESTIMATE_MIN  # noqa: E402
 
 HELP = {
+    'where': '현재 위치(TCP)와 힘 값 보기 (연결·센서 확인용)',
+    'grip': '그리퍼 닫기',
+    'release': '그리퍼 열기',
     'teach': '현재 TCP 위치를 이름 붙여 poses.yaml 에 저장 (직접 교시 후 엔터)',
     'poses': '교시 좌표 목록과 빠진 것 보기',
     'report': '데이터 폴더의 CSV 로 report.md 와 그래프 만들기',
@@ -64,7 +67,7 @@ def build_parser():
         if name == 'teach':
             s.add_argument('name', help='좌표 이름 (python3 day1.py poses 로 목록 보기)')
             continue
-        if name == 'poses':
+        if name in ('poses', 'where', 'grip', 'release'):
             continue
         if name == 'report':
             s.add_argument('folder', help='예: data/2026-12-15')
@@ -104,6 +107,38 @@ def cmd_teach(name, cfg):
         pose = robot.posx()
         save_pose(name, pose)
         print(f'  저장: {name} = {[round(v, 2) for v in pose]}')
+    finally:
+        robot.close()
+
+
+def cmd_simple(cmd, cfg):
+    """where / grip / release: 로봇에 짧게 붙었다 떨어지는 명령."""
+    from robot import DsrRobot
+    robot = DsrRobot(cfg, load_poses(), node_name=f'day1_{cmd}')
+    try:
+        if cmd == 'grip':
+            robot.grip()
+            print('  그리퍼 닫음 (DO1=0, DO2=1)')
+        elif cmd == 'release':
+            robot.release()
+            print('  그리퍼 엶 (DO2=0, DO1=1)')
+        p = robot.posx()
+        fs = []
+        for _ in range(10):
+            fs.append(robot.raw_force())
+            robot.sleep(0.1)
+        mean = [sum(f[i] for f in fs) / len(fs) for i in range(6)]
+        spread = [max(f[i] for f in fs) - min(f[i] for f in fs) for i in range(3)]
+        import time
+        last, changes, t0 = None, 0, time.monotonic()
+        while time.monotonic() - t0 < 1.0:
+            f = tuple(robot.raw_force()[:3])
+            if f != last:
+                changes, last = changes + 1, f
+        print(f'  힘 값 갱신: 1초에 {changes}번 (≈{changes}Hz)')
+        print(f'  위치 [x, y, z, a, b, c] = {[round(v, 2) for v in p]}')
+        print(f'  힘 평균 [fx, fy, fz] = {[round(v, 2) for v in mean[:3]]} N  '
+              f'(1초 동안 10회 흔들림 {[round(v, 2) for v in spread]} N)')
     finally:
         robot.close()
 
@@ -152,6 +187,8 @@ def main(argv=None):
     cfg = load_config()
     if args.cmd == 'poses':
         return cmd_poses()
+    if args.cmd in ('where', 'grip', 'release'):
+        return cmd_simple(args.cmd, cfg)
     if args.cmd == 'teach':
         return cmd_teach(args.name, cfg)
     if args.cmd == 'report':

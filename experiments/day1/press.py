@@ -90,11 +90,15 @@ def press_point(robot, cfg, log, *, base_pose, point_id, xy, surface_z,
         # 5) 유지 → 판독 구간 평균
         hold = []
         end = robot.now() + pc['hold_s']
+        last = None
         while robot.now() < end:
             s = robot.sample()
             _check_limits(s, pc, floor_z, robot)
-            hold.append(s)
-            rec(s, 'hold', contact_z)
+            key = (round(s[1][2], 4), round(s[2], 4))
+            if key != last:             # 값이 바뀐 샘플만 (힘 갱신 약 10Hz)
+                hold.append(s)
+                rec(s, 'hold', contact_z)
+                last = key
         win = [s for s in hold if s[0] >= end - pc['read_s']] or hold[-1:]
         z_read = sum(s[1][2] for s in win) / len(win)
         f_read = sum(s[2] for s in win) / len(win)

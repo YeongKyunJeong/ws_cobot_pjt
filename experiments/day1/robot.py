@@ -94,12 +94,16 @@ class RobotBase:
         self._amove(list(target), float(vel), float(acc or max(vel * 2, 10)))
         samples, hit, hit_pos = [], False, None
         dt = self.cfg['robot'].get('sample_dt', 0.0)
+        last = None
         while True:
             moving = self.is_moving()
             s = self.sample(axis)
-            samples.append(s)
-            if on_sample:
-                on_sample(s)
+            key = (round(s[1][2], 4), round(s[2], 4))
+            if key != last:             # 컨트롤러 값이 바뀐 샘플만 기록 (힘은 약 10Hz 로 갱신됨)
+                samples.append(s)
+                last = key
+                if on_sample:
+                    on_sample(s)
             if s[2] >= force_n:
                 hit, hit_pos = True, s[1]
                 break
@@ -109,6 +113,8 @@ class RobotBase:
                 break
             if dt:
                 self.sleep(dt)
+        if not samples or samples[-1] is not s:
+            samples.append(s)
         if self.is_moving():
             self.stop()
         return hit, hit_pos, samples
@@ -148,13 +154,15 @@ class DsrRobot(RobotBase):
         import DR_init
 
         rc = cfg['robot']
-        DR_init.__dsr__id = rc['id']
-        DR_init.__dsr__model = rc['model']
+        # 클래스 안에서 DR_init.__dsr__id 라고 쓰면 Python 이 이름을 _DsrRobot__dsr__id 로 바꿔 버린다
+        # (name mangling). 그래서 setattr 로 정확한 이름에 넣는다.
+        setattr(DR_init, '__dsr__id', rc['id'])
+        setattr(DR_init, '__dsr__model', rc['model'])
         # Ctrl+C 때 rclpy 가 먼저 죽지 않게 해서 정지·해제 명령을 보낼 수 있게 함 (기존 코드와 같음)
         rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
         self._rclpy = rclpy
         self.node = rclpy.create_node(node_name, namespace=rc['id'])
-        DR_init.__dsr__node = self.node
+        setattr(DR_init, '__dsr__node', self.node)
 
         import DSR_ROBOT2 as dr  # node 지정 뒤에만 import 가능
         from dsr_msgs2.srv import MoveStop
