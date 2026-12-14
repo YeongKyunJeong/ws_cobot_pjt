@@ -25,6 +25,32 @@ def _n(ctx, default):
     return ctx.args.n if getattr(ctx.args, 'n', None) else default
 
 
+# ---------------------------------------------------------------- 0
+def t0_check(ctx):
+    """스펀지 좌표가 실제와 맞는지 눈으로 확인: 꼭짓점·E1·E2·가운데 위 hover_mm 로 차례로 이동."""
+    require_poses(ctx.poses, ['sponge_origin'])
+    size = ctx.cfg['sponge']['size']
+    hover = 10.0
+    pts = [('원점', (0, 0)), ('x변 끝', (size, 0)), ('반대 꼭짓점', (size, size)), ('y변 끝', (0, size))]
+    pts += [(k, tuple(v)) for k, v in ctx.cfg['tests']['t11']['points'].items()]
+    pts += [('가운데', (size / 2, size / 2))]
+    ctx.ask(f'좌표 확인: {len(pts)}곳을 스펀지 윗면 {hover:g}mm 위로 차례로 이동 (누르지 않음)')
+    r = ctx.robot
+    top = ctx.poses['sponge_origin'][2]
+    r.move(with_z(sponge_to_base(ctx.cfg, ctx.poses, *pts[0][1]), top + ctx.cfg['press']['safe_height']))
+    for name, xy in pts:
+        b = sponge_to_base(ctx.cfg, ctx.poses, *xy)
+        r.move(with_z(b, top + ctx.cfg['press']['safe_height']))
+        r.move(with_z(b, top + hover))
+        msg = f'  {name} {xy} → 베이스 ({b[0]:.1f}, {b[1]:.1f}): 손가락 끝이 이 점 바로 위인지 보세요'
+        ctx.log.log(r.now(), 0, name, xy[0], xy[1], top + hover, None, 'check')
+        if ctx.args.yes:
+            print(msg)
+        else:
+            input(msg + ' → 엔터 ')
+        r.move(with_z(b, top + ctx.cfg['press']['safe_height']))
+
+
 # ---------------------------------------------------------------- 1-1
 def t11_chain(ctx):
     """윗면 두 점을 스펀지 있을 때·없을 때 각각: 높이 찾기 1회 → 3mm 위에서 target_n 까지 누르기 N회.
@@ -431,13 +457,13 @@ def _sort(ctx, c, slot):
 
 
 COMMANDS = {
-    't11_chain': t11_chain, 't12_tare': t12_tare, 't13_speed': t13_speed,
+    't0_check': t0_check, 't11_chain': t11_chain, 't12_tare': t12_tare, 't13_speed': t13_speed,
     't14_force': t14_force, 't15_recovery': t15_recovery, 't16_repeat': t16_repeat,
     't17_scan': t17_scan, 't19_tool': t19_tool, 't110_signal': t110_signal,
     't2_cycle': t2_cycle,
 }
 
 # 소요 시간 추정 (README·요약용, 분)
-ESTIMATE_MIN = {'t11_chain': 10, 't12_tare': 10, 't13_speed': 25, 't14_force': 15,
+ESTIMATE_MIN = {'t0_check': 3, 't11_chain': 10, 't12_tare': 10, 't13_speed': 25, 't14_force': 15,
                 't15_recovery': 15, 't16_repeat': 5, 't17_scan': 25, 't19_tool': 15,
                 't110_signal': 40, 't2_cycle': 15}

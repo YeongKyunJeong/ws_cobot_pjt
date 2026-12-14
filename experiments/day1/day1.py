@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import (POSE_HELP, CsvLogger, load_config, load_poses, read_csv,  # noqa: E402
+from common import (POSE_HELP, CsvLogger, load_config, load_poses, read_csv, sponge_report,  # noqa: E402
                     save_pose)
 from robot import SafetyError  # noqa: E402
 from trials import COMMANDS, ESTIMATE_MIN  # noqa: E402
@@ -25,6 +25,7 @@ HELP = {
     'teach': '현재 TCP 위치를 이름 붙여 poses.yaml 에 저장 (직접 교시 후 엔터)',
     'poses': '교시 좌표 목록과 빠진 것 보기',
     'report': '데이터 폴더의 CSV 로 report.md 와 그래프 만들기',
+    't0_check': '0 좌표 확인: 스펀지 꼭짓점 4곳·E1·E2·가운데 10mm 위로 차례로 가서 멈춤 (누르지 않음)',
     't11_chain': '1-1 측정 사슬: 윗면 두 점, 스펀지 있음·없음 각 5회 (중간에 스펀지 치움)',
     't12_tare': '1-2 27점 공중 힘 → 영점 주기',
     't13_speed': '1-3 접근 속도별 접촉 높이',
@@ -100,6 +101,8 @@ def cmd_poses():
         v = poses.get(k)
         mark = '  ' if v else '❌'
         print(f'{mark} {k:18s} {v if v else "(교시 필요)"}\n      {POSE_HELP.get(k, "")}')
+    print('\n[스펀지 배치]')
+    print('\n'.join(sponge_report(load_config(), poses)))
 
 
 def cmd_teach(name, cfg, values=None):
@@ -115,6 +118,8 @@ def cmd_teach(name, cfg, values=None):
         pose = robot.posx()
         save_pose(name, pose)
         print(f'  저장: {name} = {[round(v, 2) for v in pose]}')
+        if name.startswith('sponge_'):
+            print('\n'.join(sponge_report(cfg, load_poses())))
     finally:
         robot.close()
 
@@ -341,6 +346,8 @@ def _teach_values(name, v):
     old = load_poses().get(name)
     save_pose(name, v)
     print(f'  저장: {name} = {v}' + (f'  (이전 {old})' if old else ''))
+    if name.startswith('sponge_'):
+        print('\n'.join(sponge_report(load_config(), load_poses())))
 
 
 def run_test(args, cfg):

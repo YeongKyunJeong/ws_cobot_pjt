@@ -18,6 +18,8 @@ COLUMNS = ['time', 'test_id', 'tool', 'trial', 'point_id',
 # 각 교시 좌표가 무엇인지 (teach --list 에서 보여줌)
 POSE_HELP = {
     'sponge_origin': '스펀지 원점: ㄱ자 가이드 모서리, 그리퍼 끝이 스펀지 윗면에 막 닿은 자세',
+    'sponge_xcorner': '스펀지 x변 끝: 원점에서 스펀지 x변(가이드 한쪽 변)을 따라간 반대쪽 꼭짓점 윗면. '
+                      '찍으면 스펀지 회전각을 이걸로 계산 (지금 배치: 가장 −x, +y 꼭짓점)',
     'board_a': '도마 기준점 ⓐ 작업대 위 (끝이 표면에 막 닿은 자세)',
     'home': '대기 자세',
     'input_slot_above': '투입대 칸 위 (칸 확인 시작점)',
@@ -119,10 +121,41 @@ def serpentine(points):
     return out
 
 
+def sponge_yaw(cfg, poses):
+    """스펀지 x축의 베이스 기준 각도(rad). sponge_xcorner 가 있으면 두 꼭짓점으로 계산, 없으면 config."""
+    o, xc = poses.get('sponge_origin'), poses.get('sponge_xcorner')
+    if o and xc and math.hypot(xc[0] - o[0], xc[1] - o[1]) > 50:
+        return math.atan2(xc[1] - o[1], xc[0] - o[0])
+    return math.radians(cfg['sponge'].get('yaw_deg', 0.0))
+
+
+def sponge_report(cfg, poses):
+    """스펀지 배치 확인용 문자열 줄들."""
+    o, xc = poses.get('sponge_origin'), poses.get('sponge_xcorner')
+    if not o:
+        return ['  sponge_origin 없음']
+    size = cfg['sponge']['size']
+    out = []
+    if xc:
+        L = math.hypot(xc[0] - o[0], xc[1] - o[1])
+        out.append(f'  스펀지 회전각 {math.degrees(sponge_yaw(cfg, poses)):.2f}° (두 꼭짓점으로 계산, '
+                   f'config yaw_deg={cfg["sponge"].get("yaw_deg", 0.0):g}°)')
+        flag = '' if abs(L - size) <= 10 else f'  ⚠️ 스펀지 한 변 {size}mm 와 차이 큼. 꼭짓점을 확인하세요.'
+        out.append(f'  x변 길이 {L:.1f}mm (기대 {size}), 윗면 높이 차 {xc[2] - o[2]:+.2f}mm{flag}')
+    else:
+        out.append(f'  스펀지 회전각 {cfg["sponge"].get("yaw_deg", 0.0):g}° (config 값. '
+                   'sponge_xcorner 를 찍으면 실제 각도로 계산)')
+    for name, (sx, sy) in (('원점', (0, 0)), ('x변 끝', (size, 0)), ('반대 꼭짓점', (size, size)),
+                           ('y변 끝', (0, size))):
+        b = sponge_to_base(cfg, poses, sx, sy)
+        out.append(f'    {name:6s} ({sx:3.0f},{sy:3.0f}) → 베이스 x={b[0]:7.1f} y={b[1]:7.1f}')
+    return out
+
+
 def sponge_to_base(cfg, poses, x, y, z=None):
     """스펀지 좌표 (x, y) → 베이스 자세 [X, Y, Z, A, B, C]. z 미지정이면 원점 z(윗면)."""
     o = poses['sponge_origin']
-    yaw = math.radians(cfg['sponge'].get('yaw_deg', 0.0))
+    yaw = sponge_yaw(cfg, poses)
     bx = o[0] + x * math.cos(yaw) - y * math.sin(yaw)
     by = o[1] + x * math.sin(yaw) + y * math.cos(yaw)
     return [bx, by, o[2] if z is None else z, o[3], o[4], o[5]]
@@ -130,7 +163,7 @@ def sponge_to_base(cfg, poses, x, y, z=None):
 
 def base_to_sponge(cfg, poses, bx, by):
     o = poses['sponge_origin']
-    yaw = math.radians(cfg['sponge'].get('yaw_deg', 0.0))
+    yaw = sponge_yaw(cfg, poses)
     dx, dy = bx - o[0], by - o[1]
     return (dx * math.cos(yaw) + dy * math.sin(yaw),
             -dx * math.sin(yaw) + dy * math.cos(yaw))
