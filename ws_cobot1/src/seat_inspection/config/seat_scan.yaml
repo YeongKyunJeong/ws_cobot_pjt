@@ -1,0 +1,25 @@
+seat_measurement:
+  ros__parameters:
+    execute: false
+    robot_namespace: dsr01
+    controller_name: dsr_controller2
+    start_pose: [335.0, -97.5, 374.0, 47.85, 179.97, -132.18]
+    transfer_z_mm: 443.0
+    count_x: 5
+    count_y: 5
+    spacing_x_mm: 60.0
+    spacing_y_mm: 60.0
+    descent_depth_mm: 40.0
+    max_force_n: 20.0
+    output_dir: seat_test_results
+
+    # Initial trial settings. Tune after checking the first measurement.
+    travel_velocity_mm_s: 65.0
+    travel_acceleration_mm_s2: 65.0
+    probe_velocity_mm_s: 2.5
+    compliance_stiffness: [3000.0, 3000.0, 1500.0, 200.0, 200.0, 200.0]
+    acceleration_mm_s2: 10.0
+    contact_force_n: 2.0
+    max_compliance_depth_mm: 15.0
+    depth_range_start_mm: 2.0
+    depth_range_end_mm: 5.0

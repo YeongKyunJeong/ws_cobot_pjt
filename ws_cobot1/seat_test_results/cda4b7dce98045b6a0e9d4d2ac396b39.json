@@ -1,0 +1,536 @@
+{
+  "scan_id": "cda4b7dce98045b6a0e9d4d2ac396b39",
+  "frame": "robot_base",
+  "started_unix_ns": 1797250982317206589,
+  "settings": {
+    "start_pose": [
+      335.0,
+      -97.5,
+      186.0,
+      47.85,
+      179.97,
+      -132.18
+    ],
+    "transfer_z_mm": 350.0,
+    "count_x": 5,
+    "count_y": 5,
+    "spacing_x_mm": 60.0,
+    "spacing_y_mm": 60.0,
+    "execute": true,
+    "force_test": false,
+    "robot_namespace": "dsr01",
+    "controller_name": "dsr_controller2",
+    "output_dir": "seat_test_results",
+    "descent_depth_mm": 40.0,
+    "max_compliance_depth_mm": 15.0,
+    "contact_force_n": 2.0,
+    "max_force_n": 20.0,
+    "travel_velocity_mm_s": 65.0,
+    "travel_acceleration_mm_s2": 65.0,
+    "probe_velocity_mm_s": 2.5,
+    "acceleration_mm_s2": 10.0,
+    "depth_range_start_mm": 2.0,
+    "depth_range_end_mm": 5.0,
+    "compliance_stiffness": [
+      3000.0,
+      3000.0,
+      1500.0,
+      200.0,
+      200.0,
+      200.0
+    ],
+    "service_timeout_s": 2.0,
+    "motion_timeout_s": 30.0
+  },
+  "points": [
+    {
+      "row": 0,
+      "col": 0,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        335.0,
+        -97.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 1,
+      "col": 0,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        335.0,
+        -37.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 2,
+      "col": 0,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        335.0,
+        22.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 3,
+      "col": 0,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        335.0,
+        82.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 4,
+      "col": 0,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        335.0,
+        142.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 4,
+      "col": 1,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        395.0,
+        142.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 3,
+      "col": 1,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        395.0,
+        82.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 2,
+      "col": 1,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        395.0,
+        22.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 1,
+      "col": 1,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        395.0,
+        -37.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 0,
+      "col": 1,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        395.0,
+        -97.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 0,
+      "col": 2,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        455.0,
+        -97.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 1,
+      "col": 2,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        455.0,
+        -37.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 2,
+      "col": 2,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        455.0,
+        22.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 3,
+      "col": 2,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        455.0,
+        82.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 4,
+      "col": 2,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        455.0,
+        142.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 4,
+      "col": 3,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        515.0,
+        142.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 3,
+      "col": 3,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        515.0,
+        82.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 2,
+      "col": 3,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        515.0,
+        22.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 1,
+      "col": 3,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        515.0,
+        -37.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 0,
+      "col": 3,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        515.0,
+        -97.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 0,
+      "col": 4,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        575.0,
+        -97.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 1,
+      "col": 4,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        575.0,
+        -37.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 2,
+      "col": 4,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        575.0,
+        22.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 3,
+      "col": 4,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        575.0,
+        82.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    },
+    {
+      "row": 4,
+      "col": 4,
+      "status": "NOT_MEASURED",
+      "target_pose": [
+        575.0,
+        142.5,
+        186.0,
+        47.85,
+        179.97,
+        -132.18
+      ]
+    }
+  ],
+  "status": "ABORTED",
+  "error": "move to scan start: force limit reached (23.48 N, baseline -12.05 N)",
+  "grid": [
+    [
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      }
+    ],
+    [
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      }
+    ],
+    [
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      }
+    ],
+    [
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      }
+    ],
+    [
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      },
+      {
+        "status": "NOT_MEASURED",
+        "contact_height_mm": null,
+        "height_at_10n_mm": null,
+        "compliance_mm_per_n": null
+      }
+    ]
+  ]
+}
