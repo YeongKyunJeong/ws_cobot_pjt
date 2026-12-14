@@ -10,6 +10,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/config', ['config/seat_scan.yaml']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -24,7 +25,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'inspection_node = seat_inspection.inspection_node:main'
+            'inspection_node = seat_inspection.inspection_node:main',
+            'csct_main = seat_inspection.csct_main:main',
         ],
     },
 )

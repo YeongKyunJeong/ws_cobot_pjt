@@ -4,7 +4,7 @@ import math
 
 
 DEFAULTS = {
-    'start_pose': [376.0, -106.0, 158.0, 47.85, 179.97, -132.18],
+    'start_pose': [335.0, -97.5, 186.0, 47.85, 179.97, -132.18],
     'transfer_z_mm': 350.0,
     'count_x': 5,
     'count_y': 5,
@@ -31,7 +31,7 @@ DEFAULTS = {
 }
 
 
-# YAML과 명령행 값을 읽어 힘·거리·속도 제한을 검증한다. 단일점 테스트는 전용 시작 높이를 쓴다.
+# YAML과 명령행 값을 읽어 힘·거리·속도 제한을 검증한다.
 def read_settings(node):
     """Read a fixed configuration for this scan and validate its limits."""
     settings = {
@@ -42,8 +42,7 @@ def read_settings(node):
     if len(pose) != 6 or not all(map(math.isfinite, pose)):
         raise ValueError('start_pose must contain six finite values (mm and degrees)')
     if settings['force_test']:
-        settings.update(count_x=1, count_y=1, descent_depth_mm=10.0,
-                        start_pose=[*pose[:2], 153.5, *pose[3:]])
+        settings.update(count_x=1, count_y=1, descent_depth_mm=10.0)
     for axis in ('x', 'y'):
         if settings[f'count_{axis}'] < 1:
             raise ValueError(f'count_{axis} must be positive')

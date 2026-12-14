@@ -38,7 +38,7 @@ def write_results(node, result, output):
                                  point.get('contact_height_mm'), point.get('height_at_10n_mm'),
                                  point['status']))
         node.get_logger().info(f'Point heights: {table.resolve()}')
-        from seat_test.heatmap import save_compression_heatmap
+        from .heatmap import save_compression_heatmap
 
         started = datetime.fromtimestamp(
             result['started_unix_ns'] // 1_000_000_000, tz=ZoneInfo('Asia/Seoul'),

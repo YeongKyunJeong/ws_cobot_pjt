@@ -4,9 +4,9 @@ from pathlib import Path
 from statistics import median
 from uuid import uuid4
 
-from seat_test.dsr_driver import DsrDriver
-from seat_test.measurement import measure_force_test, measure_point
-from seat_test.results import write_results
+from .dsr_driver import DsrDriver
+from .measurement import measure_force_test, measure_point
+from .results import write_results
 
 
 # 열마다 행의 순서를 뒤집어 인접 지점끼리 이어지는 BASE 좌표 목록을 만든다.
