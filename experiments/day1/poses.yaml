@@ -1,10 +1,10 @@
 # teach 명령이 자동으로 쓰는 파일. [x, y, z, a, b, c] (베이스 기준, mm·deg)
 # 비어 있는(null) 좌표는 python3 day1.py teach <이름> 으로 채운다.
+bed_place: null
+bed_place_above: null
 board_a: null
 board_b: null
 board_c: null
-bed_place: null
-bed_place_above: null
 edge_x_probe: null
 edge_y_probe: null
 eject_grasp: null
@@ -20,5 +20,5 @@ rail_pick: null
 sort_1: null
 sort_2: null
 sort_3: null
-sponge_origin: null
+sponge_origin: [596.752, 181.825, 176.62, 176.87, 179.936, -3.162]
 transfer_via: null

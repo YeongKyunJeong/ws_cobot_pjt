@@ -164,7 +164,8 @@ def cmd_simple(cmd, cfg):
 
 JOG_HELP = '''
   방향키 ↑↓  x 앞뒤      ←→  y 좌우      u / d  위 / 아래   (베이스 기준)
-  1~5        이동 단위 (config jog.steps, 기본 0.5 / 1 / 2 / 5 / 10mm)
+  1~6        이동 단위 (config jog.steps, 기본 0.5 / 1 / 2 / 5 / 10 / 50mm)
+             x·y 는 빠르게(jog.vel_xy), z 는 천천히(jog.vel_z)
   t          touch: 천천히 내려가 2N 닿으면 멈추고 0.5mm 위로 (닿기 직전 위치)
   s          현재 위치 저장 (이름 입력, 예: sponge_origin)
   g / r      그리퍼 닫기 / 열기
@@ -248,7 +249,7 @@ def cmd_jog(args, cfg):
                         axis, d = KEY_MOVES[k]
                         t = robot.posx()
                         t[axis] += d * sign[axis] * step
-                        robot.move(t, vel=jc['vel'])
+                        robot.move(t, vel=jc['vel_z'] if axis == 2 else jc['vel_xy'])
                     elif k.isdigit() and 1 <= int(k) <= len(steps):
                         step = steps[int(k) - 1]
                     elif k == 't':

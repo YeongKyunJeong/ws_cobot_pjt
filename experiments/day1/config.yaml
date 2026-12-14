@@ -20,8 +20,9 @@ gripper:                          # 컨트롤러 디지털 출력 (기존 grip_t
   wait_s: 1.0
 
 jog:                              # python3 day1.py jog (키 조작 교시)
-  vel: 30.0                       # 조그 속도 (speed_scale 곱해짐)
-  steps: [0.5, 1.0, 2.0, 5.0, 10.0]   # 숫자키 1~5 이동 단위 (mm)
+  vel_xy: 150.0                   # 방향키(x·y) 조그 속도 (speed_scale 곱해짐 → 0.3 이면 45mm/s)
+  vel_z: 30.0                     # u·d(z) 조그 속도 (→ 9mm/s, 아래로 내려가는 건 천천히)
+  steps: [0.5, 1.0, 2.0, 5.0, 10.0, 50.0]   # 숫자키 1~6 이동 단위 (mm)
   up_x: 1                         # ↑ 키가 베이스 +x 면 1, -x 면 -1
   left_y: 1                       # ← 키가 베이스 +y 면 1, -y 면 -1
   touch_travel: 100.0             # touch 최대 하강 거리
