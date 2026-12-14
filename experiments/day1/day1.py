@@ -67,6 +67,8 @@ def build_parser():
         s = sub.add_parser(name, help=HELP[name])
         if name == 'teach':
             s.add_argument('name', help='좌표 이름 (python3 day1.py poses 로 목록 보기)')
+            s.add_argument('values', nargs='*', type=float,
+                           help='TP 에서 읽은 X Y Z A B C (주면 로봇 연결 없이 저장)')
             continue
         if name in ('poses', 'where', 'grip', 'release'):
             continue
@@ -100,7 +102,9 @@ def cmd_poses():
         print(f'{mark} {k:18s} {v if v else "(교시 필요)"}\n      {POSE_HELP.get(k, "")}')
 
 
-def cmd_teach(name, cfg):
+def cmd_teach(name, cfg, values=None):
+    if values:
+        return _teach_values(name, values)
     from robot import DsrRobot
     if name not in POSE_HELP:
         print(f'⚠️ 처음 보는 이름입니다: {name} (그래도 저장합니다)')
@@ -291,6 +295,25 @@ def cmd_jog(args, cfg):
         robot.close()
 
 
+def _teach_values(name, v):
+    """TP 화면에서 읽은 값으로 저장 (sodreal 없이). 숫자 6개, 베이스 기준, TCP=GripperDA_v1."""
+    if len(v) != 6:
+        raise SystemExit(f'숫자 6개(X Y Z A B C)가 필요합니다. 받은 개수: {len(v)}')
+    if name not in POSE_HELP:
+        print(f'⚠️ 처음 보는 이름입니다: {name} (그래도 저장합니다)')
+    b = v[4]
+    if abs(abs(b) - 180) > 10:
+        print(f'⚠️ B={b:g}° 입니다. 그리퍼가 수직 아래면 B 가 180 근처여야 합니다. 자세를 확인하세요.')
+    old = load_poses().get(name)
+    save_pose(name, v)
+    print(f'  저장: {name} = {v}' + (f'  (이전 {old})' if old else ''))
+    p = load_poses()
+    if p.get('sponge_origin') and p.get('board_c'):
+        dz = p['sponge_origin'][2] - p['board_c'][2]
+        flag = '' if 40 <= dz <= 80 else '  ⚠️ 스펀지 두께(약 60mm)와 차이가 큼. 값을 확인하세요.'
+        print(f'  확인: sponge_origin z − board_c z = {dz:.1f}mm{flag}')
+
+
 def run_test(args, cfg):
     from robot import DsrRobot, FakeRobot
     if args.tool:
@@ -340,7 +363,7 @@ def main(argv=None):
     if args.cmd in ('where', 'grip', 'release'):
         return cmd_simple(args.cmd, cfg)
     if args.cmd == 'teach':
-        return cmd_teach(args.name, cfg)
+        return cmd_teach(args.name, cfg, args.values)
     if args.cmd == 'report':
         from report import main as report_main
         return report_main([args.folder])
