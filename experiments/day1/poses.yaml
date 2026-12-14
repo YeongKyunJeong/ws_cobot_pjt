@@ -2,7 +2,7 @@
 # 비어 있는(null) 좌표는 python3 day1.py teach <이름> 으로 채운다.
 bed_place: null
 bed_place_above: null
-board_a: null
+board_a: [526.25, -259.255, 33.557, 123.319, 179.898, -56.69]
 board_b: null
 board_c: null
 edge_x_probe: null

@@ -359,12 +359,15 @@ def _align(ctx, c):
     hy, py = _push(ctx, p['edge_y_probe'], 1, c['edge_n'], c['edge_travel'])
     if not (hx and hy):
         return False, '가장자리 짚기 실패'
-    o = p['sponge_origin']
-    dx, dy = px[0] - o[0], py[1] - o[1]
+    # 가이드 쪽 변은 가이드에 막혀 짚을 수 없으므로 반대쪽 변(스펀지 좌표 x=size, y=size)을 짚는다.
+    # 기대 위치 = 그 변의 베이스 좌표. 차이 = 스펀지가 기대보다 밀려 있는 양.
+    size = ctx.cfg['sponge']['size']
+    far = sponge_to_base(ctx.cfg, p, size, size)
+    dx, dy = px[0] - far[0], py[1] - far[1]
     ctx.log.log(ctx.robot.now(), 0, 'edge', px[0], py[1], None, None, 'edge',
-                make_note(dx=dx, dy=dy))
-    # TODO: 손가락 끝 반경·짚는 면 방향에 따라 오프셋 정의를 실측으로 확정
-    return True, f'원점 보정 dx={dx:+.1f} dy={dy:+.1f}mm'
+                make_note(dx=dx, dy=dy, expect_x=far[0], expect_y=far[1]))
+    # TODO: 손가락 끝 반경만큼의 오프셋은 실측으로 확정 (지금은 반영 안 함)
+    return True, f'반대쪽 변 기대 대비 dx={dx:+.1f} dy={dy:+.1f}mm'
 
 
 def _scan27(ctx, cyc):
