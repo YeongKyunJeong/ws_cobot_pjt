@@ -183,6 +183,11 @@ KEY_MOVES = {'\x1b[A': (0, +1), '\x1b[B': (0, -1),     # ↑ ↓  → x
              'u': (2, +1), 'd': (2, -1)}
 
 
+# 한글 입력 상태(두벌식)에서 눌린 키 → 영문 키. Caps Lock(대문자)도 소문자로.
+HANGUL_KEYS = dict(zip('ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔㅁㄴㅇㄹㅎㅗㅓㅏㅣㅋㅌㅊㅍㅠㅜㅡ',
+                       'qwertyuiopasdfghjklzxcvbnm'))
+
+
 class _Keys:
     """터미널을 한 글자 입력 모드(cbreak)로. Ctrl+C 는 그대로 동작."""
 
@@ -203,11 +208,19 @@ class _Keys:
     def read(self):
         import os
         import select
-        ch = os.read(self.fd, 1).decode(errors='ignore')
-        if ch == '\x1b':  # 방향키: ESC [ A
-            while select.select([self.fd], [], [], 0.05)[0] and len(ch) < 3:
-                ch += os.read(self.fd, 1).decode(errors='ignore')
-        return ch
+        b = os.read(self.fd, 1)
+        if b == b'\x1b':  # 방향키: ESC [ A
+            while select.select([self.fd], [], [], 0.05)[0] and len(b) < 3:
+                b += os.read(self.fd, 1)
+            return b.decode(errors='ignore')
+        if b[0] >= 0xC0:  # UTF-8 여러 바이트 글자 (한글 등)
+            need = 2 if b[0] >= 0xE0 else 1
+            need += 1 if b[0] >= 0xF0 else 0
+            while need and select.select([self.fd], [], [], 0.05)[0]:
+                b += os.read(self.fd, 1)
+                need -= 1
+        ch = b.decode(errors='ignore')
+        return HANGUL_KEYS.get(ch, ch.lower() if ch.isascii() else ch)
 
     def flush(self):
         """움직이는 동안 쌓인 키 입력 버림 (꾹 누름으로 계속 움직이는 것 방지)."""
@@ -292,6 +305,10 @@ def cmd_jog(args, cfg):
                         print(f'\n  위치 {[round(v, 2) for v in p]}  힘(영점 후) {[round(v, 2) for v in f]}')
                     elif k == 'h':
                         print(JOG_HELP)
+                    elif k and not k.isascii():
+                        msg = f'"{k}" ← 한글 입력 상태예요. 한/영 키로 영문으로 바꾸세요'
+                    elif k.strip():
+                        msg = f'"{k}" 는 없는 키 (h: 도움말)'
                 except SafetyError as e:
                     msg = f'⛔ {e}'
                 keys.flush()
