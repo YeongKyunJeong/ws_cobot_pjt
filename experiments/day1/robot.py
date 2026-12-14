@@ -21,6 +21,10 @@ STATE_NAMES = {0: 'INITIALIZING(초기화 중)', 1: 'STANDBY(대기)', 2: 'MOVIN
                9: 'SAFE_STOP2(안전 정지)', 10: 'SAFE_OFF2(서보 꺼짐)', 15: 'NOT_READY'}
 
 
+MODE_NAMES = {0: 'MANUAL(수동)', 1: 'AUTONOMOUS(자동)', 2: 'RECOVERY', 3: 'BACKDRIVE', 4: 'MEASURE'}
+MODE_AUTONOMOUS = 1
+
+
 class RobotStateError(SafetyError):
     """로봇이 움직일 수 없는 상태 (안전 정지·비상 정지 등)."""
 
@@ -188,9 +192,11 @@ class DsrRobot(RobotBase):
                     dr._ros2_task_compliance_ctrl, dr._ros2_release_compliance_ctrl,
                     dr._ros2_set_desired_force, dr._ros2_release_force,
                     dr._ros2_get_current_posx, dr._ros2_get_tool_force,
-                    dr._ros2_get_robot_state, dr._ros2_get_last_alarm, self._stop_cli):
+                    dr._ros2_get_robot_state, dr._ros2_get_last_alarm,
+                    dr._ros2_get_robot_mode, dr._ros2_set_robot_mode, self._stop_cli):
             while not cli.wait_for_service(timeout_sec=1.0):
                 print(f'  서비스 대기: {cli.srv_name} ... (bringup 이 떠 있나요?)')
+        self.ensure_autonomous()
         dr.set_tool(rc['tool_weight'])
         dr.set_tcp(rc['tcp'])
         dr.set_ref_coord(dr.DR_BASE)
@@ -214,13 +220,27 @@ class DsrRobot(RobotBase):
             raise RuntimeError('get_tool_force 실패')
         return list(f)
 
+    def ensure_autonomous(self):
+        """ROS 이동 명령(movel 등)은 자동 모드에서만 실행된다. 수동이면 자동으로 바꾼다 (공식 예제와 같음)."""
+        mode = self.dr.get_robot_mode()
+        if mode != MODE_AUTONOMOUS:
+            print(f'  로봇 모드 {MODE_NAMES.get(mode, mode)} → 자동(AUTONOMOUS)으로 전환')
+            self.dr.set_robot_mode(MODE_AUTONOMOUS)
+            self.sleep(0.5)
+            mode = self.dr.get_robot_mode()
+            if mode != MODE_AUTONOMOUS:
+                raise RobotStateError(f'자동 모드 전환 실패 (현재 {MODE_NAMES.get(mode, mode)}). TP 를 확인하세요.')
+
     def check_state(self):
         """움직일 수 있는 상태가 아니면 이유와 함께 예외. 조용히 안 움직이는 것 방지."""
         st = self.dr.get_robot_state()
         if st not in (1, 2):
             alarm = self.dr.get_last_alarm()
             al = f'마지막 알람 group={alarm.group} index={alarm.index}' if alarm else ''
-            raise RobotStateError(f'로봇 상태 {STATE_NAMES.get(st, st)} → 이동 불가. {al}')
+            raise RobotStateError(f'로봇 상태 {STATE_NAMES.get(st, st)} → 이동 불가. {al}'
+                                  ' (python3 day1.py reset 으로 해제)')
+        if self.dr.get_robot_mode() != MODE_AUTONOMOUS:
+            self.ensure_autonomous()
 
     def _move(self, pose, vel, acc):
         self.check_state()

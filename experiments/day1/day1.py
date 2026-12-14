@@ -18,7 +18,8 @@ from trials import COMMANDS, ESTIMATE_MIN  # noqa: E402
 
 HELP = {
     'jog': '키로 로봇 움직이기(방향키·u·d) + 닿기 직전 찾기(t) + 좌표 저장(s)',
-    'where': '현재 위치(TCP)와 힘 값 보기 (연결·센서 확인용)',
+    'where': '현재 위치(TCP)·로봇 상태·모드·힘 값 보기 (연결·센서 확인용)',
+    'reset': '안전 정지(SAFE_STOP)·서보 꺼짐(SAFE_OFF) 해제 + 자동 모드',
     'grip': '그리퍼 닫기',
     'release': '그리퍼 열기',
     'teach': '현재 TCP 위치를 이름 붙여 poses.yaml 에 저장 (직접 교시 후 엔터)',
@@ -70,7 +71,7 @@ def build_parser():
             s.add_argument('values', nargs='*', type=float,
                            help='TP 에서 읽은 X Y Z A B C (주면 로봇 연결 없이 저장)')
             continue
-        if name in ('poses', 'where', 'grip', 'release'):
+        if name in ('poses', 'where', 'grip', 'release', 'reset'):
             continue
         if name == 'jog':
             s.add_argument('--dry-run', action='store_true', help='가짜 로봇으로 연습')
@@ -124,7 +125,9 @@ def cmd_simple(cmd, cfg):
     from robot import DsrRobot
     robot = DsrRobot(cfg, load_poses(), node_name=f'day1_{cmd}')
     try:
-        if cmd == 'grip':
+        if cmd == 'reset':
+            _reset(robot)
+        elif cmd == 'grip':
             robot.grip()
             print('  그리퍼 닫음 (DO1=0, DO2=1)')
         elif cmd == 'release':
@@ -132,9 +135,10 @@ def cmd_simple(cmd, cfg):
             print('  그리퍼 엶 (DO2=0, DO1=1)')
         p = robot.posx()
         if hasattr(robot, 'dr'):
-            from robot import STATE_NAMES
+            from robot import MODE_NAMES, STATE_NAMES
             st = robot.dr.get_robot_state()
-            print(f'  로봇 상태: {STATE_NAMES.get(st, st)}')
+            md = robot.dr.get_robot_mode()
+            print(f'  로봇 상태: {STATE_NAMES.get(st, st)}  |  모드: {MODE_NAMES.get(md, md)}')
             if st not in (1, 2):
                 a = robot.dr.get_last_alarm()
                 print(f'  ⚠️ 움직일 수 없는 상태. 마지막 알람 group={a.group} index={a.index}')
@@ -295,6 +299,36 @@ def cmd_jog(args, cfg):
         robot.close()
 
 
+def _reset(robot):
+    """SAFE_STOP → 2(CONTROL_RESET_SAFE_STOP), SAFE_OFF → 3(CONTROL_SERVO_ON). 원인은 TP 에서 먼저 확인."""
+    import rclpy
+    from dsr_msgs2.srv import SetRobotControl
+    from robot import STATE_NAMES
+    st = robot.dr.get_robot_state()
+    a = robot.dr.get_last_alarm()
+    print(f'  현재 상태: {STATE_NAMES.get(st, st)}  |  마지막 알람 group={a.group} index={a.index}')
+    control = {5: 2, 9: 2, 3: 3, 10: 3}.get(st)
+    if control is None:
+        print('  해제할 상태가 아닙니다.' if st in (1, 2) else '  이 상태는 reset 으로 풀 수 없습니다. TP 를 확인하세요.')
+        return
+    what = '안전 정지 해제' if control == 2 else '서보 ON'
+    input(f'  로봇 주변에 사람·물건이 없는지 확인했으면 엔터 → {what} (취소: Ctrl+C) ')
+    cli = robot.node.create_client(SetRobotControl, 'dsr_controller2/system/set_robot_control')
+    cli.wait_for_service(timeout_sec=5.0)
+    req = SetRobotControl.Request()
+    req.robot_control = control
+    fut = cli.call_async(req)
+    rclpy.spin_until_future_complete(robot.node, fut, timeout_sec=5.0)
+    robot.sleep(1.0)
+    st = robot.dr.get_robot_state()
+    print(f'  {what} 요청 → 현재 상태: {STATE_NAMES.get(st, st)}')
+    if st in (1, 2):
+        robot.ensure_autonomous()
+        print('  ✅ 움직일 수 있는 상태입니다.')
+    else:
+        print('  ⚠️ 아직 해제되지 않았습니다. TP 의 알람 내용을 확인하세요.')
+
+
 def _teach_values(name, v):
     """TP 화면에서 읽은 값으로 저장 (sodreal 없이). 숫자 6개, 베이스 기준, TCP=GripperDA_v1."""
     if len(v) != 6:
@@ -360,7 +394,7 @@ def main(argv=None):
         return cmd_poses()
     if args.cmd == 'jog':
         return cmd_jog(args, cfg)
-    if args.cmd in ('where', 'grip', 'release'):
+    if args.cmd in ('where', 'grip', 'release', 'reset'):
         return cmd_simple(args.cmd, cfg)
     if args.cmd == 'teach':
         return cmd_teach(args.name, cfg, args.values)
