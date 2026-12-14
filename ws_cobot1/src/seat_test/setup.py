@@ -24,7 +24,10 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'csct_main = seat_test.csct_main:main'
+            'csct_main = seat_test.csct_main:main',
+            'fake_evaluate = seat_test.fake_evaluate:main',
+            'tc_recorder = seat_test.tc_recorder:main',
+            'fake_publisher = seat_test.fake_publisher:main',
         ],
     },
 )

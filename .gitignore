@@ -221,3 +221,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ===== ROS2 / colcon build output =====
+install/
+log/
+# (build/ is already ignored above)
+
+# ===== Frontend (React) =====
+node_modules/
+frontend/dist/
+
+# ===== Runtime data =====
+*.sqlite
+*.sqlite3
+*.db
+.vscode/
