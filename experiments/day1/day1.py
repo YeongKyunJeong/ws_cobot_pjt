@@ -17,6 +17,7 @@ from robot import SafetyError  # noqa: E402
 from trials import COMMANDS, ESTIMATE_MIN  # noqa: E402
 
 HELP = {
+    'jog': '노트북에서 로봇 조금씩 움직이기 + 닿기 직전 찾기(touch) + 좌표 저장(save)',
     'where': '현재 위치(TCP)와 힘 값 보기 (연결·센서 확인용)',
     'grip': '그리퍼 닫기',
     'release': '그리퍼 열기',
@@ -68,6 +69,9 @@ def build_parser():
             s.add_argument('name', help='좌표 이름 (python3 day1.py poses 로 목록 보기)')
             continue
         if name in ('poses', 'where', 'grip', 'release'):
+            continue
+        if name == 'jog':
+            s.add_argument('--dry-run', action='store_true', help='가짜 로봇으로 연습')
             continue
         if name == 'report':
             s.add_argument('folder', help='예: data/2026-12-15')
@@ -143,6 +147,86 @@ def cmd_simple(cmd, cfg):
         robot.close()
 
 
+JOG_HELP = '''
+  x+ x- y+ y- z+ z-   현재 단위만큼 이동 (베이스 기준, mm)
+  숫자 (예: 1, 0.5)    이동 단위 바꾸기 (최대 20mm)
+  touch               천천히 내려가 2N 닿으면 멈추고 0.5mm 올라감 (닿기 직전 위치)
+  save 이름           현재 위치를 poses.yaml 에 저장 (예: save sponge_origin)
+  grip / release      그리퍼 닫기 / 열기
+  where               현재 위치·힘
+  q                   끝
+'''
+
+
+def cmd_jog(args, cfg):
+    """노트북에서 조그. 직접 교시·TP 를 못 쓸 때 교시용."""
+    from robot import DsrRobot, FakeRobot
+    poses = load_poses(demo=args.dry_run)
+    robot = FakeRobot(cfg, poses) if args.dry_run else DsrRobot(cfg, poses, node_name='day1_jog')
+    step, max_step, vel = 5.0, 20.0, 30.0
+    touch_travel, touch_vel = 100.0, 5.0
+    axes = {'x': 0, 'y': 1, 'z': 2}
+    print(JOG_HELP)
+    try:
+        while True:
+            p = robot.posx()
+            try:
+                line = input(f'[jog 단위 {step:g}mm | x={p[0]:.1f} y={p[1]:.1f} z={p[2]:.1f}] > ').strip()
+            except EOFError:
+                break
+            if not line:
+                continue
+            cmd, *rest = line.split()
+            try:
+                if cmd == 'q':
+                    break
+                if cmd in ('h', 'help', '?'):
+                    print(JOG_HELP)
+                elif len(cmd) == 2 and cmd[0] in axes and cmd[1] in '+-':
+                    t = list(p)
+                    t[axes[cmd[0]]] += step if cmd[1] == '+' else -step
+                    robot.move(t, vel=vel)
+                elif cmd == 'touch':
+                    robot.do_tare()
+                    t = list(p)
+                    t[2] -= touch_travel
+                    hit, hp, _ = robot.move_until(t, cfg['press']['contact_n'], touch_vel)
+                    if hit:
+                        up = robot.posx()
+                        up[2] = hp[2] + 0.5
+                        robot.move(up, vel=10)
+                        print(f'  닿음 z={hp[2]:.2f} → 0.5mm 위 z={up[2]:.2f} 에서 멈춤')
+                    else:
+                        print(f'  {touch_travel:g}mm 내려가도 닿지 않음')
+                elif cmd == 'save' and rest:
+                    if args.dry_run:
+                        print(f'  (dry-run: 저장 안 함) {rest[0]} = {[round(v, 2) for v in p]}')
+                    else:
+                        save_pose(rest[0], p)
+                        print(f'  저장: {rest[0]} = {[round(v, 2) for v in p]}')
+                elif cmd == 'grip':
+                    robot.grip()
+                elif cmd == 'release':
+                    robot.release()
+                elif cmd == 'where':
+                    f = robot.force()
+                    print(f'  위치 {[round(v, 2) for v in p]}  힘(영점 후) {[round(v, 2) for v in f]}')
+                else:
+                    step = min(float(cmd), max_step)
+                    if step <= 0:
+                        raise ValueError
+                    print(f'  이동 단위 {step:g}mm')
+            except ValueError:
+                print('  모르는 명령입니다. h 로 도움말')
+            except SafetyError as e:
+                print(f'  ⛔ {e}')
+    except KeyboardInterrupt:
+        print('\n  중단: 정지')
+        robot.stop()
+    finally:
+        robot.close()
+
+
 def run_test(args, cfg):
     from robot import DsrRobot, FakeRobot
     if args.tool:
@@ -187,6 +271,8 @@ def main(argv=None):
     cfg = load_config()
     if args.cmd == 'poses':
         return cmd_poses()
+    if args.cmd == 'jog':
+        return cmd_jog(args, cfg)
     if args.cmd in ('where', 'grip', 'release'):
         return cmd_simple(args.cmd, cfg)
     if args.cmd == 'teach':
