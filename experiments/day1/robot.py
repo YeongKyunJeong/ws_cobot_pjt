@@ -38,7 +38,7 @@ class RobotBase:
         self.scale = float(rc.get('speed_scale', 0.3))
         self.z_floor = rc.get('z_floor')
         if self.z_floor is None:
-            boards = [poses[k][2] for k in ('board_a', 'board_b', 'board_c') if poses.get(k)]
+            boards = [poses[k][2] for k in ('board_a',) if poses.get(k)]
             self.z_floor = (min(boards) - 3.0) if boards else None
 
     # ---- 하위 클래스가 구현 ----
@@ -335,6 +335,7 @@ class FakeRobot(RobotBase):
         self.target = list(self.pos)
         self.vel = 10.0
         self.voids_active = False
+        self.sponge_present = True
         self.dt = 0.01            # 연속 기록 주기 100Hz 가정
         self._force_target = None
         self.recovery_s = 10.0    # 스펀지 회복 시간 상수
@@ -344,6 +345,10 @@ class FakeRobot(RobotBase):
     def log(self, msg):
         if self.verbose:
             print(f'  [dry-run t={self.t:7.2f}s] {msg}')
+
+    def set_sponge(self, present):
+        self.sponge_present = present
+        self.log('스펀지 ' + ('올림' if present else '치움'))
 
     def set_specimen(self, name):
         self.voids_active = name == 'voids'
@@ -372,12 +377,15 @@ class FakeRobot(RobotBase):
             return fz, 'board', (0.0, 0.0)
         sx, sy = base_to_sponge(self.cfg, self.poses, x, y)
         size = self.cfg['sponge']['size']
+        bed_z = self.poses['sponge_origin'][2] - self.cfg['sponge']['thickness'] - 0.4
         if 0 <= sx <= size and 0 <= sy <= size:
-            return self.poses['sponge_origin'][2] - 0.02 * sx, 'sponge', (sx, sy)
-        bz = self.poses.get('board_c', self.poses['sponge_origin'])[2]
-        if self.poses.get('board_c') is None:
-            bz -= self.cfg['sponge']['thickness']
-        return bz, 'board', (sx, sy)
+            if self.sponge_present:
+                return self.poses['sponge_origin'][2] - 0.02 * sx, 'sponge', (sx, sy)
+            return bed_z, 'board', (sx, sy)
+        for k, pose in self.poses.items():      # 교시한 단단한 면(board_a 등) 근처면 그 높이
+            if k.startswith('board_') and pose and math.hypot(x - pose[0], y - pose[1]) < 60:
+                return pose[2], 'board', (sx, sy)
+        return bed_z, 'board', (sx, sy)
 
     def _void_at(self, sx, sy):
         if not self.voids_active:

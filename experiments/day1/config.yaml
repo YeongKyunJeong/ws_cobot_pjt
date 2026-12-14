@@ -28,7 +28,7 @@ jog:                              # python3 day1.py jog (키 조작 교시)
   touch_travel: 100.0             # touch 최대 하강 거리
   touch_vel: 5.0
 
-tool: finger                      # finger(그리퍼 끝) / indenter(압자: 아직 없음, TODO)
+tool: finger                      # 그리퍼 끝으로만 측정 (압자 안 씀). CSV tool 열에 기록
 
 press:
   method: velocity                # velocity: 일정 속도로 눌러 목표 힘에서 정지(검증된 기본 동작)
@@ -67,7 +67,13 @@ voids:
   V20: {center: [195, 200], diameter: 20}
 
 tests:
-  t11: {trials: 5, max_n: 28.0, points: [board_a, board_b, board_c]}
+  t11:
+    trials: 5
+    target_n: 20.0                # 본 시험과 같은 힘
+    points:                       # 스펀지 좌표 (25×25cm 영역의 두 꼭짓점, 가장자리에서 25mm 안쪽)
+      E1: [25, 25]                # 베이스 가장 +x, +y 쪽
+      E2: [25, 275]               # 베이스 가장 +x, −y 쪽
+    bed_margin: 10.0              # 스펀지 없을 때 예측 높이(원점 z − 두께) 위아래 이만큼 넓게 찾음
   t12: {reads: 3}
   t13: {speeds: [1, 2, 5, 10], trials: 5, sponge_point: [150, 126]}
   t14: {forces: [5, 10, 15, 20, 25], trials: 3, rest_s: 30, point: [150, 126]}

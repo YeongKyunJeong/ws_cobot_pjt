@@ -97,40 +97,65 @@ class Out:
 
 def s_t11(rows, cfg, o):
     c = cfg['criteria']
+    tn = cfg['tests']['t11']['target_n']
+    res = [r for r in results(rows) if r['note_d'].get('kind') == 'press']
+    probes = {r['point_id']: r['note_d']['contact_z'] for r in results(rows)
+              if r['note_d'].get('kind') == 'probe'}
+    by = defaultdict(list)
+    for r in res:
+        by[r['point_id']].append(r['note_d'])
+    # 힘-변위 그림
     curves = curves_by(rows, ('load', 'unload'))
-    per = defaultdict(list)
-    fig, ax = plt.subplots(figsize=(7, 4.5))
-    colors = {}
+    fig, axs = plt.subplots(1, 2, figsize=(11, 4.5))
+    cols = {}
     for (pid, trial), cur in sorted(curves.items()):
-        load = [x for x in cur if x[2] == 'load']
-        unload = [x for x in cur if x[2] == 'unload']
-        d_l, d_u = disp_at(load, 20.0), disp_at(unload, 20.0)
-        per[pid].append((d_l, d_u))
-        col = colors.setdefault(pid, f'C{len(colors)}')
-        ax.plot([x[0] for x in load], [x[1] for x in load], color=col, lw=0.8,
-                label=pid if trial == 1 else None)
-        ax.plot([x[0] for x in unload], [x[1] for x in unload], color=col, lw=0.8, ls='--')
-    ax.set_xlabel('변위 (mm)')
-    ax.set_ylabel('힘 (N)')
-    ax.set_title('t11 측정 사슬 힘-변위 (실선 누름, 점선 올림)')
-    ax.legend()
+        ax = axs[0] if pid.endswith('_sponge') else axs[1]
+        col = cols.setdefault(pid, f'C{len(cols)}')
+        for ph, ls in (('load', '-'), ('unload', '--')):
+            pts = [x for x in cur if x[2] == ph]
+            ax.plot([x[0] for x in pts], [x[1] for x in pts], color=col, lw=0.8, ls=ls,
+                    label=pid if int(trial) == 1 and ph == 'load' else None)
+    for ax, t in zip(axs, ('스펀지 있음', '스펀지 없음 (받침+팔·손가락)')):
+        ax.set_xlabel('변위 (mm)')
+        ax.set_ylabel('힘 (N)')
+        ax.set_title(f't11 {t} (실선 누름, 점선 올림)')
+        ax.legend()
     name = o.fig('t11_chain.png', fig)
-    o.md.append('| 기준점 | 20N 변위 평균 | 반복 σ | 올림−누름 차 | 판정 |\n|---|---|---|---|---|')
-    sig_ok, total = True, []
-    for pid, v in sorted(per.items()):
-        dl = [a for a, _ in v if a is not None]
-        hy = [b - a for a, b in v if a is not None and b is not None]
-        s = float(np.std(dl, ddof=1)) if len(dl) > 1 else float('nan')
-        ok = s <= c['t11_sigma_mm']
-        sig_ok &= ok
-        total.append(np.mean(dl) if dl else float('nan'))
-        o.md.append(f'| {pid} | {fmt(np.mean(dl) if dl else None)} | {fmt(s)} | '
-                    f'{fmt(np.mean(hy) if hy else None)} | {pf(ok)} |')
-    worst = float(np.nanmax(total)) if total else float('nan')
+
+    o.md.append(f'| 점 | 처음 찾은 높이 | 접촉 z 평균 | 접촉 z σ | {tn:g}N 깊이 평균 | 깊이 σ | 판정 |\n'
+                '|---|---|---|---|---|---|---|')
+    stat, sig_ok = {}, True
+    for pid in sorted(by):
+        z = [d['contact_z'] for d in by[pid]]
+        dp = [d['depth'] for d in by[pid]]
+        sz = float(np.std(z, ddof=1)) if len(z) > 1 else float('nan')
+        sd = float(np.std(dp, ddof=1)) if len(dp) > 1 else float('nan')
+        stat[pid] = (float(np.mean(z)), float(np.mean(dp)), sd)
+        ok = sd <= c['t11_sigma_mm'] if pid.endswith('_bed') else sd / max(np.mean(dp), 1e-9) <= c['cv_max']
+        sig_ok &= bool(ok)
+        o.md.append(f'| {pid} | {fmt(probes.get(pid), 2)} | {fmt(np.mean(z), 2)} | {fmt(sz)} | '
+                    f'{fmt(np.mean(dp))} | {fmt(sd)} | {pf(ok)} |')
+    o.md.append('\n(판정: 스펀지 없음은 깊이 σ ≤ {0}mm, 스펀지 있음은 깊이 CV ≤ {1:.0%})\n'
+                .format(c['t11_sigma_mm'], c['cv_max']))
+    names = sorted({p.rsplit('_', 1)[0] for p in stat})
+    o.md.append('| 점 | 스펀지 두께 (윗면 − 블럭판) | 받침+사슬 변위 | 스펀지만 눌린 깊이 (보정) |\n|---|---|---|---|')
+    chain = []
+    for n in names:
+        s_, b_ = stat.get(f'{n}_sponge'), stat.get(f'{n}_bed')
+        th = s_[0] - b_[0] if s_ and b_ else None
+        if b_:
+            chain.append(b_[1])
+        o.md.append(f'| {n} | {fmt(th, 2)} | {fmt(b_[1] if b_ else None)} | '
+                    f'{fmt(s_[1] - b_[1] if s_ and b_ else None)} |')
+    beds = [stat[f'{n}_bed'][0] for n in names if f'{n}_bed' in stat]
+    if len(beds) == 2:
+        o.md.append(f'\n블럭판 높이 차 (두 점): {fmt(beds[0] - beds[1], 2)} mm')
+    worst = max(chain) if chain else float('nan')
     warn = worst > c['t11_warn_mm']
-    o.md.append(f'\n20N 변위 최대 {fmt(worst)}mm → '
-                f'{"⚠️ 경고: 20mm 의 2% 초과, 측정 사슬 보정 필요" if warn else "2% 이내"}\n')
-    o.decide.append(('측정 사슬', f'20N 변위 최대 {fmt(worst)}mm{" ⚠️" if warn else ""}', name, pf(sig_ok)))
+    o.md.append(f'\n받침+사슬 변위 최대 {fmt(worst)}mm → '
+                f'{"⚠️ 경고: 무시 못 함 (받침 보강 또는 보정)" if warn else "무시해도 됨"}\n')
+    o.decide.append(('측정 사슬', f'{tn:g}N 받침+사슬 변위 최대 {fmt(worst)}mm{" ⚠️" if warn else ""}',
+                     name, pf(sig_ok)))
 
 
 def s_t12(rows, cfg, o):
@@ -298,9 +323,9 @@ def s_t19(rows, cfg, o):
     lim = cfg['criteria']['t19_drift_mm']
     ok = all(abs(v) <= lim for v in seat + drift if v is not None)
     o.md.append('| 도구 | 재장착 σ | 착좌 차 | 밀림량 | CV | 판정 |\n|---|---|---|---|---|---|')
-    o.md.append(f'| {rows[0]["tool"] if rows else "-"} | - (압자 전용) | {fmt(seat[0] if seat else None)} | '
+    o.md.append(f'| {rows[0]["tool"] if rows else "-"} | - | {fmt(seat[0] if seat else None)} | '
                 f'{fmt(drift[0] if drift else None)} | {fmt(c * 100, 2)}% | {pf(ok)} |\n')
-    o.decide.append(('측정 도구', f'{rows[0]["tool"] if rows else "-"} (압자 비교는 TODO)',
+    o.decide.append(('측정 도구', '그리퍼 끝',
                      't19 표', pf(ok)))
 
 

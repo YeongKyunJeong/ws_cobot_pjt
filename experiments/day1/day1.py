@@ -25,7 +25,7 @@ HELP = {
     'teach': '현재 TCP 위치를 이름 붙여 poses.yaml 에 저장 (직접 교시 후 엔터)',
     'poses': '교시 좌표 목록과 빠진 것 보기',
     'report': '데이터 폴더의 CSV 로 report.md 와 그래프 만들기',
-    't11_chain': '1-1 측정 사슬: 도마 ⓐⓑⓒ 0→28N 각 5회',
+    't11_chain': '1-1 측정 사슬: 윗면 두 점, 스펀지 있음·없음 각 5회 (중간에 스펀지 치움)',
     't12_tare': '1-2 27점 공중 힘 → 영점 주기',
     't13_speed': '1-3 접근 속도별 접촉 높이',
     't14_force': '1-4 목표 힘별 깊이',
@@ -81,7 +81,6 @@ def build_parser():
             continue
         s.add_argument('--dry-run', action='store_true', help='로봇 대신 가짜 로봇으로 경로·데이터 미리 보기')
         s.add_argument('-y', '--yes', action='store_true', help='시작 확인 엔터 생략')
-        s.add_argument('--tool', choices=['finger', 'indenter'], help='config 의 tool 덮어쓰기')
         s.add_argument('--n', type=int, help='반복 횟수 덮어쓰기')
         if name == 't17_scan':
             s.add_argument('--rep', type=int, default=1, help='스캔 반복 횟수')
@@ -342,19 +341,10 @@ def _teach_values(name, v):
     old = load_poses().get(name)
     save_pose(name, v)
     print(f'  저장: {name} = {v}' + (f'  (이전 {old})' if old else ''))
-    p = load_poses()
-    if p.get('sponge_origin') and p.get('board_c'):
-        dz = p['sponge_origin'][2] - p['board_c'][2]
-        flag = '' if 40 <= dz <= 80 else '  ⚠️ 스펀지 두께(약 60mm)와 차이가 큼. 값을 확인하세요.'
-        print(f'  확인: sponge_origin z − board_c z = {dz:.1f}mm{flag}')
 
 
 def run_test(args, cfg):
     from robot import DsrRobot, FakeRobot
-    if args.tool:
-        cfg['tool'] = args.tool
-    if cfg['tool'] == 'indenter':
-        raise SystemExit('압자(indenter)는 아직 지원하지 않습니다 (TODO). --tool finger 로 하세요.')
     poses = load_poses(demo=args.dry_run)
     pc = cfg['press']
     meta = dict(method=pc['method'], contact_n=pc['contact_n'], approach_vel=pc['approach_vel'],

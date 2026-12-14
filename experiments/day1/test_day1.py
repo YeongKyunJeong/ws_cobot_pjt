@@ -124,7 +124,7 @@ def test_force_limit_stops_press(tmp_path):
 
 def test_z_floor_blocks_low_moves(tmp_path):
     ctx = _ctx(tmp_path, 't16_repeat')
-    p = list(ctx.poses['board_c'])
+    p = list(ctx.poses['board_a'])
     p[2] = ctx.robot.z_floor - 10       # 저장된 좌표와 상관없이 하한 아래
     with pytest.raises(SafetyError):
         ctx.robot.move(p)

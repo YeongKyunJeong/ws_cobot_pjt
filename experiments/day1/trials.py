@@ -27,20 +27,45 @@ def _n(ctx, default):
 
 # ---------------------------------------------------------------- 1-1
 def t11_chain(ctx):
-    """ⓐⓑⓒ 세 곳을 0→28N 각 5회 눌렀다 올리며 (z, fz) 연속 기록."""
+    """윗면 두 점을 스펀지 있을 때·없을 때 각각: 높이 찾기 1회 → 3mm 위에서 target_n 까지 누르기 N회.
+
+    스펀지 있음: 접촉 z = 스펀지 윗면, 깊이 = 스펀지 + 받침 + 팔·손가락
+    스펀지 없음: 접촉 z = 블럭판 윗면, 깊이 = 받침 + 팔·손가락 (= 측정 사슬)
+    → 두 점의 두께(윗면 − 블럭판), 받침 기울기, 측정 사슬 변위, 반복성
+    """
     c = ctx.cfg['tests']['t11']
-    require_poses(ctx.poses, c['points'] + ['sponge_origin'])
+    require_poses(ctx.poses, ['sponge_origin'])
     trials = _n(ctx, c['trials'])
-    ctx.ask(f'측정 사슬: {", ".join(c["points"])} 를 0→{c["max_n"]}N 각 {trials}회 (올릴 때도 기록)\n'
-            '  ⚠️ 블럭판 위(ⓑ·ⓒ)를 누르므로 스펀지를 치운 상태여야 합니다')
-    ctx.robot.move(with_z(ctx.poses[c['points'][0]], ctx.poses[c['points'][0]][2] + 50))
-    for name in c['points']:
-        pose = ctx.poses[name]
-        for k in range(1, trials + 1):
-            r = press_point(ctx.robot, ctx.cfg, ctx.log, base_pose=pose, point_id=name,
-                            xy=(pose[0], pose[1]), surface_z=pose[2], target_n=c['max_n'],
-                            mode='curve', trial=k, rigid=True, unload=True)
-            print(f'  {name} #{k}: 접촉 z={r["contact_z"]:.3f}  최대 {r["fmax"]:.1f}N')
+    pts = c['points']
+    top = ctx.poses['sponge_origin'][2]
+    bed_pred = top - ctx.cfg['sponge']['thickness']
+    ctx.ask(f'측정 사슬: 점 {", ".join(f"{k}{tuple(v)}" for k, v in pts.items())} (스펀지 좌표)\n'
+            f'  ① 스펀지 있음 → ② 스펀지 치우고, 각 점 높이 찾기 1회 + 3mm 위에서 {c["target_n"]}N 까지 {trials}회')
+    r = ctx.robot
+    for cond in ('sponge', 'bed'):
+        if cond == 'bed':
+            print('\n  ① 끝. 이제 스펀지를 블럭판에서 치워 주세요 (로봇은 위에서 기다림).')
+            if hasattr(r, 'set_sponge'):
+                r.set_sponge(False)
+            if not ctx.args.yes:
+                input('  → 스펀지 치웠으면 엔터 ')
+        for name, xy in pts.items():
+            pid = f'{name}_{cond}'
+            pose = sponge_to_base(ctx.cfg, ctx.poses, *xy)
+            # 높이 찾기: 스펀지 없을 때는 예측(원점 z − 두께)이 불확실하므로 위에서 넓게 찾는다
+            pred, search = (top, None) if cond == 'sponge' else (bed_pred + c['bed_margin'],
+                                                                   c['bed_margin'] * 2)
+            z0 = probe_height(r, ctx.cfg, ctx.log, base_pose=pose, point_id=pid, xy=tuple(xy),
+                              surface_z=pred, search_depth=search,
+                              note_extra={'kind': 'probe', 'cond': cond})
+            print(f'  {pid}: 높이 {z0:.2f}')
+            for k in range(1, trials + 1):
+                res = press_point(r, ctx.cfg, ctx.log, base_pose=pose, point_id=pid, xy=tuple(xy),
+                                  surface_z=z0, target_n=c['target_n'], mode='curve', trial=k,
+                                  rigid=(cond == 'bed'), unload=True,
+                                  note_extra={'kind': 'press', 'cond': cond})
+                print(f'    #{k}: 접촉 z={res["contact_z"]:.3f}  {c["target_n"]:.0f}N 깊이 {res["depth"]:.3f}')
+    print('\n  끝. 스펀지를 가이드에 맞춰 다시 올리고, sponge_origin 이 바뀌었으면 다시 찍으세요.')
 
 
 # ---------------------------------------------------------------- 1-2
@@ -154,18 +179,14 @@ def t17_scan(ctx):
 
 # ---------------------------------------------------------------- 1-9
 def t19_tool(ctx):
-    tool = ctx.cfg['tool']
-    if tool != 'finger':
-        raise SystemExit('압자(indenter) 시험은 아직 없음 (TODO: 압자 준비 후 재장착·rail_pick 추가)')
     c = ctx.cfg['tests']['t19']
     ref = ctx.cfg['press']['rigid_ref']
     require_poses(ctx.poses, [ref, 'sponge_origin'])
-    ctx.ask(f'도구 비교 (그리퍼 끝): 착좌 확인, 끝 높이 → {c["presses"]}회 누름 → 끝 높이, '
+    ctx.ask(f'그리퍼 끝 점검: 끝 눌림 확인, 끝 높이 → {c["presses"]}회 누름 → 끝 높이, '
             f'같은 점 {c["repeat"]}회 반복')
     r, cfg, poses, log = ctx.robot, ctx.cfg, ctx.poses, ctx.log
-    print('  (재장착 10회는 압자 전용이라 건너뜀)')
     d = seat_check(r, cfg, log, poses, trial=1, ref=ref)
-    print(f'  착좌 확인: 5N↔{cfg["press"]["seat_check_n"][1]}N 끝 높이 차 {d:.3f}mm')
+    print(f'  끝 눌림: 5N↔{cfg["press"]["seat_check_n"][1]}N 끝 높이 차 {d:.3f}mm')
     bc = poses[ref]
     tip = lambda tag: probe_height(r, cfg, log, base_pose=bc, point_id=f'tip_{tag}', xy=(0.0, 0.0),
                                    surface_z=bc[2], note_extra={'tip': tag})
@@ -253,7 +274,7 @@ def t2_cycle(ctx):
     require_poses(ctx.poses, T2_POSES)
     cycles = ctx.args.cycles
     ctx.ask(f'한 사이클 × {cycles}회 ({"연속" if ctx.args.auto else "단계마다 엔터"}). '
-            f'도구 = {ctx.cfg["tool"]} (압자 단계는 건너뜀)')
+            '도구 = 그리퍼 끝')
     r, p, log = ctx.robot, ctx.poses, ctx.log
 
     for cyc in range(1, cycles + 1):
@@ -417,6 +438,6 @@ COMMANDS = {
 }
 
 # 소요 시간 추정 (README·요약용, 분)
-ESTIMATE_MIN = {'t11_chain': 15, 't12_tare': 10, 't13_speed': 25, 't14_force': 15,
+ESTIMATE_MIN = {'t11_chain': 10, 't12_tare': 10, 't13_speed': 25, 't14_force': 15,
                 't15_recovery': 15, 't16_repeat': 5, 't17_scan': 25, 't19_tool': 15,
                 't110_signal': 40, 't2_cycle': 15}

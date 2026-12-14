@@ -137,7 +137,7 @@ def _check_limits(s, pc, floor_z, robot):
 
 
 def probe_height(robot, cfg, log, *, base_pose, point_id, xy, surface_z, trial=0,
-                 approach_vel=None, note_extra=None):
+                 approach_vel=None, note_extra=None, search_depth=None):
     """접촉 감지만 해서 끝 높이(접촉 z)를 잰다. 누르지 않음."""
     pc = cfg['press']
     safe = with_z(base_pose, surface_z + pc['safe_height'])
@@ -147,7 +147,8 @@ def probe_height(robot, cfg, log, *, base_pose, point_id, xy, surface_z, trial=0
     robot.move(with_z(base_pose, surface_z + pc['fast_margin']), vel=pc['fast_vel'])
     vel = approach_vel or pc['approach_vel']
     hit, hit_pos, samples = robot.move_until(
-        with_z(base_pose, _floor(robot, surface_z - pc['search_depth'])), pc['contact_n'], vel)
+        with_z(base_pose, _floor(robot, surface_z - (search_depth or pc['search_depth']))),
+        pc['contact_n'], vel)
     for t, p, f in samples:
         log.log(t, trial, point_id, xy[0], xy[1], p[2], f, 'approach')
     robot.move(safe)
@@ -163,7 +164,7 @@ def probe_height(robot, cfg, log, *, base_pose, point_id, xy, surface_z, trial=0
 def seat_check(robot, cfg, log, poses, trial=0, ref=None):
     """기준점을 seat_check_n(기본 5N, 28N)으로 눌러 끝 높이 차이(mm)를 돌려준다.
 
-    압자: 착좌가 덜 됐으면 30N 에서 더 밀려 들어감. 손가락 끝: 고무 패드 눌림량.
+    그리퍼 끝: 손가락 끝(패드)이 큰 힘에서 더 눌리는 양.
     """
     ref = ref or cfg['press']['rigid_ref']
     pose = poses[ref]
