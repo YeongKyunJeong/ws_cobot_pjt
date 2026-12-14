@@ -17,7 +17,7 @@ ws_cobot_pjt/
 │       ├── seat_inspection  inspection_node: 판정·다음 측정 지시  (검사 알고리즘)
 │       ├── seat_test        fake_evaluate, tc_recorder, fake_publisher (검사 / 백·프)
 │       ├── seat_hmi         hmi_node: PyQt 제어 HMI               (백엔드·프론트엔드)
-│       └── seat_server      web_bridge: FastAPI + rclpy + SQLite  (백엔드·프론트엔드)
+│       └── seat_web         web_bridge: FastAPI + rclpy + SQLite  (백엔드·프론트엔드)
 ├── frontend/                React 대시보드 (조회 전용, 5173)
 ├── ws_dsr/                  두산 M0609 + RG2 실행 환경
 │   └── src/                 (submodule: cobot_rg2)
