@@ -2,6 +2,7 @@
 
 M0609 + RG2로 시트 쿠션을 여러 지점 눌러 두께·강성 지도를 만들고, 내부 결함의 위치·크기·깊이까지 재서 PASS / REWORK / FAIL / MANUAL로 판정하는 품질 게이트.
 상세 내용은 [`docs/D-1 시트 쿠션 검사 셀 프로젝트 기획서.docx`](docs/) 참고.
+역할 사이에 주고받는 것·타입·역할별 할 일은 [`docs/통합_계약서.md`](docs/통합_계약서.md) 참고.
 
 ## 폴더 구조
 
@@ -11,15 +12,12 @@ ws_cobot_pjt/
 ├── ws_cobot1/               ROS2 프로젝트 워크스페이스
 │   └── src/
 │       ├── seat_interfaces  사용자 정의 msg/srv/action           (PM)
-│       ├── seat_task        task_manager: 10단계 상태 머신        (PM)
-│       ├── seat_calib       calib_manager: 시작 보정·기준 지도    (PM)
-│       ├── seat_motion      motion_server: Action 7개, 정밀 누름  (ROS2 로봇 제어)
+│       ├── seat_task        task_manager: 11단계 상태 머신        (PM)
+│       ├── seat_motion      motion_server: Action 4개, 정밀 누름  (ROS2 로봇 제어)
 │       ├── seat_inspection  csct_main: 탄성 검사, inspection_node: 판정·다음 측정 지시
 │       ├── seat_test        fake_evaluate, tc_recorder, fake_publisher (검사 / 백·프)
 │       ├── seat_hmi         hmi_node: PyQt 제어 HMI               (백엔드·프론트엔드)
 │       └── seat_web         web_bridge: FastAPI + rclpy + SQLite  (백엔드·프론트엔드)
-├── experiments/             측정·타당성 실험 (ROS 패키지 아님, 빌드 없이 python3 로 실행)
-│   └── day1/                1일차 시험 1·2 + 기록 데이터(data/)
 ├── frontend/                React 대시보드 (조회 전용, 5173)
 ├── ws_dsr/                  두산 M0609 + RG2 실행 환경
 │   └── src/                 (submodule: cobot_rg2)

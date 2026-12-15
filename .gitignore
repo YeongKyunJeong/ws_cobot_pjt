@@ -237,6 +237,3 @@ frontend/dist/
 *.db
 .vscode/
 
-# ===== experiments: dry-run 기록과 다시 만들 수 있는 보고서 =====
-experiments/*/data/dryrun/
-experiments/*/data/**/report/
