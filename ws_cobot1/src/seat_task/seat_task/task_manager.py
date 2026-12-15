@@ -12,10 +12,10 @@ Pause / resume / reset / emergency stop
 - pause: cancel the running Action (motion_server lifts the hand), PAUSED.
   The sheet, its step and its measurements are kept.
 - resume: re-run the paused phase from its start; earlier measurements stay.
-- reset: send the robot home (/motion/home), drop the sheet's measurements,
-  then READY. On the next start the same
-  sheet is inspected from scratch (from PRESS27 if it is on the bed, from
-  load if it was not picked yet).
+- reset: before pressing it a person puts the sheet back in its input slot
+  and the pen back in its holder. Reset sends the robot home (/motion/home),
+  drops the sheet's measurements, then READY. On the next start the same
+  sheet (same slot, same item_id) is inspected again from step 1.
 - emergency_stop: cancel every Action, ESTOP, alarm EX-13. The state is
   published at once so motion_server can halt in place.
 """
@@ -90,13 +90,6 @@ class Sheet:
         ys = [p[1] for p in grid]
         self.pending = (MeasurePoint.PRESS27, 0, xs, ys)
         self.phase = 'measure'
-
-    def restart_on_bed(self, grid):
-        """Inspect again from PRESS27 (the sheet stays on the bed)."""
-        self.clear_measurements()
-        self.step_times = [-1.0] * 11
-        self.t0 = time.monotonic()
-        self.start_measure(grid)
 
 
 class TaskManager(Node):
@@ -210,7 +203,7 @@ class TaskManager(Node):
             self._interrupt = 'estop'
             self._set_state(CellState.ESTOP)
             self._cancel_goals()
-        self._alarm('EX-13', Alarm.ERROR, '비상정지: 확인 후 리셋')
+        self._alarm('EX-13', Alarm.ERROR, '비상정지: 시트는 투입대 그 칸, 펜은 거치대에 두고 리셋')
         return self._answer(res, True, 'ESTOP')
 
     @staticmethod
@@ -357,19 +350,13 @@ class TaskManager(Node):
             self._alarm(getattr(e, 'code', ''), Alarm.ERROR, f'리셋 실패, 홈 이동 안 됨: {e}')
             return
         with self._lock:
-            sheet = self._sheet
-            if sheet is not None:
-                if sheet.on_bed:
-                    # TODO(PM): the contract says "from step 3 (align)", but
-                    # Load has no align-only goal yet, so this re-measures
-                    # from PRESS27 without re-aligning.
-                    sheet.restart_on_bed(self.grid)
-                else:
-                    self._sheet = None   # same slot, from step 1
+            # The person has put the sheet back in its slot: same slot and
+            # item_id, from step 1 (next_item_id only moves on when done).
+            self._sheet = None
             self._homing = False
             self._set_state(CellState.READY)
         self._detail('')
-        self._alarm('', Alarm.INFO, '리셋 끝: 홈 도착, 지금 시트는 처음부터 다시 검사')
+        self._alarm('', Alarm.INFO, '리셋 끝: 홈 도착, 그 시트를 1단계부터 다시 검사')
 
     # ------------------------------------------------------------ worker
 

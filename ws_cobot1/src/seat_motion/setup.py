@@ -15,7 +15,7 @@ setup(
     zip_safe=True,
     maintainer='lee',
     maintainer_email='lee@todo.todo',
-    description='motion_server: 7 robot actions (precision press, edge touch, load-curve recording, compliance/force control, gripper)',
+    description='motion_server: robot actions (press, load curve, force control, gripper)',
     license='MIT',
     extras_require={
         'test': [

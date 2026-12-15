@@ -1,0 +1,130 @@
+"""
+RG2 gripper through the OnRobot driver (/onrobot/sendCommand).
+
+Every file that moves the gripper (server.py for the sponge, marking.py for
+the pen) uses this one class and passes the width it wants in mm:
+
+    grip = Gripper(node)
+    grip.move(80.0)      # open to 80 mm, returns when the fingers stop
+    grip.open_full()     # 110 mm
+
+The force stays at 40 N: the driver starts at the RG2 maximum and only 'i' or
+'d' commands change it, and nothing in this cell sends those.
+
+Real robot: the driver answers at once, so move() then waits on
+/onrobot_joint_states (effort is non-zero while the fingers are moving).
+Virtual mode (virtual:=True): the stand-in node takes a joint angle in rad
+instead of a width and answers only when it gets there, so move() converts.
+
+move() blocks the calling thread. Call it from an Action execute callback or
+another worker thread of a node spun by a MultiThreadedExecutor, never from a
+callback of a single-threaded executor (that would wait forever).
+"""
+
+import threading
+import time
+
+from onrobot_rg_msgs.srv import SetCommand
+from sensor_msgs.msg import JointState
+
+
+MAX_WIDTH_MM = 110.0          # RG2 stroke
+FORCE_N = 40.0                # fixed (driver default for rg2)
+
+# Stand-in node (m0609_rg2_bringup gripper_virtual_node.py) joint limits.
+VIRTUAL_OPEN_RAD = -0.558505
+VIRTUAL_CLOSED_RAD = 0.785398
+
+
+class GripperError(RuntimeError):
+    """The gripper did not answer or did not finish in time."""
+
+
+def width_command(width_mm):
+    """
+    Return the driver command for a width.
+
+    The real driver takes the width in 1/10 mm as a string, 0 to 1100.
+    """
+    width_mm = min(MAX_WIDTH_MM, max(0.0, float(width_mm)))
+    return str(int(round(width_mm * 10)))
+
+
+def virtual_command(width_mm):
+    """Return the stand-in node command: a joint angle in rad."""
+    width_mm = min(MAX_WIDTH_MM, max(0.0, float(width_mm)))
+    k = width_mm / MAX_WIDTH_MM
+    return f'{VIRTUAL_CLOSED_RAD + k * (VIRTUAL_OPEN_RAD - VIRTUAL_CLOSED_RAD):.6f}'
+
+
+class Gripper:
+    """Open or close the RG2 to a width in mm. Force is fixed at 40 N."""
+
+    def __init__(self, node, *, virtual=False, timeout_s=3.0, settle_s=1.0,
+                 service='/onrobot/sendCommand', status_topic='/onrobot_joint_states',
+                 callback_group=None):
+        self._node = node
+        self._virtual = virtual
+        self._timeout_s = timeout_s
+        self._settle_s = settle_s     # wait this long if no status arrives
+        self._cli = node.create_client(SetCommand, service, callback_group=callback_group)
+        self._busy = None             # None until the first status message
+        self._status_t = 0.0
+        self._lock = threading.Lock()
+        if not virtual:
+            node.create_subscription(JointState, status_topic, self._on_status, 10,
+                                     callback_group=callback_group)
+
+    def ready(self, timeout_s=5.0):
+        """Return True when the driver's service is up."""
+        return self._cli.wait_for_service(timeout_sec=timeout_s)
+
+    def open_full(self):
+        """Open fully (110 mm)."""
+        self.move(MAX_WIDTH_MM)
+
+    def move(self, width_mm):
+        """Go to width_mm and return when the fingers have stopped."""
+        req = SetCommand.Request()
+        req.command = (virtual_command(width_mm) if self._virtual
+                       else width_command(width_mm))
+        if not self._cli.service_is_ready() and not self.ready(self._timeout_s):
+            raise GripperError('그리퍼 드라이버 응답 없음 (/onrobot/sendCommand)')
+        sent = time.monotonic()
+        res = self._call(req)
+        if not res.success:
+            raise GripperError(f'그리퍼 명령 실패: {res.message or req.command}')
+        if not self._virtual:
+            self._wait_stopped(sent)
+
+    def _call(self, req):
+        done = threading.Event()
+        fut = self._cli.call_async(req)
+        fut.add_done_callback(lambda _: done.set())
+        if not done.wait(self._timeout_s):
+            self._cli.remove_pending_request(fut)
+            raise GripperError('그리퍼 명령 시간 초과')
+        return fut.result()
+
+    def _on_status(self, msg):
+        with self._lock:
+            self._busy = any(abs(e) > 1e-6 for e in msg.effort)
+            self._status_t = time.monotonic()
+
+    def _wait_stopped(self, sent):
+        """Wait until the driver reports the fingers are no longer moving."""
+        deadline = sent + self._timeout_s
+        # The status updates at the driver's rate, so give it a moment to
+        # show "busy" before trusting "not busy".
+        min_t = sent + 0.3
+        while time.monotonic() < deadline:
+            time.sleep(0.02)
+            with self._lock:
+                busy, t = self._busy, self._status_t
+            if busy is None or t < sent:
+                if time.monotonic() - sent > self._settle_s and busy is None:
+                    return            # no status topic: fixed wait only
+                continue
+            if not busy and time.monotonic() >= min_t:
+                return
+        raise GripperError('그리퍼가 시간 안에 멈추지 않음')
