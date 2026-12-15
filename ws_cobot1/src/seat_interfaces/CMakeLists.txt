@@ -21,6 +21,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/Mark.action"
   "action/Unload.action"
   "action/Home.action"
+  "srv/SetSpeed.srv"
   DEPENDENCIES builtin_interfaces
 )
 ament_export_dependencies(rosidl_default_runtime)

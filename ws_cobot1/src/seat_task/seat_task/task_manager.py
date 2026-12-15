@@ -1,6 +1,10 @@
 """
 task_manager: runs the 11-step cell, handles the 5 buttons, publishes state.
 
+Speed: /cell/set_speed (0-100 %, READY or PAUSED only) is stored and applied
+at the next start / resume, then published as CellState.speed_pct. Each node
+reads it when an Action starts. Start / resume are refused at 0 %.
+
 Threads
 - The rclpy executor thread serves the 5 button services, the 5 Hz state timer,
   and Action / service futures.
@@ -34,6 +38,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from seat_interfaces.action import Home, Inspect, Load, Unload
 from seat_interfaces.action import Mark as MarkAction
 from seat_interfaces.msg import Alarm, CellState, InspectionResult, Mark
+from seat_interfaces.srv import SetSpeed
 from seat_task.steps import (INSPECT_STAGE_STEP, LOAD_STAGE_STEP, ON_BED_STAGES,
                              STEP_NAMES, UNLOAD_STAGE_STEP)
 from std_srvs.srv import Trigger
@@ -102,6 +107,8 @@ class TaskManager(Node):
         self._sheet = None
         self._slot = 1
         self._counts = {R.PASS: 0, R.REWORK: 0, R.FAIL: 0, R.MANUAL: 0}
+        self._speed_set = 50        # from /cell/set_speed, applied at start / resume
+        self._speed = 50            # applied now (CellState.speed_pct)
 
         best_effort = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
@@ -119,6 +126,7 @@ class TaskManager(Node):
                          ('resume', self._on_resume), ('reset', self._on_reset),
                          ('emergency_stop', self._on_estop)):
             self.create_service(Trigger, '/cell/' + name, fn, callback_group=cb)
+        self.create_service(SetSpeed, '/cell/set_speed', self._on_set_speed, callback_group=cb)
 
         self.create_timer(0.2, self._publish_state, callback_group=cb)
         self._worker = threading.Thread(target=self._worker_loop, daemon=True)
@@ -131,6 +139,9 @@ class TaskManager(Node):
         with self._lock:
             if self._state != CellState.READY:
                 return self._answer(res, False, 'start: READY에서만')
+            if self._speed_set == 0:
+                return self._answer(res, False, 'start: 속도 0%')
+            self._speed = self._speed_set
             self._interrupt = None
             self._set_state(CellState.RUNNING)
         self._wake.set()
@@ -149,9 +160,12 @@ class TaskManager(Node):
         with self._lock:
             if self._state != CellState.PAUSED:
                 return self._answer(res, False, 'resume: PAUSED에서만')
+            if self._speed_set == 0:
+                return self._answer(res, False, 'resume: 속도 0%')
         if not self._worker_idle.wait(3.0):
             return self._answer(res, False, '아직 멈추는 중, 잠시 후 다시')
         with self._lock:
+            self._speed = self._speed_set
             self._interrupt = None
             self._set_state(CellState.RUNNING)
         self._wake.set()
@@ -182,6 +196,15 @@ class TaskManager(Node):
             self._cancel_goals()
         self._alarm('EX-13', Alarm.ERROR, '비상정지: 시트는 투입대 그 칸, 펜 · 압자는 거치대에 두고 리셋')
         return self._answer(res, True, 'ESTOP')
+
+    def _on_set_speed(self, req, res):
+        with self._lock:
+            if self._state not in (CellState.READY, CellState.PAUSED):
+                return self._answer(res, False, 'set_speed: READY · PAUSED에서만')
+            if req.speed_pct > 100:
+                return self._answer(res, False, 'set_speed: 0~100%')
+            self._speed_set = req.speed_pct
+        return self._answer(res, True, f'{req.speed_pct}% 저장 (다음 start · resume 때 적용)')
 
     @staticmethod
     def _answer(res, ok, msg):
@@ -235,6 +258,7 @@ class TaskManager(Node):
             m.count_rework = self._counts[R.REWORK]
             m.count_fail = self._counts[R.FAIL]
             m.count_manual = self._counts[R.MANUAL]
+            m.speed_pct = self._speed
         self.pub_state.publish(m)
 
     def _alarm(self, code, level, message):

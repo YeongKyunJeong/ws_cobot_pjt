@@ -15,3 +15,4 @@ uint32  count_pass
 uint32  count_rework
 uint32  count_fail
 uint32  count_manual
+uint8   speed_pct       # 지금 적용 중인 동작 속도 (%). /cell/set_speed 값이 start · resume 때 적용됨
