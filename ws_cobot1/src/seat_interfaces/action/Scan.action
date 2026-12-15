@@ -1,5 +1,5 @@
 uint32 item_id          # /inspection/point에 채우려면 필요
-uint8  kind             # MeasurePoint 상수. CURVE면 하중 곡선 모드, 나머지는 누름 모드 (초안의 mode PRESS/CURVE를 대신함)
+uint8  kind             # 측정 단계 (MeasurePoint.PRESS27 / CHECK9 / DETAIL / CURVE). CURVE면 하중 곡선, 나머지는 누름
 uint8  zone             #
 float32[] xs            # 공칭 스펀지 좌표
 float32[] ys

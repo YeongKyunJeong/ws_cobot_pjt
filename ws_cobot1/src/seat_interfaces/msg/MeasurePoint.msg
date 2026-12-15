@@ -1,12 +1,13 @@
-uint8 SCAN=0
-uint8 CONFIRM=1
-uint8 PROBE=2
-uint8 CURVE=3
+# 측정 단계 (Evaluate의 step · next_step도 이 값을 쓴다)
+uint8 PRESS27=0     # 27점 스캔 → 의심점 찾기
+uint8 CHECK9=1      # 의심점 둘레 3×3 → 진짜인지 확정 + 가장 무른 점
+uint8 DETAIL=2      # 가장 무른 점에서 4방향 이분 탐색 → 경계 4점 → 중심 · 지름
+uint8 CURVE=3       # 중심을 0→25N으로 → 하중 곡선 → 깊이
 uint8 FINGER=0
 uint8 INDENTER=1
 uint32  item_id
-uint8   kind
-int16   point_idx       # SCAN은 1~27 (점 번호표), 그 외 -1
+uint8   kind            # 측정 단계 (PRESS27 / CHECK9 / DETAIL / CURVE)
+int16   point_idx       # PRESS27은 1~27 (점 번호표), 그 외 -1
 uint8   zone            # 의심 구역 0 = 없음, 1~2
 float32 x_mm            # 공칭 스펀지 좌표
 float32 y_mm
