@@ -1,4 +1,5 @@
-"""ui_bridge 노드: PyQt HMI 안에 rclpy 노드가 같이 있습니다 (계약서 ui_bridge).
+"""
+ui_bridge 노드: PyQt HMI 안에 rclpy 노드가 같이 있습니다 (계약서 ui_bridge).
 
 실행: ``ros2 run seat_ui ui_bridge``. 토픽 이름은 ``--ros-args -p 이름:=값``으로 바꿉니다.
 """

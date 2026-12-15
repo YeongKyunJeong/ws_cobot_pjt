@@ -1,4 +1,5 @@
-"""ROS 메시지 → 화면이 쓰는 dict. rclpy · Qt 없이 돌아가서 pytest로 시험합니다.
+"""
+ROS 메시지 → 화면이 쓰는 dict. rclpy · Qt 없이 돌아가서 pytest로 시험합니다.
 
 dict의 키는 메시지 필드 이름과 같고, 시각(builtin_interfaces/Time)은 초(float)로 바꿉니다.
 좌표는 메시지 그대로(로봇 베이스 mm)입니다.
@@ -32,7 +33,8 @@ def _median(values):
 
 
 class StiffnessEstimator:
-    """MeasurePoint에 stiffness_pct가 없을 때 화면에서 강성 %를 어림합니다.
+    """
+    MeasurePoint에 stiffness_pct가 없을 때 화면에서 강성 %를 어림합니다.
 
     기획서 방식대로 같은 시트 · 같은 그룹(가장자리 13 / 안쪽 14)의 깊이 중앙값과 비교합니다.
     s = (중앙값 - 깊이) / 중앙값 × 100, + = 단단함. 시트 전체 10점 미만이거나 그룹 4점 미만이면 NaN.

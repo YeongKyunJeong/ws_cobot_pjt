@@ -1,4 +1,5 @@
-"""로봇 없이 task_manager · inspection_node · 로봇 드라이버를 흉내 내는 데모 백엔드.
+"""
+로봇 없이 task_manager · inspection_node · 로봇 드라이버를 흉내 내는 데모 백엔드.
 
 ros_backend.RosBackend와 같은 시그널 · 메서드입니다. dict의 키는 ROS 메시지의 필드 이름과 같고,
 좌표는 ROS와 같이 로봇 베이스 mm입니다 (내부 계산은 시트 좌표로 하고 보낼 때 바꿉니다).
@@ -261,7 +262,8 @@ class SimBackend(QObject):
         self._emit()
 
     def _rate(self):
-        """데모 진행 배율. 속도 50 % = 1배.
+        """
+        데모 진행 배율. 속도 50 % = 1배.
 
         요구서 A-4 제안대로 누르며 재는 속도는 바뀌지 않으므로, 측정 단계(4~6)에서는 시간의 절반
         (누르는 시간)이 속도와 상관없이 그대로입니다.

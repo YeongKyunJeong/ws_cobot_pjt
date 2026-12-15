@@ -1,4 +1,5 @@
-"""창과 실행 진입점.
+"""
+창과 실행 진입점.
 
 - ``ros2 run seat_ui ui_bridge``: 실제 셀 (rclpy 노드 ui_bridge).
 - ``ros2 run seat_ui ui_bridge_demo`` 또는 ``python3 -m seat_ui``: 로봇 없는 데모.
