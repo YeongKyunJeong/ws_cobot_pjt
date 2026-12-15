@@ -1,0 +1,9 @@
+uint32 item_id          #
+Mark[] marks
+---
+Mark[] marks            # drawn 채움
+float32 pen_tip_z_mm
+bool   ok
+---
+uint8   index
+float32 force_n

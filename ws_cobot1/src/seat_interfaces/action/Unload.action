@@ -1,0 +1,8 @@
+uint32 item_id          #
+uint8  grade            # InspectionResult 상수. MANUAL은 불합격 칸(3)에 놓고 알람
+---
+bool    ok
+uint8   sort_slot       # 1 합격 / 2 재작업 / 3 불합격·수작업
+float32 stack_height_mm
+---
+string  stage           # "push" "grasp" "place"
