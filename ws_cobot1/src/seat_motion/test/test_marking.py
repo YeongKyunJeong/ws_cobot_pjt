@@ -149,7 +149,7 @@ def make(robot, **extra):
     return m
 
 
-def mark(sym, x=150.0, y=126.0, size=30.0):
+def mark(sym, x=455.0, y=-1.5, size=30.0):
     return Mark(symbol=sym, x_mm=x, y_mm=y, size_mm=size, drawn=Mark.PENDING)
 
 
@@ -166,14 +166,14 @@ def test_shapes_fit_their_size():
 
 def test_draws_all_marks_and_returns_pen():
     robot = FakeRobot()
-    marks, tip, ok = make(robot).run([mark(Mark.X), mark(Mark.O, 60, 78), mark(Mark.TRI)])
+    marks, tip, ok = make(robot).run([mark(Mark.X), mark(Mark.O, 365, -49.5), mark(Mark.TRI)])
     assert ok and [m.drawn for m in marks] == [Mark.OK] * 3
     assert abs(tip - TIP) < 2.5
     assert robot.pen and not robot.holding           # pen back in the holder
     assert robot.mode == 1 and robot.drawn
-    # The X's first stroke ends at the robot point of sheet (150+h, 126+h).
+    # The X's first stroke ends at (455+h, -1.5+h).
     h = 15.0 / math.sqrt(2)
-    assert any(math.hypot(x - (305 + 150 + h), y - (-127.5 + 126 + h)) < 1e-6
+    assert any(math.hypot(x - (455 + h), y - (-1.5 + h)) < 1e-6
                for x, y in robot.drawn)
 
 

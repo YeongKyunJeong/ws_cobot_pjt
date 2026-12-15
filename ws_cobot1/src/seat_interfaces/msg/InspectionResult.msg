@@ -15,7 +15,7 @@ builtin_interfaces/Time stamp      #
 uint32  item_id
 uint8   grade
 uint8   defect_type     # 대표 결함 (2곳이면 큰 쪽). 나머지는 marks에
-float32 defect_x_mm
+float32 defect_x_mm     # 로봇 베이스 좌표 mm
 float32 defect_y_mm
 float32 defect_d_mm     # 등가 지름 (보정식 적용 후)
 float32 defect_depth_mm # 덮개층 두께

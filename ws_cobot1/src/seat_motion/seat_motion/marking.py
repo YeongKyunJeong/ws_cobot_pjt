@@ -7,7 +7,7 @@ motion_server's Mark Action calls Marking.run(). Everything about the pen is
 in this file. It moves the robot with DSR_ROBOT2 (Launch + DR_init style):
 
     dsr = init_dsr(dsr_node)                  # once per process
-    marking = Marking(dsr, dsr_node, Gripper(other_node), SheetFrame())
+    marking = Marking(dsr, dsr_node, Gripper(other_node))
     marks, tip_mm, ok = marking.run(goal.marks, feedback=fb, should_stop=check)
 
 Rules (see the integration notes):
@@ -32,8 +32,6 @@ import math
 import time
 
 from seat_interfaces.msg import Mark
-
-from seat_motion.sheet_frame import SheetFrame
 
 
 SETTINGS = {
@@ -89,7 +87,7 @@ class Stopped(Exception):
 
 def symbol_strokes(symbol, cx, cy, size_mm):
     """
-    Return the strokes of one symbol in sheet mm.
+    Return the strokes of one symbol in robot base mm.
 
     Each stroke is ('line', [(x, y), ...]) drawn without lifting, or
     ('circle', (cx, cy), r). Every symbol fits in a circle of diameter size_mm
@@ -124,12 +122,11 @@ def init_dsr(dsr_node, robot_id='dsr01', model='m0609'):
 class Marking:
     """Draw the marks of one sheet with the pen."""
 
-    def __init__(self, dr, dsr_node, gripper, frame=None, settings=None, log=print):
+    def __init__(self, dr, dsr_node, gripper, settings=None, log=print):
         from dsr_msgs2.srv import MoveStop
         self.dr = dr
         self._node = dsr_node
         self.grip = gripper
-        self.frame = frame or SheetFrame()
         self.s = dict(SETTINGS, **(settings or {}))
         self.log = log
         self.holding_pen = False
@@ -157,7 +154,7 @@ class Marking:
         """Call on reset: a person has put the pen back in its holder."""
         self.holding_pen = False
 
-    def run(self, marks, offset=(0.0, 0.0), feedback=None, should_stop=None):
+    def run(self, marks, feedback=None, should_stop=None):
         """
         Draw every PENDING mark. Returns (marks, pen_tip_mm, ok).
 
@@ -179,7 +176,7 @@ class Marking:
             if m.drawn != Mark.PENDING:
                 continue
             self._index = i
-            ok = all(self._stroke(st, tip, offset)
+            ok = all(self._stroke(st, tip)
                      for st in symbol_strokes(m.symbol, m.x_mm, m.y_mm, m.size_mm))
             m.drawn = Mark.OK if ok else Mark.SKIPPED
         self._return_pen()
@@ -225,10 +222,13 @@ class Marking:
 
     # ---------------------------------------------------------------- draw
 
-    def _stroke(self, stroke, tip, offset):
+    def _stroke(self, stroke, tip):
         """Draw one stroke. Returns False if the pen never touched."""
         dr, s = self.dr, self.s
-        to_r = (lambda x, y: tuple(v + o for v, o in zip(self.frame.to_robot(x, y), offset)))
+
+        def to_r(x, y):
+            return x, y              # marks are already robot base mm
+
         if stroke[0] == 'circle':
             (cx, cy), r = stroke[1], stroke[2]
             start = to_r(cx + r, cy)
@@ -354,9 +354,9 @@ def main():
     """
     Try marking without task_manager.
 
-    ros2 run seat_motion marking --dry-run O 150 126 30   # print the path only
-    ros2 run seat_motion marking O 150 126 30             # draw on the robot
-    Symbol is X, TRI or O; then sheet x, y (mm) and size (mm).
+    ros2 run seat_motion marking --dry-run O 455 -1.5 30   # print the path only
+    ros2 run seat_motion marking O 455 -1.5 30             # draw on the robot
+    Symbol is X, TRI or O; then robot base x, y (mm) and size (mm).
     """
     import sys
     args = [a for a in sys.argv[1:] if not a.startswith('--ros-args')]
@@ -367,12 +367,11 @@ def main():
         return
     sym = {'X': Mark.X, 'TRI': Mark.TRI, 'O': Mark.O}[args[0].upper()]
     x, y, size = map(float, args[1:])
-    frame = SheetFrame()
     for st in symbol_strokes(sym, x, y, size):
         if st[0] == 'circle':
-            print('circle center', frame.to_robot(*st[1]), 'r', round(st[2], 1))
+            print('circle center', st[1], 'r', round(st[2], 1))
         else:
-            print('line', [tuple(round(v, 1) for v in frame.to_robot(*p)) for p in st[1]])
+            print('line', [tuple(round(v, 1) for v in p) for p in st[1]])
     if dry:
         return
 

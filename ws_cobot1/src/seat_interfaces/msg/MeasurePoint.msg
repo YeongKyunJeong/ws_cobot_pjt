@@ -10,7 +10,7 @@ uint32  item_id
 uint8   kind            # 측정 단계 (PRESS27 / CHECK9 / DETAIL / CURVE)
 int16   point_idx       # PRESS27은 1~27 (점 번호표), 그 외 -1
 uint8   zone            # 의심 구역 0 = 없음, 1~2
-float32 x_mm            # 공칭 스펀지 좌표
+float32 x_mm            # 로봇 베이스 좌표 mm (27점 표: 1번 335,-97.5 … 27번 545,142.5)
 float32 y_mm
 float32 contact_z_mm    # 2N 접촉 높이를 "도마 위 높이"로 (= 그 점의 두께). inspection_node가 티칭 값으로 계산
 float32 depth_mm        # 접촉 높이 − 판독 높이
