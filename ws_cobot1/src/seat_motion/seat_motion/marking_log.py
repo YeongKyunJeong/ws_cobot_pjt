@@ -15,10 +15,11 @@ import datetime
 import os
 
 RUN_COLUMNS = ['run_id', '시작', '끝', '걸린 시간(s)', '기호 수', '성공', '건너뜀',
-               '재시도 합계', '결과', '오류', '누르는 힘(N)', '그리는 속도(mm/s)',
+               '재시도 합계', '결과', '오류', '펜 잡은 너비(mm)', '누르는 힘(N)', '그리는 속도(mm/s)',
                'Z 강성(N/m)', '메모']
 STROKE_COLUMNS = ['run_id', '시각', '기호 번호', '기호', 'x(mm)', 'y(mm)', '크기(mm)',
-                  '획 번호', '시도', '닿은 z(mm)', '최대 힘(N)', '걸린 시간(s)', '결과', '오류']
+                  '획 번호', '시도', '닿은 z(mm)', '펜 길이(mm)', '그리퍼 너비(mm)', '최대 힘(N)',
+                  '걸린 시간(s)', '결과', '오류']
 
 
 def default_dir():
@@ -79,13 +80,13 @@ class MarkingLog:
         self.msg(f'재시도: {what} ({error})')
 
     def stroke(self, mark_i, mark, stroke_i, attempt, touch_z, max_force, secs, result,
-               error=''):
+               error='', tip=None, width=None):
         if self.run is None:
             return
         self.strokes.append([self.run['run_id'], _now(), mark_i + 1, _symbol(mark.symbol),
                              round(mark.x_mm, 2), round(mark.y_mm, 2), round(mark.size_mm, 1),
-                             stroke_i + 1, attempt, _r(touch_z), _r(max_force), _r(secs),
-                             result, error])
+                             stroke_i + 1, attempt, _r(touch_z), _r(tip), _r(width),
+                             _r(max_force), _r(secs), result, error])
 
     def finish(self, marks, result, error=''):
         if self.run is None:
@@ -95,7 +96,8 @@ class MarkingLog:
         drawn = [m for m in marks if m.drawn == 1]
         row = [r['run_id'], r['시작'], end, _r((end - r['시작']).total_seconds()),
                len(marks), len(drawn), len(marks) - len(drawn), r['retries'], result, error,
-               s.get('draw_force_n'), s.get('draw_vel'), s.get('draw_z_stiffness'), r['note']]
+               _r(r.get('grip_width')), s.get('draw_force_n'), s.get('draw_vel'),
+               s.get('draw_z_stiffness'), r['note']]
         self.msg(f'run 끝: {result} {error}')
         try:
             os.makedirs(self.dir, exist_ok=True)

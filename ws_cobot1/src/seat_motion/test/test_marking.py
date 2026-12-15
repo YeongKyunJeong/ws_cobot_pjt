@@ -27,7 +27,8 @@ def no_sleep(monkeypatch):
         sleep=lambda _: None, monotonic=marking.time.monotonic))
 
 
-SAFE_Z = 443.0
+SAFE_Z = 476.36
+TIP = 55.0                     # pen tip below the gripper tip
 SETTINGS = {'retries': 2}      # everything else: the real SETTINGS in marking.py
 PEN = (296.86, 255.18, 111.52)
 
@@ -39,8 +40,9 @@ class FakeRobot:
     DR_QSTOP = 1
     DR_SSTOP = 2
     DR_HOME_TARGET_USER = 1
+    DR_BASE = 0
     ROBOT_MODE_AUTONOMOUS = 1
-    HOME = [367.0, 6.0, 443.0, 95.65, 155.55, -80.76]
+    HOME = [367.0, 6.0, 520.0, 0.0, 180.0, 0.0]          # fkin of J3 = J5 = 90
 
     def __init__(self, pen=True):
         self.pos = list(self.HOME)
@@ -55,6 +57,7 @@ class FakeRobot:
         self.fail_amovel = 0         # next n amovel calls return -1
         self.no_touch = 0            # next n probes find no sheet
         self.homed = 0
+        self.drop_after = None       # drop the pen after this many strokes
 
     def surface(self):
         x, y = self.pos[:2]
@@ -93,8 +96,13 @@ class FakeRobot:
         self.pos = list(p)
         return 0
 
-    def move_home(self, target=None):
+    def fkin(self, j, ref=None):
+        return list(self.HOME)
+
+    def amovej(self, j, vel=None, acc=None):
+        assert list(j) == [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]
         self.homed += 1
+        self.moves.append((list(self.pos), list(self.HOME)))
         self.target = list(self.HOME)
         return 0
 
@@ -114,7 +122,7 @@ class FakeRobot:
         return 2
 
     def get_tool_force(self):
-        dz = self.surface() - self.pos[2]
+        dz = self.surface() - (self.pos[2] - (TIP if self.holding else 0.0))
         return [0.0, 0.0, 5.0 * dz if dz > 0 else 0.0]
 
     def get_current_posx(self):
@@ -128,6 +136,10 @@ class FakeRobot:
         return 0
 
     def release_force(self):
+        if self.force_on and self.drop_after is not None:
+            self.drop_after -= 1
+            if self.drop_after == 0:
+                self.holding = False
         self.force_on = False
 
     def release_compliance_ctrl(self):
@@ -139,12 +151,17 @@ class FakeGripper:
     def __init__(self, robot):
         self.robot = robot
         self.fail = 0
+        self.cmd = 110.0
+
+    def width_mm(self):
+        return 17.0 if self.robot.holding and self.cmd < 17 else self.cmd
 
     def move(self, width):
         from seat_motion.gripper import GripperError
         if self.fail:
             self.fail -= 1
             raise GripperError('no answer')
+        self.cmd = width
         r = self.robot
         at_holder = math.dist(r.pos[:3], PEN) < 1
         if width <= 2.0 and r.pen and at_holder:
@@ -188,6 +205,7 @@ def test_draws_all_marks_returns_pen_and_goes_home():
     assert ok and [m.drawn for m in marks] == [Mark.OK] * 3
     assert robot.pen and not robot.holding           # pen back in the holder
     assert robot.mode == 1 and robot.drawn and robot.homed == 1
+    assert robot.pos == robot.HOME and abs(tip - TIP) < 2.5
     h = 15.0 / math.sqrt(2)                          # X's first stroke ends at (455+h, -1.5+h)
     assert any(math.hypot(x - (455 + h), y - (-1.5 + h)) < 1e-6 for x, y in robot.drawn)
 
@@ -197,7 +215,7 @@ def test_turns_only_in_the_air_and_holder_moves_are_vertical():
     make(robot).run([mark(Mark.X)])
     for a, b in robot.moves:
         if any(abs(p - q) > 0.05 for p, q in zip(a[3:], b[3:])):     # angle changes
-            assert abs(a[2] - SAFE_Z) < 0.1 and abs(b[2] - SAFE_Z) < 0.1
+            assert a[2] >= SAFE_Z - 0.1 and b[2] >= SAFE_Z - 0.1
         if math.dist(b[:3], PEN) < 1 or math.dist(a[:3], PEN) < 1:   # into / out of the holder
             assert math.dist(a[:2], b[:2]) < 0.1
         if math.dist(a[:2], b[:2]) > 30:                             # long moves only up high
@@ -260,3 +278,18 @@ def test_pause_keeps_pen_and_lifts():
         m.run([mark(Mark.X)], should_stop=stop)
     assert e.value.kind == 'pause' and m.holding_pen and robot.holding
     assert not robot.force_on
+
+
+def test_no_pen_in_holder_skips_all_and_goes_home():
+    robot = FakeRobot(pen=False)
+    marks, _, ok = make(robot).run([mark(Mark.X), mark(Mark.O)])
+    assert not ok and [m.drawn for m in marks] == [Mark.SKIPPED] * 2
+    assert not robot.drawn and robot.homed == 1
+
+
+def test_dropped_pen_skips_the_rest():
+    robot = FakeRobot()
+    robot.drop_after = 1                 # the pen falls out after the first stroke
+    marks, _, ok = make(robot).run([mark(Mark.X), mark(Mark.O)])
+    assert not ok and [m.drawn for m in marks] == [Mark.SKIPPED] * 2
+    assert robot.homed == 1
