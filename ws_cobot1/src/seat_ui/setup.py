@@ -1,6 +1,6 @@
 from setuptools import find_packages, setup
 
-package_name = 'seat_web'
+package_name = 'seat_ui'
 
 setup(
     name=package_name,
@@ -15,7 +15,7 @@ setup(
     zip_safe=True,
     maintainer='lee',
     maintainer_email='lee@todo.todo',
-    description='web_bridge: FastAPI + rclpy, topics -> SQLite -> WebSocket (read-only)',
+    description='ui_bridge: FastAPI + rclpy, the only node between ROS and the React screens (topics -> SQLite -> WebSocket/REST, buttons -> /cell services)',
     license='MIT',
     extras_require={
         'test': [
@@ -24,7 +24,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'web_bridge = seat_web.web_bridge:main'
+            'ui_bridge = seat_ui.ui_bridge:main'
         ],
     },
 )

@@ -229,7 +229,7 @@ log/
 
 # ===== Frontend (React) =====
 node_modules/
-frontend/dist/
+**/web/dist/
 
 # ===== Runtime data =====
 *.sqlite

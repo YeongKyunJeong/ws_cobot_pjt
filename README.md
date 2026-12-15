@@ -16,9 +16,7 @@ ws_cobot_pjt/
 │       ├── seat_motion      motion_server: Action 4개, 정밀 누름  (ROS2 로봇 제어)
 │       ├── seat_inspection  csct_main: 탄성 검사, inspection_node: 판정·다음 측정 지시
 │       ├── seat_test        fake_evaluate, tc_recorder, fake_publisher (검사 / 백·프)
-│       ├── seat_hmi         hmi_node: PyQt 제어 HMI               (백엔드·프론트엔드)
-│       └── seat_web         web_bridge: FastAPI + rclpy + SQLite  (백엔드·프론트엔드)
-├── frontend/                React 대시보드 (조회 전용, 5173)
+│       └── seat_ui          ui_bridge: FastAPI + rclpy + SQLite, web/: React 화면  (백엔드·프론트엔드)
 ├── ws_dsr/                  두산 M0609 + RG2 실행 환경
 │   └── src/                 (submodule: cobot_rg2)
 └── archive/                 프로젝트와 무관한 실습 코드 보관 (빌드 제외, COLCON_IGNORE)

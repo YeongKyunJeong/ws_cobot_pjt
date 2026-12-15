@@ -1,14 +1,15 @@
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
-  <name>seat_web</name>
+  <name>seat_ui</name>
   <version>0.0.0</version>
-  <description>web_bridge: FastAPI + rclpy, topics -> SQLite -> WebSocket (read-only)</description>
+  <description>ui_bridge: FastAPI + rclpy, the only node between ROS and the React screens (topics to SQLite to WebSocket/REST, buttons to /cell services)</description>
   <maintainer email="lee@todo.todo">lee</maintainer>
   <license>MIT</license>
 
   <depend>rclpy</depend>
   <depend>seat_interfaces</depend>
+  <exec_depend>std_srvs</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
