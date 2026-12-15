@@ -115,6 +115,8 @@ class TaskManager(Node):
         self.pub_state = self.create_publisher(CellState, '/cell/state', best_effort)
         self.pub_alarm = self.create_publisher(Alarm, '/cell/alarm', reliable)
         self.pub_result = self.create_publisher(InspectionResult, '/inspection/result', reliable)
+        # Same message as soon as inspect is judged (before mark / unload), for the screen.
+        self.pub_judged = self.create_publisher(InspectionResult, '/inspection/judged', reliable)
 
         self.ac_load = ActionClient(self, Load, '/motion/load', callback_group=cb)
         self.ac_mark = ActionClient(self, MarkAction, '/motion/mark', callback_group=cb)
@@ -478,6 +480,7 @@ class TaskManager(Node):
         s.final = r
         s.grade = r.grade
         s.marks = list(r.marks)
+        self.pub_judged.publish(self._result_msg(s))
         s.phase = 'mark' if s.marks else 'unload'
 
     # mark (steps 7-9)
@@ -538,6 +541,16 @@ class TaskManager(Node):
         with self._lock:
             self._close_step_time()
             self._step_t = None   # the next sheet must not inherit this step's time
+        m = self._result_msg(s)
+        self.pub_result.publish(m)
+        with self._lock:
+            self._counts[s.grade] = self._counts.get(s.grade, 0) + 1
+        self.get_logger().info(
+            f'item {s.item_id}: grade {s.grade} → 칸 {s.sort_slot}, {m.cycle_time_s:.1f}s')
+        s.phase = 'done'
+
+    def _result_msg(self, s):
+        """Build the sheet's InspectionResult so far (on /inspection/judged: marks PENDING)."""
         m = InspectionResult()
         m.stamp = self.get_clock().now().to_msg()
         m.item_id = s.item_id
@@ -560,12 +573,7 @@ class TaskManager(Node):
         m.step_times = [float(t) for t in s.step_times]
         m.cycle_time_s = float(time.monotonic() - s.t0)
         m.note = s.note or m.note
-        self.pub_result.publish(m)
-        with self._lock:
-            self._counts[s.grade] = self._counts.get(s.grade, 0) + 1
-        self.get_logger().info(
-            f'item {s.item_id}: grade {s.grade} → 칸 {s.sort_slot}, {m.cycle_time_s:.1f}s')
-        s.phase = 'done'
+        return m
 
 
 def main(args=None):

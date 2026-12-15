@@ -16,6 +16,8 @@ float32 y_mm
 float32 contact_z_mm    # 2N 접촉 높이를 "도마 위 높이"로 (= 그 점의 두께). inspection_node가 티칭 값으로 계산
 float32 depth_mm        # 접촉 높이 − 판독 높이
 float32 force_n         # 판독 힘
+float32 stiffness_pct   # 강성 %: 같은 시트 · 같은 그룹 깊이 중앙값 대비, + = 단단함 (stiffness_map과 같은 뜻).
+                        # inspection_node가 그때까지 잰 값으로 계산해 꼭 채운다. 아직 모르면 NaN (0을 두지 말 것)
 uint8   tool            # 지금은 INDENTER (나사 끝 + 100원 동전)
 bool    ok              # false = 접촉 없음(EX-05) 또는 상한 초과(EX-06)
 float32[] curve_disp_mm # CURVE일 때만: 변위 배열
