@@ -15,7 +15,7 @@ setup(
     zip_safe=True,
     maintainer='lee',
     maintainer_email='lee@todo.todo',
-    description='task_manager: 10-step cell state machine, branching/retry, step save/resume, alarms',
+    description='task_manager: 11-step cell state machine, retries, pause/resume, alarms',
     license='MIT',
     extras_require={
         'test': [

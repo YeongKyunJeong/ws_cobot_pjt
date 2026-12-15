@@ -3,12 +3,14 @@
 <package format="3">
   <name>seat_task</name>
   <version>0.0.0</version>
-  <description>task_manager: 10-step cell state machine, branching/retry, step save/resume, alarms</description>
+  <description>task_manager: 11-step cell state machine, branching/retry, step save/resume, alarms</description>
   <maintainer email="lee@todo.todo">lee</maintainer>
   <license>MIT</license>
 
   <depend>rclpy</depend>
   <depend>seat_interfaces</depend>
+  <depend>std_srvs</depend>
+  <depend>action_msgs</depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
