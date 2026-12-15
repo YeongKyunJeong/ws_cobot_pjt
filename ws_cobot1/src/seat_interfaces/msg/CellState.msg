@@ -2,10 +2,11 @@ uint8 READY=0
 uint8 RUNNING=1
 uint8 PAUSED=2
 uint8 ERROR=3
+uint8 ESTOP=4
 builtin_interfaces/Time stamp
 uint8   step            # 0 = 대기, 1~11
 string  step_name
-uint8   state           # READY 대기 / RUNNING 운전 / PAUSED 일시정지 / ERROR 오류
+uint8   state           # READY 대기 / RUNNING 운전 / PAUSED 일시정지 / ERROR 오류 / ESTOP 비상정지
 uint32  item_id
 uint8   slot            # 투입대 칸 번호
 builtin_interfaces/Time step_start   # 단계 시작 시각
