@@ -2,14 +2,20 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>seat_ui</name>
-  <version>0.0.0</version>
-  <description>ui_bridge: FastAPI + rclpy, the only node between ROS and the React screens (topics to SQLite to WebSocket/REST, buttons to /cell services)</description>
+  <version>0.1.0</version>
+  <description>ui_bridge: PyQt HMI with an rclpy node (buttons to /cell services, topics to screen and SQLite history)</description>
   <maintainer email="lee@todo.todo">lee</maintainer>
   <license>MIT</license>
 
   <depend>rclpy</depend>
   <depend>seat_interfaces</depend>
   <exec_depend>std_srvs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend>
+  <exec_depend>python3-pyqt5</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
