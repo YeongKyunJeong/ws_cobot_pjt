@@ -90,10 +90,14 @@ SETTINGS = {
     'probe_vel': 10.0, 'probe_acc': 50.0,
     'draw_vel': 30.0, 'draw_acc': 100.0,
     'turn_vel': 60.0, 'turn_acc': 120.0,        # deg/s for turning in the air
+    'pen_insert_mm': 30.0,          # last part of the pen return, under compliance
+    'pen_insert_stiffness': [300, 300, 3000, 100, 100, 100],  # soft XY to find the hole
 
     'min_speed_scale': 0.1,         # speed_pct below 10 % still moves at 10 %
     'retries': 2,                   # extra tries after a failure
     'motion_timeout_s': 30.0,       # one move longer than this (at 100 %) = failure
+    'start_wait_s': 0.5,            # idle right after a move command = not started yet
+    'virtual_touch': False,         # emulator (no sheet): touch = expected pen tip height
 }
 
 
@@ -154,13 +158,27 @@ def stroke_start(stroke):
 
 # ------------------------------------------------------------------ robot
 
-def init_dsr(dsr_node, robot_id='dsr01', model='m0609'):
-    """Point DR_init at dsr_node and import DSR_ROBOT2 (once per process)."""
+def init_dsr(dsr_node, robot_id='dsr01', model='m0609', timeout_s=10.0):
+    """
+    Point DR_init at dsr_node and import DSR_ROBOT2 (once per process).
+
+    DSR_ROBOT2 calls its services without waiting for them and with no
+    timeout. A request sent before the client has found the server can be
+    lost, and the call then hangs. So wait here until the services are found.
+    """
     import DR_init
     DR_init.__dsr__id = robot_id
     DR_init.__dsr__model = model
     DR_init.__dsr__node = dsr_node
     import DSR_ROBOT2
+    from rclpy.client import Client
+    deadline = time.monotonic() + timeout_s
+    for name in ('_ros2_get_current_tool', '_ros2_get_current_tcp', '_ros2_check_motion',
+                 '_ros2_get_current_posx', '_ros2_movel', '_ros2_get_tool_force'):
+        cli = getattr(DSR_ROBOT2, name, None)
+        if isinstance(cli, Client) and not cli.wait_for_service(
+                timeout_sec=max(0.1, deadline - time.monotonic())):
+            raise MarkingError(f'두산 서비스 없음: {cli.srv_name} (드라이버가 켜져 있나?)')
     return DSR_ROBOT2
 
 
@@ -362,9 +380,20 @@ class Marking:
         self._move_z(self.s['safe_z'])        # straight up with the pen
 
     def _return_pen(self):
+        """Down to just above the holder, then the last pen_insert_mm under compliance."""
+        from DR_common2 import posx
         p = list(self.s['pen_pick_pose'])
-        self._travel(p)
-        self._grip(self.s['pen_open_mm'])
+        above = p[:2] + [p[2] + self.s['pen_insert_mm']] + p[3:]
+        self._travel(above)
+        self._call(self.dr.task_compliance_ctrl(stx=list(self.s['pen_insert_stiffness'])),
+                   'task_compliance_ctrl')
+        try:
+            vel, acc = self._va('probe')
+            self._call(self.dr.amovel(posx(p), vel=vel, acc=acc), 'amovel')
+            self._wait()
+            self._grip(self.s['pen_open_mm'])
+        finally:
+            self._safe(self._release)
         self.holding_pen = False
         self._move_z(self.s['safe_z'])
 
@@ -437,11 +466,13 @@ class Marking:
         if z is None:
             raise StepError('시트에 펜이 안 닿음')
         self._tip = z - s['sheet_top_z']          # measured pen tip below the gripper
-        self._call(dr.task_compliance_ctrl(stx=[3000, 3000, s['draw_z_stiffness'],
-                                                200, 200, 200]), 'task_compliance_ctrl')
-        self._call(dr.set_desired_force(fd=[0, 0, -s['draw_force_n'], 0, 0, 0],
-                                        dir=[0, 0, 1, 0, 0, 0], mod=dr.DR_FC_MOD_REL),
-                   'set_desired_force')
+        if not s['virtual_touch']:            # emulator: no sheet to push on, so the
+            # force would drag the arm away; draw at the fixed height instead
+            self._call(dr.task_compliance_ctrl(stx=[3000, 3000, s['draw_z_stiffness'],
+                                                    200, 200, 200]), 'task_compliance_ctrl')
+            self._call(dr.set_desired_force(fd=[0, 0, -s['draw_force_n'], 0, 0, 0],
+                                            dir=[0, 0, 1, 0, 0, 0], mod=dr.DR_FC_MOD_REL),
+                       'set_desired_force')
         draw_v, draw_a = self._va('draw')
         try:
             if stroke[0] == 'circle':
@@ -521,6 +552,11 @@ class Marking:
         """Go down from z_from toward z_to; return the TCP z at touch or None."""
         s = self.s
         self._move(self._pose(x, y, z_from), 'travel')
+        if s['virtual_touch']:                # no sheet in the emulator: assume the touch
+            lo, hi = s['pen_tip_mm']
+            z = s['sheet_top_z'] + (lo + hi) / 2
+            self._move(self._pose(x, y, z), 'probe')
+            return z
         time.sleep(0.2)
         self._f0 = self._fz()
         self._call(self.dr.amovel(self._posx(x, y, z_to), vel=s['probe_vel'],
@@ -532,10 +568,16 @@ class Marking:
         """Poll the running move. touch=True: stop at contact, return True."""
         t0 = time.monotonic()
         fails = 0
+        started = False
         while True:
             st = self.dr.check_motion()
             if st == 0:                               # idle
-                return False
+                # Right after amovel the controller can still report idle:
+                # only trust it once the move has started or start_wait_s passed.
+                if started or time.monotonic() - t0 >= self.s['start_wait_s']:
+                    return False
+                time.sleep(0.02)
+                continue
             if st is None or st < 0:                  # the status call failed
                 fails += 1
                 if fails >= 5:
@@ -543,6 +585,7 @@ class Marking:
                 time.sleep(0.05)
                 continue
             fails = 0
+            started = True
             kind = self._should_stop()
             if kind:
                 self._halt(kind)
@@ -599,7 +642,8 @@ def main():
     ros2 run seat_motion marking O 455 -1.5 30 --repeat 5         # 5 runs
     ros2 run seat_motion marking O 455 -1.5 30 --note "힘 1.5N"    # memo in the log
     ros2 run seat_motion marking O 455 -1.5 30 --speed 30         # 30 % speed
-    ros2 run seat_motion marking O 455 -1.5 30 --virtual          # virtual gripper
+    ros2 run seat_motion marking O 455 -1.5 30 --virtual          # sodvir: virtual gripper,
+                                                                  # touch assumed (no sheet)
     Symbol is X, TRI or O; then robot base x, y (mm) and size (mm).
     """
     import sys
@@ -653,7 +697,7 @@ def main():
     logger = MarkingLog()
     print('기록 폴더:', logger.dir)
     marking = Marking(dr, dsr_node, Gripper(grip_node, virtual=opts['--virtual']),
-                      logger=logger)
+                      settings={'virtual_touch': opts['--virtual']}, logger=logger)
     try:
         for n in range(repeat):
             m = Mark(symbol=sym, x_mm=x, y_mm=y, size_mm=size, drawn=Mark.PENDING)
@@ -667,6 +711,7 @@ def main():
                 print('멈춤:', e)
                 break
     finally:
+        ex.shutdown()
         rclpy.shutdown()
 
 

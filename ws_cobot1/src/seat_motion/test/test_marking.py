@@ -29,7 +29,7 @@ def no_sleep(monkeypatch):
 
 SAFE_Z = 476.36
 TIP = 55.0                     # pen tip below the gripper tip
-SETTINGS = {'retries': 2}      # everything else: the real SETTINGS in marking.py
+SETTINGS = {'retries': 2, 'start_wait_s': 0.0}  # else: the real SETTINGS in marking.py
 PEN = (296.86, 255.18, 111.52)
 
 
@@ -310,3 +310,20 @@ def test_speed_scales_moves_but_not_the_probe():
     robot = FakeRobot()
     make(robot).run([mark(Mark.O)], speed_pct=0)              # floor: min_speed_scale
     assert S['travel_vel'] * S['min_speed_scale'] in robot.vels
+
+
+def test_wait_ignores_idle_before_the_move_starts():
+    robot = FakeRobot()
+    m = make(robot, start_wait_s=0.5)
+    m._f0 = 0.0
+    seq = [0, 0, 0, 2, 2, 0]                  # controller still idle right after amovel
+    robot.check_motion = lambda: seq.pop(0) if len(seq) > 1 else seq[0]
+    m._wait()
+    assert seq == [0]                         # waited for the move to start, then finish
+
+
+def test_virtual_touch_draws_without_a_sheet():
+    robot = FakeRobot()
+    robot.get_tool_force = lambda: [0.0] * 6         # emulator: no contact force
+    marks, tip, ok = make(robot, virtual_touch=True).run([mark(Mark.O)])
+    assert ok and marks[0].drawn == Mark.OK and tip == 55.0
