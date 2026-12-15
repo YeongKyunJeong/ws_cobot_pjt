@@ -237,3 +237,6 @@ node_modules/
 *.db
 .vscode/
 
+
+# LibreOffice lock files
+.~lock.*#
