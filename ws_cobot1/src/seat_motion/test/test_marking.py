@@ -57,6 +57,8 @@ class FakeRobot:
         self.fail_amovel = 0         # next n amovel calls return -1
         self.no_touch = 0            # next n probes find no sheet
         self.homed = 0
+        self.vels = []               # vel of every amovel
+        self.draw_vels = []          # vel of every amovec
         self.drop_after = None       # drop the pen after this many strokes
 
     def surface(self):
@@ -84,10 +86,12 @@ class FakeRobot:
             self.fail_amovel -= 1
             return -1
         self.moves.append((list(self.pos), list(p)))
+        self.vels.append(vel)
         self.target = list(p)
         return 0
 
     def amovec(self, p1, p2, vel=None, acc=None, angle=None):
+        self.draw_vels.append(vel)
         self.drawn += [tuple(p1[:2]), tuple(p2[:2])]
         self.target = list(self.pos)
         return 0
@@ -293,3 +297,16 @@ def test_dropped_pen_skips_the_rest():
     marks, _, ok = make(robot).run([mark(Mark.X), mark(Mark.O)])
     assert not ok and [m.drawn for m in marks] == [Mark.SKIPPED] * 2
     assert robot.homed == 1
+
+
+def test_speed_scales_moves_but_not_the_probe():
+    from seat_motion.marking import SETTINGS as S
+    robot = FakeRobot()
+    make(robot).run([mark(Mark.O)], speed_pct=30)
+    assert S['probe_vel'] in robot.vels                       # probe: unchanged
+    assert S['travel_vel'] * 0.3 in robot.vels                # travel: 30 %
+    assert S['travel_vel'] not in robot.vels
+    assert robot.draw_vels == [S['draw_vel'] * 0.3]           # drawing: 30 %
+    robot = FakeRobot()
+    make(robot).run([mark(Mark.O)], speed_pct=0)              # floor: min_speed_scale
+    assert S['travel_vel'] * S['min_speed_scale'] in robot.vels

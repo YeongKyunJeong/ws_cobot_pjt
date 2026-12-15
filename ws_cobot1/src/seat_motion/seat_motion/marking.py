@@ -9,7 +9,8 @@ in this file. It moves the robot with DSR_ROBOT2 (Launch + DR_init style):
 
     dsr = init_dsr(dsr_node)                  # once per process
     marking = Marking(dsr, dsr_node, Gripper(other_node), logger=MarkingLog())
-    marks, tip_mm, ok = marking.run(goal.marks, feedback=fb, should_stop=check)
+    marks, tip_mm, ok = marking.run(goal.marks, feedback=fb, should_stop=check,
+                                    speed_pct=cell_state.speed_pct)
 
 Rules (see the integration notes):
 - dsr_node is only for DSR_ROBOT2: never add it to an executor. DSR_ROBOT2
@@ -31,6 +32,11 @@ home it also turns to the home angle in the air before the joint move.
 Pen check: the gripper width is read after the pick and after every stroke.
 Below pen_min_width_mm the pen was missed or dropped (EX-08): the remaining
 marks are SKIPPED and the robot goes home.
+
+Speed: run(speed_pct=...) takes CellState.speed_pct (read when the Mark
+Action starts). Every move and the pen drawing are scaled by speed_pct / 100
+(vel and acc, never below min_speed_scale); the probe that finds the sheet is
+not scaled, so the touch force stays the same at any speed.
 
 Per stroke: probe down until the pen touches, then draw under force control
 (soft in Z, pressing down with draw_force_n) so the pressure stays even on
@@ -85,8 +91,9 @@ SETTINGS = {
     'draw_vel': 30.0, 'draw_acc': 100.0,
     'turn_vel': 60.0, 'turn_acc': 120.0,        # deg/s for turning in the air
 
+    'min_speed_scale': 0.1,         # speed_pct below 10 % still moves at 10 %
     'retries': 2,                   # extra tries after a failure
-    'motion_timeout_s': 30.0,       # one move longer than this = failure
+    'motion_timeout_s': 30.0,       # one move longer than this (at 100 %) = failure
 }
 
 
@@ -175,6 +182,7 @@ class Marking:
         self._index = 0
         self._f0 = 0.0
         self._fmax = 0.0
+        self._scale = 1.0
         self._tip = None
         self._no_width_logged = False
 
@@ -212,10 +220,11 @@ class Marking:
         """Call on reset: a person has put the pen back in its holder."""
         self.holding_pen = False
 
-    def run(self, marks, feedback=None, should_stop=None, note=''):
+    def run(self, marks, feedback=None, should_stop=None, note='', speed_pct=100):
         """
         Draw every PENDING mark, return the pen, go home.
 
+        speed_pct is CellState.speed_pct (0-100); the probe is never scaled.
         Returns (marks, pen_tip_mm, ok). ok is False if any mark was SKIPPED.
         Raises Stopped on pause/estop and MarkingError if the robot is not
         ready or the pen could not be picked, returned, or the robot sent home.
@@ -223,8 +232,9 @@ class Marking:
         self._should_stop = should_stop or (lambda: None)
         self._feedback = feedback
         marks = list(marks)
+        self._scale = min(1.0, max(self.s['min_speed_scale'], float(speed_pct) / 100.0))
         if self.logger:
-            self.logger.start(self.s, note)
+            self.logger.start(dict(self.s, speed_pct=speed_pct), note)
         result, error = 'OK', ''
         self._tip = None
         try:
@@ -377,8 +387,8 @@ class Marking:
             self._move_z(z)
             self._move([hp[0], hp[1], z] + here[3:], 'travel')
             self._move([hp[0], hp[1], z] + hp[3:], 'turn')
-        self._call(self.dr.amovej(posj(list(home)), vel=self.s['home_vel'],
-                                  acc=self.s['home_acc']), 'amovej')
+        vel, acc = self._va('home')
+        self._call(self.dr.amovej(posj(list(home)), vel=vel, acc=acc), 'amovej')
         self._wait()
 
     # ---------------------------------------------------------------- draw
@@ -432,18 +442,19 @@ class Marking:
         self._call(dr.set_desired_force(fd=[0, 0, -s['draw_force_n'], 0, 0, 0],
                                         dir=[0, 0, 1, 0, 0, 0], mod=dr.DR_FC_MOD_REL),
                    'set_desired_force')
+        draw_v, draw_a = self._va('draw')
         try:
             if stroke[0] == 'circle':
                 (cx, cy), r = stroke[1], stroke[2]
                 p1 = (cx + r * math.cos(2.0944), cy + r * math.sin(2.0944))
                 p2 = (cx + r * math.cos(4.1888), cy + r * math.sin(4.1888))
                 self._call(dr.amovec(self._posx(*p1, z), self._posx(*p2, z),
-                                     vel=s['draw_vel'], acc=s['draw_acc'], angle=360), 'amovec')
+                                     vel=draw_v, acc=draw_a, angle=360), 'amovec')
                 self._wait()
             else:
                 for x, y in stroke[1][1:]:
-                    self._call(dr.amovel(self._posx(x, y, z), vel=s['draw_vel'],
-                                         acc=s['draw_acc']), 'amovel')
+                    self._call(dr.amovel(self._posx(x, y, z), vel=draw_v, acc=draw_a),
+                               'amovel')
                     self._wait()
         finally:
             self._safe(self._release)
@@ -451,6 +462,11 @@ class Marking:
         return z
 
     # ---------------------------------------------------------------- motion
+
+    def _va(self, kind):
+        """vel, acc for a move kind, scaled by the speed setting (probe: never)."""
+        k = 1.0 if kind == 'probe' else self._scale
+        return self.s[kind + '_vel'] * k, self.s[kind + '_acc'] * k
 
     @staticmethod
     def _call(ret, name):
@@ -476,8 +492,8 @@ class Marking:
 
     def _move(self, pose, speed):
         from DR_common2 import posx
-        self._call(self.dr.amovel(posx(list(pose)), vel=self.s[speed + '_vel'],
-                                  acc=self.s[speed + '_acc']), 'amovel')
+        vel, acc = self._va(speed)
+        self._call(self.dr.amovel(posx(list(pose)), vel=vel, acc=acc), 'amovel')
         self._wait()
 
     def _move_z(self, z):
@@ -531,7 +547,7 @@ class Marking:
             if kind:
                 self._halt(kind)
                 raise Stopped(kind)
-            if time.monotonic() - t0 > self.s['motion_timeout_s']:
+            if time.monotonic() - t0 > self.s['motion_timeout_s'] / self._scale:
                 self._safe(lambda: self._stop(self.dr.DR_SSTOP))
                 raise StepError('동작 시간 초과')
             fz = abs(self._fz() - self._f0)
@@ -566,8 +582,8 @@ class Marking:
         p = self._now()
         p[2] += 30.0                               # pause: lift the pen straight up, keep it
         from DR_common2 import posx
-        self._safe(lambda: self.dr.movel(posx(p), vel=self.s['travel_vel'],
-                                         acc=self.s['travel_acc']))
+        vel, acc = self._va('travel')
+        self._safe(lambda: self.dr.movel(posx(p), vel=vel, acc=acc))
 
 
 # ------------------------------------------------------------------ test run
@@ -582,6 +598,7 @@ def main():
     ros2 run seat_motion marking O 455 -1.5 30                    # draw once
     ros2 run seat_motion marking O 455 -1.5 30 --repeat 5         # 5 runs
     ros2 run seat_motion marking O 455 -1.5 30 --note "힘 1.5N"    # memo in the log
+    ros2 run seat_motion marking O 455 -1.5 30 --speed 30         # 30 % speed
     ros2 run seat_motion marking O 455 -1.5 30 --virtual          # virtual gripper
     Symbol is X, TRI or O; then robot base x, y (mm) and size (mm).
     """
@@ -590,7 +607,7 @@ def main():
     if '--ros-args' in argv:
         argv = argv[:argv.index('--ros-args')]
     opts = {'--dry-run': False, '--virtual': False}
-    repeat, note, args = 1, '', []
+    repeat, note, speed, args = 1, '', 100, []
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -598,6 +615,9 @@ def main():
             opts[a] = True
         elif a == '--repeat':
             repeat = int(argv[i + 1])
+            i += 1
+        elif a == '--speed':
+            speed = int(argv[i + 1])
             i += 1
         elif a == '--note':
             note = argv[i + 1]
@@ -638,7 +658,8 @@ def main():
         for n in range(repeat):
             m = Mark(symbol=sym, x_mm=x, y_mm=y, size_mm=size, drawn=Mark.PENDING)
             try:
-                marks, tip, ok = marking.run([m], note=f'{note} ({n + 1}/{repeat})'.strip())
+                marks, tip, ok = marking.run([m], note=f'{note} ({n + 1}/{repeat})'.strip(),
+                                             speed_pct=speed)
                 print(f'[{n + 1}/{repeat}] drawn={marks[0].drawn} ok={ok}')
             except MarkingError as e:
                 print(f'[{n + 1}/{repeat}] 실패: {e}')
