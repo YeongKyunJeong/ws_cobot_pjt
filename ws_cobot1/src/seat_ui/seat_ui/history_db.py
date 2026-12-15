@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS heatmaps (
 
 
 class HistoryDB:
-    """작업 시작 1회 = runs 한 줄. 그 안에 시트, 점 측정, 판정, 알람, 로그를 저장합니다.
+    """
+    작업 시작 1회 = runs 한 줄. 그 안에 시트, 점 측정, 판정, 알람, 로그를 저장합니다.
 
     저장에 실패해도 HMI는 멈추지 않습니다. 실패하면 on_error로 한 번 알립니다.
     """

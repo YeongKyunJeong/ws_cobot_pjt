@@ -538,7 +538,8 @@ class MainPage(QWidget):
         return ok
 
     def _send_speed(self):
-        """/cell/set_speed로 슬라이더 값을 보냅니다 (저장만, 적용은 시작 · 재개에서).
+        """
+        /cell/set_speed로 슬라이더 값을 보냅니다 (저장만, 적용은 시작 · 재개에서).
 
         0 %면 보내지 않고 시작 · 재개를 막습니다. 서버도 0 %면 거절합니다.
         """
@@ -651,7 +652,8 @@ class MainPage(QWidget):
         return (s['count_pass'], s['count_rework'], s['count_fail'], s['count_manual'])
 
     def _new_run(self, joined=False):
-        """새 작업 시작: 화면의 시트 이력, 로그, 알람 이력을 비우고 DB에 새 작업을 엽니다.
+        """
+        새 작업 시작: 화면의 시트 이력, 로그, 알람 이력을 비우고 DB에 새 작업을 엽니다.
 
         joined = 이미 돌고 있는 셀에 HMI가 (다시) 붙은 경우 (EX-12).
         """
@@ -1171,7 +1173,8 @@ class MainPage(QWidget):
 
     # ================================================================ 소요시간
     def _track_step(self, s):
-        """CellState의 단계 · step_start 변화로 단계별 시간을 잽니다.
+        """
+        CellState의 단계 · step_start 변화로 단계별 시간을 잽니다.
 
         재개하면 멈춘 단계를 처음부터 다시 하므로, 그 단계는 다시 시작한 시각부터 잽니다.
         """

@@ -29,7 +29,8 @@ def draw_mark(p, symbol, cx, cy, size, color='#8A12B5', width=3.0):
 
 
 def is_flagged(r, i):
-    """i번 점이 판정에서 문제 구역에 들어가는지.
+    """
+    i번 점이 판정에서 문제 구역에 들어가는지.
 
     기공 · 연질 · 경질: 결함 원(defect_x/y/d) 안의 점. 두꺼움 · 얇음: 두께가 중앙값에서 ±THICK_LIMIT mm를
     넘게 벗어난 점.
@@ -61,7 +62,8 @@ _RED = np.array([215, 55, 45.0])
 
 
 def render_heatmap(values, kind):
-    """900×1020 QImage. 위 900×900은 시트(여백 없음), 아래 120은 범례.
+    """
+    900×1020 QImage. 위 900×900은 시트(여백 없음), 아래 120은 범례.
 
     HMI가 /inspection/point와 /inspection/judged 값으로 직접 그립니다. NaN인 점은 건너뜁니다.
     """

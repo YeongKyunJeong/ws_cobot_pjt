@@ -1,4 +1,5 @@
-"""ui_bridge의 ROS 쪽: rclpy 노드를 뒤쪽 스레드에서 돌리고, 받은 메시지를 Qt 시그널로 넘깁니다.
+"""
+ui_bridge의 ROS 쪽: rclpy 노드를 뒤쪽 스레드에서 돌리고, 받은 메시지를 Qt 시그널로 넘깁니다.
 
 SimBackend(데모)와 같은 시그널 · 메서드라서 화면 코드는 어느 쪽이든 그대로 씁니다.
 
@@ -160,7 +161,8 @@ class RosBackend(QObject):
         return self._call(self.clients[name], Trigger.Request(), TRIGGERS[name])
 
     def _call(self, client, request, label):
-        """서비스를 부르고 응답을 기다립니다. 기다리는 동안에도 화면 이벤트를 처리합니다.
+        """
+        서비스를 부르고 응답을 기다립니다. 기다리는 동안에도 화면 이벤트를 처리합니다.
 
         그래서 리셋 응답을 기다리는 중에도 비상정지 버튼은 눌립니다.
         """
