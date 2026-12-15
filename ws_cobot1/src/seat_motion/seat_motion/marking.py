@@ -1,13 +1,14 @@
 """
-Pen marking (steps 7 to 9): pick the pen, check its tip, draw, put it back.
+Pen marking (steps 7 to 9): pick the pen, draw the marks, put the pen back.
 
 Starts and ends with the robot at home (Load and Inspect also end there).
+Coordinates are robot base mm (the same frame as the 27-point table).
 
 motion_server's Mark Action calls Marking.run(). Everything about the pen is
 in this file. It moves the robot with DSR_ROBOT2 (Launch + DR_init style):
 
     dsr = init_dsr(dsr_node)                  # once per process
-    marking = Marking(dsr, dsr_node, Gripper(other_node))
+    marking = Marking(dsr, dsr_node, Gripper(other_node), logger=MarkingLog())
     marks, tip_mm, ok = marking.run(goal.marks, feedback=fb, should_stop=check)
 
 Rules (see the integration notes):
@@ -18,14 +19,22 @@ Rules (see the integration notes):
   or emergency stop is seen within ~20 ms: should_stop() returns None,
   'pause' or 'estop'. Pause: soft stop, release force, lift the pen, keep it
   in hand. Estop: quick stop in place, release force, no lift.
-- Before moving, run() checks the robot's Tool and TCP names (the press
-  coordinates depend on them) and puts the robot in autonomous mode.
+- Before moving, run() checks the robot's Tool and TCP names and puts the
+  robot in autonomous mode.
+
+Moves near the pen holder and the sponge: the pen is held tilted, so the
+robot never moves sideways low down. It goes up to safe_z, moves across,
+turns to the new angle in the air, then goes straight down (and the reverse).
 
 Per stroke: probe down until the pen touches, then draw under force control
 (soft in Z, pressing down with draw_force_n) so the pressure stays even on
 the sponge, then release and lift.
 
-Values marked None in SETTINGS must be filled in before the robot moves.
+Failures (a robot call that fails, a move that times out, a gripper that does
+not answer, a stroke that never touches) are retried up to `retries` times
+after a recovery (stop, release force, go up to safe_z). A stroke that still
+fails is SKIPPED (EX-08); a pick, return or home that still fails raises
+MarkingError. Pause and emergency stop are never retried.
 """
 
 import math
@@ -36,29 +45,27 @@ from seat_interfaces.msg import Mark
 
 SETTINGS = {
     # Safety: the robot does not move unless these match the controller.
-    'expected_tool': None,          # TODO: Tool name set in DART
-    'expected_tcp': None,           # TODO: TCP name set in DART (gripper)
+    'expected_tool': 'Tool Weight',
+    'expected_tcp': 'GripperDA_v1',
 
-    # Pen holder. Pose = TCP pose that grips the pen [x, y, z, a, b, c].
-    'pen_pick_pose': None,          # TODO: teach
-    'pen_lift_mm': 60.0,            # straight up/down above the holder
-    'pen_open_mm': None,            # TODO: gripper width to release the pen
-    'pen_grip_mm': None,            # TODO: gripper width to hold the pen
+    # Pen holder: TCP pose that grips the pen [x, y, z, a, b, c].
+    'pen_pick_pose': [296.860, 255.180, 111.520, 95.65, 155.55, -80.76],
+    'pen_open_mm': 50.0,            # gripper width to release the pen
+    'pen_grip_mm': 2.0,             # gripper width to hold the pen
+    'pen_abc': [95.65, 155.55, -80.76],   # tool orientation while drawing (tilted)
+    'pen_tip_mm': 0.0,              # pen tip below the gripper tip (tilted grip: ~0)
 
-    # Tip check on a hard surface: TCP pose above it and the TCP z where the
-    # bare gripper tip touches it. Default: board_a taught on day 1.
-    'tip_check_xy': (526.25, -259.255),
-    'tip_check_surface_z': 33.557,
-
-    # Sheet. TCP z where the bare gripper tip touches the sponge top
-    # (sponge_origin taught on day 1). With the pen, add the tip length.
+    # Sheet: TCP z where the gripper tip touches the sponge top (taught day 1).
     'sheet_top_z': 376.36,
 
-    'pen_abc': None,                # TODO: tool orientation while drawing [a, b, c]
+    # Home at the end of run(): 'user' = the user home set in DART, or a joint
+    # pose [j1..j6] in degrees.
+    'home': 'user',
+
     'safe_z': 443.0,                # travel height (same as transfer_z_mm)
     'approach_mm': 8.0,             # start probing this far above the expected touch
-    'probe_depth_mm': 20.0,         # give up if no touch within this depth
-    'tip_range_mm': None,           # TODO: (min, max) pen tip below the gripper tip
+    'probe_depth_mm': 20.0,         # no touch within this depth = failed stroke
+    'stroke_lift_mm': 15.0,         # lift between strokes of one symbol
 
     'touch_n': 1.0,                 # contact = force change above this
     'draw_force_n': 1.0,            # pressing force while drawing (plan: 1 N)
@@ -67,12 +74,15 @@ SETTINGS = {
     'travel_vel': 150.0, 'travel_acc': 300.0,   # mm/s, mm/s^2
     'probe_vel': 10.0, 'probe_acc': 50.0,
     'draw_vel': 30.0, 'draw_acc': 100.0,
-    'pick_retries': 1,               # EX-08: pick again once
+    'turn_vel': 60.0, 'turn_acc': 120.0,        # deg/s for turning in the air
+
+    'retries': 2,                   # extra tries after a failure
+    'motion_timeout_s': 30.0,       # one move longer than this = failure
 }
 
 
 class MarkingError(RuntimeError):
-    """Settings or robot not ready; nothing was drawn."""
+    """Not ready, or a step still failed after its retries."""
 
 
 class Stopped(Exception):
@@ -81,6 +91,10 @@ class Stopped(Exception):
     def __init__(self, kind):
         super().__init__(kind)
         self.kind = kind
+
+
+class StepError(RuntimeError):
+    """One try failed (robot call, timeout, gripper, no touch); retry it."""
 
 
 # ------------------------------------------------------------------ shapes
@@ -107,6 +121,13 @@ def symbol_strokes(symbol, cx, cy, size_mm):
     raise ValueError(f'unknown symbol {symbol}')
 
 
+def stroke_start(stroke):
+    if stroke[0] == 'circle':
+        (cx, cy), r = stroke[1], stroke[2]
+        return cx + r, cy
+    return stroke[1][0]
+
+
 # ------------------------------------------------------------------ robot
 
 def init_dsr(dsr_node, robot_id='dsr01', model='m0609'):
@@ -122,19 +143,27 @@ def init_dsr(dsr_node, robot_id='dsr01', model='m0609'):
 class Marking:
     """Draw the marks of one sheet with the pen."""
 
-    def __init__(self, dr, dsr_node, gripper, settings=None, log=print):
+    def __init__(self, dr, dsr_node, gripper, settings=None, logger=None, log=print):
         from dsr_msgs2.srv import MoveStop
         self.dr = dr
         self._node = dsr_node
         self.grip = gripper
         self.s = dict(SETTINGS, **(settings or {}))
-        self.log = log
+        self.logger = logger
+        self._print = log
         self.holding_pen = False
         self._stop_cli = dsr_node.create_client(MoveStop, 'dsr_controller2/motion/move_stop')
-        self._should_stop = None
+        self._should_stop = lambda: None
         self._feedback = None
         self._index = 0
         self._f0 = 0.0
+        self._fmax = 0.0
+
+    def log(self, text):
+        if self.logger:
+            self.logger.msg(text)
+        elif self._print:
+            self._print(text)
 
     # ---------------------------------------------------------------- public
 
@@ -143,127 +172,221 @@ class Marking:
         missing = [k for k, v in self.s.items() if v is None]
         if missing:
             raise MarkingError('marking 설정이 비어 있음: ' + ', '.join(missing))
-        tool, tcp = self.dr.get_tool(), self.dr.get_tcp()
+        for attempt in range(1 + self.s['retries']):
+            tool, tcp = self.dr.get_tool(), self.dr.get_tcp()
+            if tool != -1 and tcp != -1:
+                break
+            self._retry_note('Tool/TCP 읽기', 'service 실패', attempt)
+            time.sleep(0.5)
         if tool != self.s['expected_tool'] or tcp != self.s['expected_tcp']:
             raise MarkingError(f'Tool/TCP가 다름: tool={tool!r} tcp={tcp!r} '
                                f'(기대 {self.s["expected_tool"]!r} / {self.s["expected_tcp"]!r})')
-        if self.dr.get_robot_mode() != self.dr.ROBOT_MODE_AUTONOMOUS:
+        for attempt in range(1 + self.s['retries']):
+            if self.dr.get_robot_mode() == self.dr.ROBOT_MODE_AUTONOMOUS:
+                return
             self.dr.set_robot_mode(self.dr.ROBOT_MODE_AUTONOMOUS)
+            time.sleep(0.3)
+        if self.dr.get_robot_mode() != self.dr.ROBOT_MODE_AUTONOMOUS:
+            raise MarkingError('로봇을 자동 모드로 바꾸지 못함')
 
     def forget_pen(self):
         """Call on reset: a person has put the pen back in its holder."""
         self.holding_pen = False
 
-    def run(self, marks, feedback=None, should_stop=None):
+    def run(self, marks, feedback=None, should_stop=None, note=''):
         """
-        Draw every PENDING mark. Returns (marks, pen_tip_mm, ok).
+        Draw every PENDING mark, return the pen, go home.
 
-        pen_tip_mm is how far the pen tip sits below the TCP. ok is False if
-        any mark was SKIPPED. Raises Stopped on pause/estop and MarkingError
-        if the robot is not ready.
+        Returns (marks, pen_tip_mm, ok). ok is False if any mark was SKIPPED.
+        Raises Stopped on pause/estop and MarkingError if the robot is not
+        ready or the pen could not be picked, returned, or the robot sent home.
         """
         self._should_stop = should_stop or (lambda: None)
         self._feedback = feedback
-        self.check_ready()
         marks = list(marks)
-        tip = self._get_pen()
-        if tip is None:                       # EX-08: no pen after retries
-            for m in marks:
-                if m.drawn == Mark.PENDING:
-                    m.drawn = Mark.SKIPPED
-            return marks, 0.0, False
-        for i, m in enumerate(marks):
-            if m.drawn != Mark.PENDING:
-                continue
-            self._index = i
-            ok = all(self._stroke(st, tip)
-                     for st in symbol_strokes(m.symbol, m.x_mm, m.y_mm, m.size_mm))
-            m.drawn = Mark.OK if ok else Mark.SKIPPED
-        self._return_pen()
-        return marks, tip, all(m.drawn == Mark.OK for m in marks)
+        if self.logger:
+            self.logger.start(self.s, note)
+        result, error = 'OK', ''
+        try:
+            self.check_ready()
+            self._attempt('펜 집기', self._pick_pen, self._recover_pick)
+            for i, m in enumerate(marks):
+                if m.drawn != Mark.PENDING:
+                    continue
+                self._index = i
+                ok = True
+                for k, st in enumerate(symbol_strokes(m.symbol, m.x_mm, m.y_mm, m.size_mm)):
+                    ok = self._stroke_with_retry(i, m, k, st) and ok
+                m.drawn = Mark.OK if ok else Mark.SKIPPED
+                if not ok:
+                    self.log(f'기호 {i + 1} 미표시 (EX-08)')
+            self._attempt('펜 반납', self._return_pen, self._recover)
+            self._attempt('홈 복귀', self._go_home, self._recover)
+            if not all(m.drawn == Mark.OK for m in marks):
+                result = 'SKIPPED 있음'
+            return marks, float(self.s['pen_tip_mm']), result == 'OK'
+        except Stopped as e:
+            result, error = 'STOPPED', e.kind
+            raise
+        except MarkingError as e:
+            result, error = 'FAIL', str(e)
+            raise
+        except Exception as e:                      # unexpected: record it, then stop
+            result, error = 'FAIL', f'예상 못한 오류: {e!r}'
+            self._safe(self._release)
+            raise MarkingError(error) from e
+        finally:
+            if self.logger:
+                self.logger.finish(marks, result, error)
+
+    # ---------------------------------------------------------------- retry
+
+    def _retry_note(self, what, err, attempt):
+        if self.logger:
+            self.logger.retry(f'{what} {attempt + 1}회', err)
+        else:
+            self.log(f'재시도: {what} {attempt + 1}회 ({err})')
+
+    def _attempt(self, what, fn, recover):
+        """Run fn; on StepError recover and try again, up to `retries` times."""
+        last = None
+        for attempt in range(1 + self.s['retries']):
+            try:
+                return fn()
+            except StepError as e:
+                last = e
+                self._retry_note(what, e, attempt)
+                try:
+                    recover()
+                except StepError as e2:
+                    self.log(f'복구 실패: {e2}')
+        raise MarkingError(f'{what} 실패 ({1 + self.s["retries"]}회): {last}')
+
+    def _recover(self):
+        """Stop, release force, go straight up to safe_z."""
+        self._safe(lambda: self._stop(self.dr.DR_SSTOP))
+        self._safe(self._release)
+        self._move_z(self.s['safe_z'])
+
+    def _recover_pick(self):
+        self._recover()
+        self._safe(lambda: self.grip.move(self.s['pen_open_mm']))
+        self.holding_pen = False
+
+    def _safe(self, fn):
+        try:
+            fn()
+        except Exception as e:               # recovery must not raise
+            self.log(f'복구 중 무시한 오류: {e!r}')
 
     # ---------------------------------------------------------------- pen
 
-    def _get_pen(self):
-        """Pick the pen (unless already held) and measure its tip length."""
-        for _ in range(1 + self.s['pick_retries']):
-            if not self.holding_pen:
-                self._pick_pen()
-            x, y = self.s['tip_check_xy']
-            surface = self.s['tip_check_surface_z']
-            lo, hi = self.s['tip_range_mm']
-            touch = self._probe(x, y, surface + hi + self.s['approach_mm'], surface + lo)
-            self._move_z(self.s['safe_z'])
-            if touch is not None:
-                return touch - surface        # pen tip below the TCP
-            self.log('펜 끝이 안 닿음: 펜 놓침 또는 없음 (EX-08)')
-            self.grip.move(self.s['pen_open_mm'])
-            self.holding_pen = False
-        return None
+    def _grip(self, width):
+        from seat_motion.gripper import GripperError
+        try:
+            self.grip.move(width)
+        except GripperError as e:
+            raise StepError(f'그리퍼: {e}')
 
     def _pick_pen(self):
+        if self.holding_pen:
+            return
         p = list(self.s['pen_pick_pose'])
-        above = p[:2] + [p[2] + self.s['pen_lift_mm']] + p[3:]
-        self.grip.move(self.s['pen_open_mm'])
-        self._travel(above)
-        self._move(p, 'travel')
-        self.grip.move(self.s['pen_grip_mm'])
+        self._grip(self.s['pen_open_mm'])
+        self._travel(p)                       # up, across, turn in the air, straight down
+        self._grip(self.s['pen_grip_mm'])
         self.holding_pen = True
-        self._move(above, 'travel')
+        self._move_z(self.s['safe_z'])        # straight up with the pen
 
     def _return_pen(self):
         p = list(self.s['pen_pick_pose'])
-        above = p[:2] + [p[2] + self.s['pen_lift_mm']] + p[3:]
-        self._travel(above)
-        self._move(p, 'travel')
-        self.grip.move(self.s['pen_open_mm'])
+        self._travel(p)
+        self._grip(self.s['pen_open_mm'])
         self.holding_pen = False
-        self._move(above, 'travel')
+        self._move_z(self.s['safe_z'])
+
+    def _go_home(self):
+        self._move_z(self.s['safe_z'])
+        home = self.s['home']
+        if home == 'user':
+            if self.dr.move_home(self.dr.DR_HOME_TARGET_USER) != 0:
+                raise StepError('move_home 실패')
+            self._wait()
+        else:
+            from DR_common2 import posj
+            if self.dr.amovej(posj(list(home)), vel=30, acc=60) != 0:
+                raise StepError('amovej 실패')
+            self._wait()
 
     # ---------------------------------------------------------------- draw
 
-    def _stroke(self, stroke, tip):
-        """Draw one stroke. Returns False if the pen never touched."""
+    def _stroke_with_retry(self, i, m, k, stroke):
+        for attempt in range(1 + self.s['retries']):
+            t0 = time.monotonic()
+            self._fmax = 0.0
+            try:
+                z = self._stroke(stroke, first=(k == 0 or attempt > 0))
+                if self.logger:
+                    self.logger.stroke(i, m, k, attempt + 1, z, self._fmax,
+                                       time.monotonic() - t0, 'OK')
+                return True
+            except StepError as e:
+                if self.logger:
+                    self.logger.stroke(i, m, k, attempt + 1, None, self._fmax,
+                                       time.monotonic() - t0, 'FAIL', str(e))
+                self._retry_note(f'기호 {i + 1} 획 {k + 1}', e, attempt)
+                try:
+                    self._recover()
+                except StepError as e2:
+                    raise MarkingError(f'복구 실패: {e2}')
+        return False
+
+    def _stroke(self, stroke, first):
+        """Draw one stroke; returns the touch z. Raises StepError."""
         dr, s = self.dr, self.s
-
-        def to_r(x, y):
-            return x, y              # marks are already robot base mm
-
-        if stroke[0] == 'circle':
-            (cx, cy), r = stroke[1], stroke[2]
-            start = to_r(cx + r, cy)
-        else:
-            start = to_r(*stroke[1][0])
-        expect = s['sheet_top_z'] + tip
-        self._travel(self._pose(start[0], start[1], expect + s['approach_mm']))
-        z = self._probe(start[0], start[1], expect + s['approach_mm'],
-                        expect - s['probe_depth_mm'])
+        x0, y0 = stroke_start(stroke)
+        expect = s['sheet_top_z'] + s['pen_tip_mm']
+        above = expect + s['approach_mm']
+        if first:
+            self._travel(self._pose(x0, y0, above))
+        else:                                 # next stroke of the same symbol: short hop
+            self._move_z(above + s['stroke_lift_mm'])
+            self._move(self._pose(x0, y0, above + s['stroke_lift_mm']), 'travel')
+            self._move(self._pose(x0, y0, above), 'travel')
+        z = self._probe(x0, y0, above, expect - s['probe_depth_mm'])
         if z is None:
-            self.log('시트에 펜이 안 닿음: 이 획 건너뜀')
-            self._move_z(s['safe_z'])
-            return False
-        dr.task_compliance_ctrl(stx=[3000, 3000, s['draw_z_stiffness'], 200, 200, 200])
-        dr.set_desired_force(fd=[0, 0, -s['draw_force_n'], 0, 0, 0], dir=[0, 0, 1, 0, 0, 0],
-                             mod=dr.DR_FC_MOD_REL)
+            raise StepError('시트에 펜이 안 닿음')
+        self._call(dr.task_compliance_ctrl(stx=[3000, 3000, s['draw_z_stiffness'],
+                                                200, 200, 200]), 'task_compliance_ctrl')
+        self._call(dr.set_desired_force(fd=[0, 0, -s['draw_force_n'], 0, 0, 0],
+                                        dir=[0, 0, 1, 0, 0, 0], mod=dr.DR_FC_MOD_REL),
+                   'set_desired_force')
         try:
             if stroke[0] == 'circle':
                 (cx, cy), r = stroke[1], stroke[2]
-                p1 = to_r(cx + r * math.cos(2.0944), cy + r * math.sin(2.0944))
-                p2 = to_r(cx + r * math.cos(4.1888), cy + r * math.sin(4.1888))
-                dr.amovec(self._posx(*p1, z), self._posx(*p2, z),
-                          vel=s['draw_vel'], acc=s['draw_acc'], angle=360)
+                p1 = (cx + r * math.cos(2.0944), cy + r * math.sin(2.0944))
+                p2 = (cx + r * math.cos(4.1888), cy + r * math.sin(4.1888))
+                self._call(dr.amovec(self._posx(*p1, z), self._posx(*p2, z),
+                                     vel=s['draw_vel'], acc=s['draw_acc'], angle=360), 'amovec')
                 self._wait()
             else:
                 for x, y in stroke[1][1:]:
-                    rx, ry = to_r(x, y)
-                    dr.amovel(self._posx(rx, ry, z), vel=s['draw_vel'], acc=s['draw_acc'])
+                    self._call(dr.amovel(self._posx(x, y, z), vel=s['draw_vel'],
+                                         acc=s['draw_acc']), 'amovel')
                     self._wait()
         finally:
-            self._release()
-        self._move_z(expect + s['approach_mm'])
-        return True
+            self._safe(self._release)
+        self._move_z(above)
+        return z
 
     # ---------------------------------------------------------------- motion
+
+    @staticmethod
+    def _call(ret, name):
+        """DSR_ROBOT2 returns -1 (or None) when a service call fails."""
+        if ret is None or (isinstance(ret, int) and ret < 0):
+            raise StepError(f'{name} 실패 (ret={ret})')
+        return ret
 
     def _pose(self, x, y, z):
         return [x, y, z] + list(self.s['pen_abc'])
@@ -273,24 +396,35 @@ class Marking:
         return posx(self._pose(x, y, z))
 
     def _now(self):
-        p, _ = self.dr.get_current_posx()
-        return [float(v) for v in p]
+        for _ in range(3):
+            p, _sol = self.dr.get_current_posx()
+            if p is not None:
+                return [float(v) for v in p]
+            time.sleep(0.1)
+        raise StepError('현재 위치 읽기 실패')
 
     def _move(self, pose, speed):
         from DR_common2 import posx
-        self.dr.amovel(posx(list(pose)), vel=self.s[speed + '_vel'], acc=self.s[speed + '_acc'])
+        self._call(self.dr.amovel(posx(list(pose)), vel=self.s[speed + '_vel'],
+                                  acc=self.s[speed + '_acc']), 'amovel')
         self._wait()
 
     def _move_z(self, z):
         p = self._now()
+        if abs(p[2] - z) < 0.05:
+            return
         p[2] = z
         self._move(p, 'travel')
 
     def _travel(self, pose):
-        """Up to safe_z, across, then down to pose."""
-        self._move_z(self.s['safe_z'])
-        self._move(list(pose[:2]) + [self.s['safe_z']] + list(pose[3:]), 'travel')
-        self._move(pose, 'travel')
+        """Up to safe_z, across (same angle), turn in the air, straight down."""
+        sz = self.s['safe_z']
+        self._move_z(sz)
+        here = self._now()
+        self._move([pose[0], pose[1], sz] + here[3:], 'travel')
+        if any(abs(a - b) > 0.05 for a, b in zip(here[3:], pose[3:])):
+            self._move([pose[0], pose[1], sz] + list(pose[3:]), 'turn')
+        self._move(list(pose), 'travel')
 
     def _fz(self):
         f = self.dr.get_tool_force()
@@ -302,25 +436,41 @@ class Marking:
         self._move(self._pose(x, y, z_from), 'travel')
         time.sleep(0.2)
         self._f0 = self._fz()
-        self.dr.amovel(self._posx(x, y, z_to), vel=s['probe_vel'], acc=s['probe_acc'])
+        self._call(self.dr.amovel(self._posx(x, y, z_to), vel=s['probe_vel'],
+                                  acc=s['probe_acc']), 'amovel')
         touched = self._wait(touch=True)
         return self._now()[2] if touched else None
 
     def _wait(self, touch=False):
         """Poll the running move. touch=True: stop at contact, return True."""
-        while self.dr.check_motion() != 0:        # 0 = idle
+        t0 = time.monotonic()
+        fails = 0
+        while True:
+            st = self.dr.check_motion()
+            if st == 0:                               # idle
+                return False
+            if st is None or st < 0:                  # the status call failed
+                fails += 1
+                if fails >= 5:
+                    raise StepError('check_motion 응답 없음')
+                time.sleep(0.05)
+                continue
+            fails = 0
             kind = self._should_stop()
             if kind:
                 self._halt(kind)
                 raise Stopped(kind)
-            fz = self._fz()
+            if time.monotonic() - t0 > self.s['motion_timeout_s']:
+                self._safe(lambda: self._stop(self.dr.DR_SSTOP))
+                raise StepError('동작 시간 초과')
+            fz = abs(self._fz() - self._f0)
+            self._fmax = max(self._fmax, fz)
             if self._feedback:
-                self._feedback(self._index, abs(fz - self._f0))
-            if touch and abs(fz - self._f0) > self.s['touch_n']:
+                self._feedback(self._index, fz)
+            if touch and fz > self.s['touch_n']:
                 self._stop(self.dr.DR_QSTOP)
                 return True
             time.sleep(0.02)
-        return False
 
     def _stop(self, mode):
         import rclpy
@@ -337,15 +487,16 @@ class Marking:
 
     def _halt(self, kind):
         if kind == 'estop':
-            self._stop(self.dr.DR_QSTOP)
-            self._release()                    # stay in place
+            self._safe(lambda: self._stop(self.dr.DR_QSTOP))
+            self._safe(self._release)              # stay in place
             return
-        self._stop(self.dr.DR_SSTOP)
-        self._release()
+        self._safe(lambda: self._stop(self.dr.DR_SSTOP))
+        self._safe(self._release)
         p = self._now()
-        p[2] += 30.0                           # pause: lift the pen, keep it
+        p[2] += 30.0                               # pause: lift the pen straight up, keep it
         from DR_common2 import posx
-        self.dr.movel(posx(p), vel=self.s['travel_vel'], acc=self.s['travel_acc'])
+        self._safe(lambda: self.dr.movel(posx(p), vel=self.s['travel_vel'],
+                                         acc=self.s['travel_acc']))
 
 
 # ------------------------------------------------------------------ test run
@@ -354,14 +505,35 @@ def main():
     """
     Try marking without task_manager.
 
-    ros2 run seat_motion marking --dry-run O 455 -1.5 30   # print the path only
-    ros2 run seat_motion marking O 455 -1.5 30             # draw on the robot
+    Each run is written to seat_motion/experiment/marking_result/.
+
+    ros2 run seat_motion marking --dry-run O 455 -1.5 30          # path only
+    ros2 run seat_motion marking O 455 -1.5 30                    # draw once
+    ros2 run seat_motion marking O 455 -1.5 30 --repeat 5         # 5 runs
+    ros2 run seat_motion marking O 455 -1.5 30 --note "힘 1.5N"    # memo in the log
+    ros2 run seat_motion marking O 455 -1.5 30 --virtual          # virtual gripper
     Symbol is X, TRI or O; then robot base x, y (mm) and size (mm).
     """
     import sys
-    args = [a for a in sys.argv[1:] if not a.startswith('--ros-args')]
-    dry = '--dry-run' in args
-    args = [a for a in args if a != '--dry-run']
+    argv = sys.argv[1:]
+    if '--ros-args' in argv:
+        argv = argv[:argv.index('--ros-args')]
+    opts = {'--dry-run': False, '--virtual': False}
+    repeat, note, args = 1, '', []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in opts:
+            opts[a] = True
+        elif a == '--repeat':
+            repeat = int(argv[i + 1])
+            i += 1
+        elif a == '--note':
+            note = argv[i + 1]
+            i += 1
+        else:
+            args.append(a)
+        i += 1
     if len(args) != 4:
         print(main.__doc__)
         return
@@ -372,13 +544,14 @@ def main():
             print('circle center', st[1], 'r', round(st[2], 1))
         else:
             print('line', [tuple(round(v, 1) for v in p) for p in st[1]])
-    if dry:
+    if opts['--dry-run']:
         return
 
     import threading
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
     from seat_motion.gripper import Gripper
+    from seat_motion.marking_log import MarkingLog
     rclpy.init()
     dsr_node = rclpy.create_node('marking_test', namespace='dsr01')
     grip_node = rclpy.create_node('marking_test_gripper')
@@ -386,13 +559,21 @@ def main():
     ex.add_node(grip_node)
     threading.Thread(target=ex.spin, daemon=True).start()
     dr = init_dsr(dsr_node)
-    marking = Marking(dr, dsr_node, Gripper(grip_node))
-    m = Mark(symbol=sym, x_mm=x, y_mm=y, size_mm=size, drawn=Mark.PENDING)
+    logger = MarkingLog()
+    print('기록 폴더:', logger.dir)
+    marking = Marking(dr, dsr_node, Gripper(grip_node, virtual=opts['--virtual']),
+                      logger=logger)
     try:
-        marks, tip, ok = marking.run([m])
-        print(f'drawn={marks[0].drawn} tip={tip:.1f}mm ok={ok}')
-    except (MarkingError, Stopped) as e:
-        print('멈춤:', e)
+        for n in range(repeat):
+            m = Mark(symbol=sym, x_mm=x, y_mm=y, size_mm=size, drawn=Mark.PENDING)
+            try:
+                marks, tip, ok = marking.run([m], note=f'{note} ({n + 1}/{repeat})'.strip())
+                print(f'[{n + 1}/{repeat}] drawn={marks[0].drawn} ok={ok}')
+            except MarkingError as e:
+                print(f'[{n + 1}/{repeat}] 실패: {e}')
+            except Stopped as e:
+                print('멈춤:', e)
+                break
     finally:
         rclpy.shutdown()
 

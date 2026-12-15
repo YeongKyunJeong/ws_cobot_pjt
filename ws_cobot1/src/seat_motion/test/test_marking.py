@@ -10,7 +10,8 @@ from seat_interfaces.msg import Mark
 
 
 # Fake modules marking.py imports lazily.
-sys.modules.setdefault('DR_common2', types.SimpleNamespace(posx=lambda p: list(p)))
+sys.modules.setdefault('DR_common2', types.SimpleNamespace(
+    posx=lambda p: list(p), posj=lambda p: list(p)))
 _srv = types.ModuleType('dsr_msgs2.srv')
 _srv.MoveStop = types.SimpleNamespace(Request=lambda **k: k)
 sys.modules.setdefault('dsr_msgs2', types.ModuleType('dsr_msgs2'))
@@ -26,43 +27,42 @@ def no_sleep(monkeypatch):
         sleep=lambda _: None, monotonic=marking.time.monotonic))
 
 
-TIP = 25.0                     # pen sticks out 25 mm below the gripper tip
-SETTINGS = {
-    'expected_tool': 'rg2', 'expected_tcp': 'rg2_tcp',
-    'pen_pick_pose': [600.0, 200.0, 300.0, 0.0, 180.0, 0.0],
-    'pen_open_mm': 30.0, 'pen_grip_mm': 12.0,
-    'pen_abc': [0.0, 180.0, 0.0], 'tip_range_mm': (5.0, 60.0),
-}
+SAFE_Z = 443.0
+SETTINGS = {'retries': 2}      # everything else: the real SETTINGS in marking.py
+PEN = (296.86, 255.18, 111.52)
 
 
 class FakeRobot:
-    """Moves in steps; pushes back once the pen tip is below a surface."""
+    """Moves in steps; pushes back once the gripper/pen tip is below a surface."""
 
     DR_FC_MOD_REL = 1
     DR_QSTOP = 1
     DR_SSTOP = 2
+    DR_HOME_TARGET_USER = 1
     ROBOT_MODE_AUTONOMOUS = 1
+    HOME = [367.0, 6.0, 443.0, 95.65, 155.55, -80.76]
 
     def __init__(self, pen=True):
-        self.pos = [500.0, 0.0, 450.0, 0, 180, 0]
+        self.pos = list(self.HOME)
         self.target = None
         self.pen = pen               # a pen is in the holder
         self.holding = False
         self.drawn = []              # (x, y) visited while in force control
+        self.moves = []              # (from, to) of every linear move
         self.force_on = False
         self.mode = 0
-        self.tool, self.tcp = 'rg2', 'rg2_tcp'
+        self.tool, self.tcp = 'Tool Weight', 'GripperDA_v1'
+        self.fail_amovel = 0         # next n amovel calls return -1
+        self.no_touch = 0            # next n probes find no sheet
+        self.homed = 0
 
     def surface(self):
         x, y = self.pos[:2]
-        if math.hypot(x - 526.25, y + 259.255) < 1:
-            return 33.557
+        if self.no_touch:
+            return -1e9
         if 300 < x < 620 and -140 < y < 180:
             return 376.36
         return -1e9
-
-    def tip_z(self):
-        return self.pos[2] - (TIP if self.holding else 0.0)
 
     def get_tool(self):
         return self.tool
@@ -77,14 +77,26 @@ class FakeRobot:
         self.mode = m
 
     def amovel(self, p, vel=None, acc=None):
+        if self.fail_amovel:
+            self.fail_amovel -= 1
+            return -1
+        self.moves.append((list(self.pos), list(p)))
         self.target = list(p)
+        return 0
 
     def amovec(self, p1, p2, vel=None, acc=None, angle=None):
         self.drawn += [tuple(p1[:2]), tuple(p2[:2])]
         self.target = list(self.pos)
+        return 0
 
     def movel(self, p, vel=None, acc=None):
         self.pos = list(p)
+        return 0
+
+    def move_home(self, target=None):
+        self.homed += 1
+        self.target = list(self.HOME)
+        return 0
 
     def check_motion(self):
         if self.target is None:
@@ -93,7 +105,7 @@ class FakeRobot:
         d = [t - c for t, c in zip(self.target[:3], self.pos[:3])]
         n = math.sqrt(sum(v * v for v in d))
         if n <= step:
-            self.pos[:3] = self.target[:3]
+            self.pos = list(self.target)
             self.target = None
         else:
             self.pos[:3] = [c + v / n * step for c, v in zip(self.pos[:3], d)]
@@ -102,17 +114,18 @@ class FakeRobot:
         return 2
 
     def get_tool_force(self):
-        dz = self.surface() - self.tip_z()
+        dz = self.surface() - self.pos[2]
         return [0.0, 0.0, 5.0 * dz if dz > 0 else 0.0]
 
     def get_current_posx(self):
         return list(self.pos), 0
 
     def task_compliance_ctrl(self, stx):
-        pass
+        return 0
 
     def set_desired_force(self, fd, **kw):
         self.force_on = True
+        return 0
 
     def release_force(self):
         self.force_on = False
@@ -125,15 +138,20 @@ class FakeGripper:
 
     def __init__(self, robot):
         self.robot = robot
+        self.fail = 0
 
     def move(self, width):
+        from seat_motion.gripper import GripperError
+        if self.fail:
+            self.fail -= 1
+            raise GripperError('no answer')
         r = self.robot
-        if width <= SETTINGS['pen_grip_mm'] and r.pen and math.hypot(
-                r.pos[0] - 600, r.pos[1] - 200) < 1 and abs(r.pos[2] - 300) < 1:
+        at_holder = math.dist(r.pos[:3], PEN) < 1
+        if width <= 2.0 and r.pen and at_holder:
             r.holding, r.pen = True, False
-        elif width >= SETTINGS['pen_open_mm'] and r.holding:
+        elif width >= 50.0 and r.holding:
             r.holding = False
-            r.pen = math.hypot(r.pos[0] - 600, r.pos[1] - 200) < 1
+            r.pen = at_holder
 
 
 class FakeNode:
@@ -142,9 +160,9 @@ class FakeNode:
         return None
 
 
-def make(robot, **extra):
+def make(robot, logger=None, **extra):
     m = Marking(robot, FakeNode(), FakeGripper(robot), settings=dict(SETTINGS, **extra),
-                log=lambda *_: None)
+                logger=logger, log=lambda *_: None)
     m._stop = lambda mode: setattr(robot, 'target', None)
     return m
 
@@ -164,23 +182,61 @@ def test_shapes_fit_their_size():
     assert abs(sum(p[1] for p in tri) / 3 - 7.0) < 1e-9
 
 
-def test_draws_all_marks_and_returns_pen():
+def test_draws_all_marks_returns_pen_and_goes_home():
     robot = FakeRobot()
     marks, tip, ok = make(robot).run([mark(Mark.X), mark(Mark.O, 365, -49.5), mark(Mark.TRI)])
     assert ok and [m.drawn for m in marks] == [Mark.OK] * 3
-    assert abs(tip - TIP) < 2.5
     assert robot.pen and not robot.holding           # pen back in the holder
-    assert robot.mode == 1 and robot.drawn
-    # The X's first stroke ends at (455+h, -1.5+h).
-    h = 15.0 / math.sqrt(2)
-    assert any(math.hypot(x - (455 + h), y - (-1.5 + h)) < 1e-6
-               for x, y in robot.drawn)
+    assert robot.mode == 1 and robot.drawn and robot.homed == 1
+    h = 15.0 / math.sqrt(2)                          # X's first stroke ends at (455+h, -1.5+h)
+    assert any(math.hypot(x - (455 + h), y - (-1.5 + h)) < 1e-6 for x, y in robot.drawn)
 
 
-def test_no_pen_skips_marks():
-    robot = FakeRobot(pen=False)
-    marks, tip, ok = make(robot).run([mark(Mark.X)])
-    assert not ok and marks[0].drawn == Mark.SKIPPED and tip == 0.0
+def test_turns_only_in_the_air_and_holder_moves_are_vertical():
+    robot = FakeRobot()
+    make(robot).run([mark(Mark.X)])
+    for a, b in robot.moves:
+        if any(abs(p - q) > 0.05 for p, q in zip(a[3:], b[3:])):     # angle changes
+            assert abs(a[2] - SAFE_Z) < 0.1 and abs(b[2] - SAFE_Z) < 0.1
+        if math.dist(b[:3], PEN) < 1 or math.dist(a[:3], PEN) < 1:   # into / out of the holder
+            assert math.dist(a[:2], b[:2]) < 0.1
+        if math.dist(a[:2], b[:2]) > 30:                             # long moves only up high
+            assert a[2] >= SAFE_Z - 0.1 and b[2] >= SAFE_Z - 0.1
+
+
+def test_robot_call_failure_is_retried():
+    robot = FakeRobot()
+    robot.fail_amovel = 1
+    m = make(robot)
+    m.grip.fail = 1
+    marks, _, ok = m.run([mark(Mark.O)])
+    assert ok and marks[0].drawn == Mark.OK and robot.pen
+
+
+def test_no_touch_retries_then_skips_but_finishes(tmp_path):
+    from seat_motion.marking_log import MarkingLog
+    robot = FakeRobot()
+    robot.no_touch = 1
+    log = MarkingLog(str(tmp_path), echo=None)
+    m = make(robot, logger=log)
+    real = m._probe
+
+    def probe(*a):                       # the sheet is missing for 3 tries
+        robot.no_touch = 1 if probe.n < 3 else 0
+        probe.n += 1
+        return real(*a)
+    probe.n = 0
+    m._probe = probe
+    marks, _, ok = m.run([mark(Mark.O), mark(Mark.X)])
+    assert not ok and marks[0].drawn == Mark.SKIPPED and marks[1].drawn == Mark.OK
+    assert robot.pen and robot.homed == 1
+    files = sorted(p.name for p in tmp_path.iterdir())
+    assert any(f.startswith('run_') for f in files)
+    table = [f for f in files if f.startswith('marking_')]
+    assert table, files
+    if 'marking_strokes.csv' in table:
+        rows = (tmp_path / 'marking_strokes.csv').read_text(encoding='utf-8-sig').splitlines()
+        assert len(rows) == 1 + 3 + 2    # header, 3 failed tries of O, 2 strokes of X
 
 
 def test_refuses_with_wrong_tcp_or_missing_settings():
@@ -198,7 +254,7 @@ def test_pause_keeps_pen_and_lifts():
 
     def stop():
         calls['n'] += 1
-        return 'pause' if calls['n'] > 200 else None
+        return 'pause' if calls['n'] > 400 else None
     m = make(robot)
     with pytest.raises(Stopped) as e:
         m.run([mark(Mark.X)], should_stop=stop)
