@@ -1,13 +1,14 @@
 """
 Pen marking (steps 7 to 9): pick the pen, check its tip, draw, put it back.
 
+Starts and ends with the robot at home (Load and Inspect also end there).
+
 motion_server's Mark Action calls Marking.run(). Everything about the pen is
 in this file. It moves the robot with DSR_ROBOT2 (Launch + DR_init style):
 
     dsr = init_dsr(dsr_node)                  # once per process
     marking = Marking(dsr, dsr_node, Gripper(other_node), SheetFrame())
-    marks, tip_mm, ok = marking.run(goal.marks, offset=(ox, oy),
-                                    feedback=fb, should_stop=check)
+    marks, tip_mm, ok = marking.run(goal.marks, feedback=fb, should_stop=check)
 
 Rules (see the integration notes):
 - dsr_node is only for DSR_ROBOT2: never add it to an executor. DSR_ROBOT2

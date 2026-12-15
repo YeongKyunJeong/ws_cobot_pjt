@@ -1,3 +1,4 @@
+# 1~3단계: 집기 → 눕혀 운반 → 놓기 → 밀어 정렬 → 홈 복귀. motion_server.
 uint32 item_id          #
 uint8  slot
 ---
@@ -5,9 +6,7 @@ uint8 OK=0
 uint8 EMPTY=1
 uint8 FAIL=2
 uint8   code
-float32 offset_x_mm     # 실측 원점 − 공칭 원점 (motion_server가 기억해서 scan·mark에 적용)
-float32 offset_y_mm
 string  message         #
 ---
-string  stage           # "slot_check" "pick" "carry" "place" "align" "edge"
+string  stage           # "slot_check" "pick" "carry" "place" "align" "home". 끝나면 로봇은 홈
 float32 force_n

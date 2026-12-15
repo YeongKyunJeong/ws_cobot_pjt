@@ -1,4 +1,5 @@
-# 측정 단계 (Evaluate의 step · next_step도 이 값을 쓴다)
+# inspection_node가 누르는 점마다 /inspection/point로 바로 낸다. 화면은 이걸로 실시간 히트맵을 그린다.
+# 측정 단계
 uint8 PRESS27=0     # 27점 스캔 → 의심점 찾기
 uint8 CHECK9=1      # 의심점 둘레 3×3 → 진짜인지 확정 + 가장 무른 점
 uint8 DETAIL=2      # 가장 무른 점에서 4방향 이분 탐색 → 경계 4점 → 중심 · 지름
@@ -11,10 +12,10 @@ int16   point_idx       # PRESS27은 1~27 (점 번호표), 그 외 -1
 uint8   zone            # 의심 구역 0 = 없음, 1~2
 float32 x_mm            # 공칭 스펀지 좌표
 float32 y_mm
-float32 contact_z_mm    # 2N 접촉 높이를 "도마 위 높이"로 (= 그 점의 두께). motion_server가 티칭 값으로 계산
+float32 contact_z_mm    # 2N 접촉 높이를 "도마 위 높이"로 (= 그 점의 두께). inspection_node가 티칭 값으로 계산
 float32 depth_mm        # 접촉 높이 − 판독 높이
 float32 force_n         # 판독 힘
-uint8   tool
+uint8   tool            # 지금은 INDENTER (나사 끝 + 100원 동전)
 bool    ok              # false = 접촉 없음(EX-05) 또는 상한 초과(EX-06)
 float32[] curve_disp_mm # CURVE일 때만: 변위 배열
 float32[] curve_f_n     # CURVE일 때만: 힘 배열

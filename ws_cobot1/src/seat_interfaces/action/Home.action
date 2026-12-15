@@ -1,4 +1,4 @@
-# 로봇을 홈 자세로 보낸다. 리셋 때 task_manager가 부른다. 취소되면 그 자리에서 멈춘다.
+# 로봇을 홈 자세로 보낸다. 리셋 때 task_manager가 부른다. 취소되면 그 자리에서 멈춘다. motion_server.
 ---
 bool   ok
 string message

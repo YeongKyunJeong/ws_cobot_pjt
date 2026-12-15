@@ -1,3 +1,4 @@
+# 10~11단계: 밀어내고 잡기 → 등급별 분류 칸에 놓기 → 홈. motion_server.
 uint32 item_id          #
 uint8  grade            # InspectionResult 상수. MANUAL은 불합격 칸(3)에 놓고 알람
 ---

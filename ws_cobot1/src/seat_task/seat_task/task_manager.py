@@ -4,20 +4,21 @@ task_manager: runs the 11-step cell, handles the 5 buttons, publishes state.
 Threads
 - The rclpy executor thread serves the 5 button services, the 5 Hz state timer,
   and Action / service futures.
-- One worker thread runs the cell as plain sequential code: load -> measure
-  (scan + evaluate, repeated until DONE) -> mark -> unload -> report.
-  It blocks on futures and stops at once when a button interrupts it.
+- One worker thread runs the cell as plain sequential code, one Action at a
+  time, each starting and ending with the robot at home:
+  load (motion_server, steps 1-3) -> inspect (inspection_node moves the robot
+  itself, steps 4-6) -> mark (motion_server, 7-9) -> unload (motion_server,
+  10-11) -> report. It stops at once when a button interrupts it.
 
 Pause / resume / reset / emergency stop
-- pause: cancel the running Action (motion_server lifts the hand), PAUSED.
-  The sheet, its step and its measurements are kept.
-- resume: re-run the paused phase from its start; earlier measurements stay.
-- reset: before pressing it a person puts the sheet back in its input slot
-  and the pen back in its holder. Reset sends the robot home (/motion/home),
-  drops the sheet's measurements, then READY. On the next start the same
-  sheet (same slot, same item_id) is inspected again from step 1.
+- pause: cancel the running Action (its server lifts the hand), PAUSED.
+- resume: send the paused phase's goal again (same item_id).
+- reset: before pressing it a person puts the sheet back in its input slot,
+  the pen and the indenter back in their holders. Reset sends the robot home
+  (/motion/home), then READY. On the next start the same sheet (same slot,
+  same item_id) is inspected again from step 1.
 - emergency_stop: cancel every Action, ESTOP, alarm EX-13. The state is
-  published at once so motion_server can halt in place.
+  published at once so motion_server and inspection_node can halt in place.
 """
 
 import threading
@@ -30,18 +31,14 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from seat_interfaces.action import Home, Load, Scan, Unload
+from seat_interfaces.action import Home, Inspect, Load, Unload
 from seat_interfaces.action import Mark as MarkAction
-from seat_interfaces.msg import Alarm, CellState, InspectionResult, Mark, MeasurePoint
-from seat_interfaces.srv import Evaluate
-from seat_task.grid import grid27
-from seat_task.steps import (LOAD_STAGE_STEP, ON_BED_STAGES, scan_step,
+from seat_interfaces.msg import Alarm, CellState, InspectionResult, Mark
+from seat_task.steps import (INSPECT_STAGE_STEP, LOAD_STAGE_STEP, ON_BED_STAGES,
                              STEP_NAMES, UNLOAD_STAGE_STEP)
 from std_srvs.srv import Trigger
 
 R = InspectionResult
-DONE = Evaluate.Response.DONE
-NEXT_KINDS = (MeasurePoint.CHECK9, MeasurePoint.DETAIL, MeasurePoint.CURVE)
 
 
 class Interrupted(Exception):
@@ -69,27 +66,13 @@ class Sheet:
         self.on_bed = False
         self.t0 = time.monotonic()
         self.step_times = [-1.0] * 11
-        self.clear_measurements()
-        self.phase = 'load'
-
-    def clear_measurements(self):
-        self.points = []          # every MeasurePoint of this sheet, in order
-        self.pending = None       # next scan: (kind, zone, xs, ys)
-        self.awaiting_eval = None  # (kind, zone) scanned but not evaluated yet
-        self.rounds = 0
-        self.final = None         # Evaluate.Response with next_step == DONE
+        self.final = None         # Inspect.Result
         self.grade = None
         self.marks = []
         self.note = ''
         self.sort_slot = 0
         self.detail = ''
-
-    def start_measure(self, grid):
-        """Queue the PRESS27 scan."""
-        xs = [p[0] for p in grid]
-        ys = [p[1] for p in grid]
-        self.pending = (MeasurePoint.PRESS27, 0, xs, ys)
-        self.phase = 'measure'
+        self.phase = 'load'
 
 
 class TaskManager(Node):
@@ -101,13 +84,8 @@ class TaskManager(Node):
         self.next_item_id = p('first_item_id', 1).value
         self.load_retries = p('load_retries', 2).value
         self.unload_retries = p('unload_retries', 2).value
-        self.eval_timeout = p('eval_timeout_s', 10.0).value
         self.action_timeout = p('action_timeout_s', 180.0).value
         self.server_wait = p('server_wait_s', 5.0).value
-        self.max_rounds = p('max_measure_rounds', 40).value
-        self.grid = grid27(p('sheet_w_mm', 300.0).value,
-                           p('sheet_h_mm', 300.0).value,
-                           p('grid_margin_mm', 30.0).value)
 
         cb = ReentrantCallbackGroup()
         self._lock = threading.RLock()
@@ -132,10 +110,9 @@ class TaskManager(Node):
         self.pub_result = self.create_publisher(InspectionResult, '/inspection/result', reliable)
 
         self.ac_load = ActionClient(self, Load, '/motion/load', callback_group=cb)
-        self.ac_scan = ActionClient(self, Scan, '/motion/scan', callback_group=cb)
         self.ac_mark = ActionClient(self, MarkAction, '/motion/mark', callback_group=cb)
         self.ac_unload = ActionClient(self, Unload, '/motion/unload', callback_group=cb)
-        self.cli_eval = self.create_client(Evaluate, '/inspection/evaluate', callback_group=cb)
+        self.ac_inspect = ActionClient(self, Inspect, '/inspection/inspect', callback_group=cb)
         self.ac_home = ActionClient(self, Home, '/motion/home', callback_group=cb)
 
         for name, fn in (('start', self._on_start), ('pause', self._on_pause),
@@ -203,7 +180,7 @@ class TaskManager(Node):
             self._interrupt = 'estop'
             self._set_state(CellState.ESTOP)
             self._cancel_goals()
-        self._alarm('EX-13', Alarm.ERROR, '비상정지: 시트는 투입대 그 칸, 펜은 거치대에 두고 리셋')
+        self._alarm('EX-13', Alarm.ERROR, '비상정지: 시트는 투입대 그 칸, 펜 · 압자는 거치대에 두고 리셋')
         return self._answer(res, True, 'ESTOP')
 
     @staticmethod
@@ -303,7 +280,8 @@ class TaskManager(Node):
     def _run_action(self, client, goal, name, feedback=None):
         """Send a goal and wait for its result; raise on anything but success."""
         if not client.wait_for_server(timeout_sec=self.server_wait):
-            raise CellError('EX-11', f'{name}: motion_server 응답 없음')
+            server = 'inspection_node' if name == 'inspect' else 'motion_server'
+            raise CellError('EX-11', f'{name}: {server} 응답 없음')
         self._check()
         send = client.send_goal_async(goal, feedback_callback=feedback)
         try:
@@ -410,7 +388,7 @@ class TaskManager(Node):
             self._set_state(CellState.READY)
 
     def _run_sheet(self, s):
-        phases = {'load': self._phase_load, 'measure': self._phase_measure,
+        phases = {'load': self._phase_load, 'inspect': self._phase_inspect,
                   'mark': self._phase_mark, 'unload': self._phase_unload,
                   'report': self._phase_report}
         while s.phase not in ('done', 'skipped'):
@@ -438,7 +416,7 @@ class TaskManager(Node):
                 msg = str(e)
             if r is not None and r.code == Load.Result.OK:
                 s.on_bed = True
-                s.start_measure(self.grid)
+                s.phase = 'inspect'
                 return
             if r is not None and r.code == Load.Result.EMPTY:
                 self._alarm('EX-01', Alarm.INFO, f'{s.slot}번 칸 비어 있음, 다음 칸')
@@ -455,52 +433,28 @@ class TaskManager(Node):
             self._alarm('EX-02', Alarm.WARN, f'{s.slot}번 칸 건너뜀')
             s.phase = 'skipped'
 
-    # measure (steps 4-6): scan, then evaluate, until next_step == DONE
-    def _phase_measure(self, s):
-        if s.awaiting_eval is None:
-            kind, zone, xs, ys = s.pending
-            self._set_step(scan_step(kind))
-            goal = Scan.Goal(item_id=s.item_id, kind=kind, zone=zone,
-                             xs=[float(x) for x in xs], ys=[float(y) for y in ys],
-                             tool=MeasurePoint.FINGER, target_n=0.0)
-            try:
-                r = self._run_action(self.ac_scan, goal, 'scan')
-            except StepFailed as e:
-                return self._to_manual(s, 'EX-05', f'scan 실패: {e}')
-            if not r.ok:
-                return self._to_manual(s, 'EX-05', f'scan 중단: {r.message}')
-            s.points.extend(r.points)
-            s.awaiting_eval = (kind, zone)
-            s.rounds += 1
+    # inspect (steps 4-6): inspection_node does all of it and moves the robot
+    def _phase_inspect(self, s):
+        def fb(msg):
+            f = msg.feedback
+            if f.stage in INSPECT_STAGE_STEP:
+                self._set_step(INSPECT_STAGE_STEP[f.stage])
+            if f.detail:
+                self._detail(f.detail)
 
-        kind, zone = s.awaiting_eval
-        ev = self._evaluate(s, kind, zone)
-        s.awaiting_eval = None
-        if ev.detail:
-            self._detail(ev.detail)
-        if ev.next_step == DONE:
-            s.final = ev
-            s.grade = ev.grade
-            s.marks = list(ev.marks)
-            s.phase = 'mark' if s.marks else 'unload'
-            return
-        if ev.next_step not in NEXT_KINDS or not ev.next_x \
-                or len(ev.next_x) != len(ev.next_y):
-            return self._to_manual(s, '', f'evaluate 응답 이상 (next_step={ev.next_step})')
-        if s.rounds >= self.max_rounds:
-            return self._to_manual(s, '', f'측정 {s.rounds}회 넘음: 수작업 대기')
-        s.pending = (ev.next_step, ev.next_zone, list(ev.next_x), list(ev.next_y))
-
-    def _evaluate(self, s, kind, zone):
-        if not self.cli_eval.wait_for_service(timeout_sec=self.server_wait):
-            raise CellError('EX-11', 'evaluate: inspection_node 응답 없음')
-        req = Evaluate.Request(item_id=s.item_id, step=kind, zone=zone, points=s.points)
-        for attempt in range(2):
-            try:
-                return self._wait(self.cli_eval.call_async(req), self.eval_timeout)
-            except TimeoutError:
-                self._alarm('', Alarm.WARN, f'evaluate 시간 초과 ({attempt + 1}회)')
-        raise CellError('EX-11', 'evaluate: inspection_node 응답 없음')
+        self._set_step(4)
+        self._detail('측정 시작')
+        try:
+            r = self._run_action(self.ac_inspect, Inspect.Goal(item_id=s.item_id), 'inspect', fb)
+        except StepFailed as e:
+            # The robot may be anywhere with the indenter in hand: stop the cell.
+            raise CellError('EX-05', f'inspect 실패: {e}')
+        if not r.ok:
+            return self._to_manual(s, 'EX-05', f'측정 못 끝냄: {r.note or "이유 없음"}')
+        s.final = r
+        s.grade = r.grade
+        s.marks = list(r.marks)
+        s.phase = 'mark' if s.marks else 'unload'
 
     # mark (steps 7-9)
     def _phase_mark(self, s):
@@ -566,6 +520,7 @@ class TaskManager(Node):
         m.grade = s.grade
         ev = s.final
         if ev is not None:
+            m.note = ev.note
             m.defect_type = ev.defect_type
             m.defect_x_mm = ev.defect_x_mm
             m.defect_y_mm = ev.defect_y_mm
@@ -580,7 +535,7 @@ class TaskManager(Node):
         m.marks = s.marks
         m.step_times = [float(t) for t in s.step_times]
         m.cycle_time_s = float(time.monotonic() - s.t0)
-        m.note = s.note
+        m.note = s.note or m.note
         self.pub_result.publish(m)
         with self._lock:
             self._counts[s.grade] = self._counts.get(s.grade, 0) + 1

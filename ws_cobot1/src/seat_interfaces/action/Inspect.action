@@ -1,0 +1,22 @@
+# 시트 1장 측정 전부 (4~6단계). inspection_node가 로봇을 직접 움직인다. 홈에서 시작해 홈에서 끝난다:
+# 압자 집기 → 작업대에 눌러 수평 맞춤 → PRESS27 → CHECK9 → DETAIL → CURVE → 압자 반납 → 홈.
+# 누르는 점마다 /inspection/point(MeasurePoint)를 바로 낸다 (화면이 실시간 히트맵을 그린다).
+# 취소되면: 일시정지는 손을 위로 빼고 멈춘다. /cell/state가 ESTOP이면 그 자리에서 멈춘다.
+uint32 item_id
+---
+uint8   grade                # InspectionResult 상수
+uint8   defect_type          # 대표 결함 (2곳이면 큰 쪽). 나머지는 marks에
+float32 defect_x_mm          # 공칭 스펀지 좌표
+float32 defect_y_mm
+float32 defect_d_mm          # 등가 지름 (보정식 적용 후)
+float32 defect_depth_mm      # 덮개층 두께
+uint8   defect_side
+float32[27] thickness_map    # mm, 점 번호 1~27 순서
+float32[27] stiffness_map    # 그룹 중앙값 대비 %, + = 단단함
+Mark[]  marks                # 그릴 기호 (drawn = PENDING). 없으면 빈 배열
+bool    ok                   # false = 측정을 끝내지 못함 → 수작업(MANUAL). 이유는 note에
+string  note
+---
+string  stage                # "indenter_pick" "level" "press27" "check9" "detail" "curve" "indenter_return" "home"
+uint16  points_done          # 이 장에서 지금까지 누른 점 수
+string  detail               # CellState.detail에 그대로 쓰는 진행 설명

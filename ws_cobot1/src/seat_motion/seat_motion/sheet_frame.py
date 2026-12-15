@@ -1,9 +1,8 @@
 """
 Sheet mm to robot base mm.
 
-task_manager sends press points in sheet coordinates (mm, the 27-point grid
-and the points inspection_node picks). motion_server turns them into robot
-coordinates here.
+Marks come from inspection_node in sheet coordinates (mm); marking.py turns
+them into robot coordinates here. inspection_node presses the same 27 points.
 
 Reference (team table of the 27 points, z = 374): sheet axes run along robot
 +x and +y, and grid point 1 (sheet 30, 30) is robot (335, -97.5). So every
