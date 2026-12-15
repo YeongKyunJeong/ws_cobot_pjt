@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'motion_server = seat_motion.motion_server:main'
+            'motion_server = seat_motion.motion_server:main',
+            'marking = seat_motion.marking:main',
         ],
     },
 )
