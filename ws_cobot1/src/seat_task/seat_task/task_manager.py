@@ -12,7 +12,8 @@ Pause / resume / reset / emergency stop
 - pause: cancel the running Action (motion_server lifts the hand), PAUSED.
   The sheet, its step and its measurements are kept.
 - resume: re-run the paused phase from its start; earlier measurements stay.
-- reset: drop the sheet's measurements, go READY. On the next start the same
+- reset: send the robot home (/motion/home), drop the sheet's measurements,
+  then READY. On the next start the same
   sheet is inspected from scratch (from PRESS27 if it is on the bed, from
   load if it was not picked yet).
 - emergency_stop: cancel every Action, ESTOP, alarm EX-13. The state is
@@ -29,7 +30,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from seat_interfaces.action import Load, Scan, Unload
+from seat_interfaces.action import Home, Load, Scan, Unload
 from seat_interfaces.action import Mark as MarkAction
 from seat_interfaces.msg import Alarm, CellState, InspectionResult, Mark, MeasurePoint
 from seat_interfaces.srv import Evaluate
@@ -111,7 +112,6 @@ class TaskManager(Node):
         self.action_timeout = p('action_timeout_s', 180.0).value
         self.server_wait = p('server_wait_s', 5.0).value
         self.max_rounds = p('max_measure_rounds', 40).value
-        self.home_service = p('home_service', '').value
         self.grid = grid27(p('sheet_w_mm', 300.0).value,
                            p('sheet_h_mm', 300.0).value,
                            p('grid_margin_mm', 30.0).value)
@@ -127,6 +127,7 @@ class TaskManager(Node):
         self._worker_idle = threading.Event()
         self._worker_idle.set()
         self._wake = threading.Event()
+        self._homing = False        # reset accepted, worker is sending the robot home
         self._sheet = None
         self._slot = 1
         self._counts = {R.PASS: 0, R.REWORK: 0, R.FAIL: 0, R.MANUAL: 0}
@@ -142,8 +143,7 @@ class TaskManager(Node):
         self.ac_mark = ActionClient(self, MarkAction, '/motion/mark', callback_group=cb)
         self.ac_unload = ActionClient(self, Unload, '/motion/unload', callback_group=cb)
         self.cli_eval = self.create_client(Evaluate, '/inspection/evaluate', callback_group=cb)
-        self.cli_home = (self.create_client(Trigger, self.home_service, callback_group=cb)
-                         if self.home_service else None)
+        self.ac_home = ActionClient(self, Home, '/motion/home', callback_group=cb)
 
         for name, fn in (('start', self._on_start), ('pause', self._on_pause),
                          ('resume', self._on_resume), ('reset', self._on_reset),
@@ -191,26 +191,19 @@ class TaskManager(Node):
         with self._lock:
             if self._state not in (CellState.PAUSED, CellState.ERROR, CellState.ESTOP):
                 return self._answer(res, False, 'reset: PAUSED · ERROR · ESTOP에서만')
+            if self._homing:
+                return self._answer(res, False, '이미 홈으로 가는 중')
             self._interrupt = 'reset'
             self._cancel_goals()
         if not self._worker_idle.wait(3.0):
             return self._answer(res, False, '아직 멈추는 중, 잠시 후 다시')
-        self._go_home()
         with self._lock:
-            sheet = self._sheet
-            if sheet is not None:
-                if sheet.on_bed:
-                    # TODO(PM): the contract says "from step 3 (align)", but
-                    # Load has no align-only goal yet, so this re-measures
-                    # from PRESS27 without re-aligning.
-                    sheet.restart_on_bed(self.grid)
-                else:
-                    self._sheet = None   # same slot, from step 1
             self._interrupt = None
+            self._homing = True
             self._set_step(0)
-            self._set_state(CellState.READY)
-        self._alarm('', Alarm.INFO, '리셋: 알람 해제, 지금 시트는 처음부터 다시 검사')
-        return self._answer(res, True, 'READY')
+        self._detail('리셋: 홈으로 가는 중')
+        self._wake.set()
+        return self._answer(res, True, '홈 이동 후 READY')
 
     def _on_estop(self, req, res):
         with self._lock:
@@ -349,19 +342,34 @@ class TaskManager(Node):
             raise StepFailed(f'{name}: status {res.status}')
         return res.result
 
-    def _go_home(self):
-        # TODO(PM): no "home" interface in the contract yet. Set the parameter
-        # home_service (e.g. /motion/home, std_srvs/Trigger) once motion_server has one.
-        if self.cli_home is None:
-            self.get_logger().warn('reset: home_service 없음, 홈 이동 생략')
+    def _do_home(self):
+        """Reset, part 2: send the robot home, then READY."""
+        try:
+            self._run_action(self.ac_home, Home.Goal(), 'home')
+        except Interrupted:
+            with self._lock:
+                self._homing = False    # emergency stop during homing: stay in ESTOP
             return
-        if not self.cli_home.wait_for_service(timeout_sec=self.server_wait):
-            self._alarm('EX-11', Alarm.WARN, '홈 서비스 응답 없음')
+        except (StepFailed, CellError) as e:
+            with self._lock:
+                self._homing = False
+                self._set_state(CellState.ERROR)
+            self._alarm(getattr(e, 'code', ''), Alarm.ERROR, f'리셋 실패, 홈 이동 안 됨: {e}')
             return
-        fut = self.cli_home.call_async(Trigger.Request())
-        end = time.monotonic() + self.action_timeout
-        while not fut.done() and time.monotonic() < end:
-            time.sleep(0.05)
+        with self._lock:
+            sheet = self._sheet
+            if sheet is not None:
+                if sheet.on_bed:
+                    # TODO(PM): the contract says "from step 3 (align)", but
+                    # Load has no align-only goal yet, so this re-measures
+                    # from PRESS27 without re-aligning.
+                    sheet.restart_on_bed(self.grid)
+                else:
+                    self._sheet = None   # same slot, from step 1
+            self._homing = False
+            self._set_state(CellState.READY)
+        self._detail('')
+        self._alarm('', Alarm.INFO, '리셋 끝: 홈 도착, 지금 시트는 처음부터 다시 검사')
 
     # ------------------------------------------------------------ worker
 
@@ -369,6 +377,13 @@ class TaskManager(Node):
         while rclpy.ok():
             self._wake.wait(0.2)
             self._wake.clear()
+            if self._homing:
+                self._worker_idle.clear()
+                try:
+                    self._do_home()
+                finally:
+                    self._worker_idle.set()
+                continue
             if self._state != CellState.RUNNING:
                 continue
             self._worker_idle.clear()
