@@ -1,9 +1,9 @@
 """
 task_manager: runs the 11-step cell, handles the 5 buttons, publishes state.
 
-Speed: /cell/set_speed (0-100 %, READY or PAUSED only) is stored and applied
-at the next start / resume, then published as CellState.speed_pct. Each node
-reads it when an Action starts. Start / resume are refused at 0 %.
+Speed: /cell/set_speed (1-100 %, READY or PAUSED only; 0 % is refused) is
+stored and applied at the next start / resume, then published as
+CellState.speed_pct. Each node reads it when an Action starts.
 
 Threads
 - The rclpy executor thread serves the 5 button services, the 5 Hz state timer,
@@ -203,8 +203,8 @@ class TaskManager(Node):
         with self._lock:
             if self._state not in (CellState.READY, CellState.PAUSED):
                 return self._answer(res, False, 'set_speed: READY · PAUSED에서만')
-            if req.speed_pct > 100:
-                return self._answer(res, False, 'set_speed: 0~100%')
+            if not 1 <= req.speed_pct <= 100:
+                return self._answer(res, False, 'set_speed: 1~100%')
             self._speed_set = req.speed_pct
         return self._answer(res, True, f'{req.speed_pct}% 저장 (다음 start · resume 때 적용)')
 
