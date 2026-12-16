@@ -48,7 +48,8 @@ def measure_point(driver, settings, point, scan_zero, hover):
     point.update(status='IN_PROGRESS', ok=False, contact_z_mm=None, depth_mm=None,
                  force_n=None, contact_base_z_mm=None, read_base_z_mm=None,
                  compliance_mm_per_n=None)
-    driver.move(pose, monitor=check_force)
+    # run_scan already positioned the TCP at this point before the stroke.
+    check_force()
     zero = median(check_force() for _ in range(3))
     point['baseline_fz_n'] = zero
 

@@ -13,7 +13,7 @@
   <depend>onrobot_rg_msgs</depend>
   <depend>sensor_msgs</depend>
   <exec_depend>seat_inspection</exec_depend>
-  <exec_depend>std_msgs</exec_depend>
+  <depend>std_msgs</depend>
   <exec_depend>std_srvs</exec_depend>
   <exec_depend>python3-tk</exec_depend>
 

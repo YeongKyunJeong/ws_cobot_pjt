@@ -6,8 +6,9 @@ from rclpy.parameter import Parameter
 
 
 DEFAULTS = {
-    'start_pose': [335.0, -97.5, 374.2, 47.85, 179.97, -132.18],
+    'start_pose': [335.0, -97.5, 174.7, 47.85, 179.97, -132.18],
     'transfer_z_mm': 443.0,
+    'item_id': 0,
     'count_x': 5,
     'count_y': 6,
     'spacing_x_mm': 60.0,
@@ -37,12 +38,14 @@ DEFAULTS = {
 
 
 # YAML과 명령행 값을 읽어 힘·거리·속도 제한을 검증한다.
-def read_settings(node):
+def read_settings(node, *, validate_motion=False):
     """Read a fixed configuration for this scan and validate its limits."""
     settings = {
         name: node.declare_parameter(name, default).value
         for name, default in DEFAULTS.items()
     }
+    if not 0 <= settings['item_id'] <= 0xffffffff:
+        raise ValueError('item_id must fit uint32')
     pose = settings['start_pose']
     if len(pose) != 6 or not all(map(math.isfinite, pose)):
         raise ValueError('start_pose must contain six finite values (mm and degrees)')
@@ -56,7 +59,7 @@ def read_settings(node):
             raise ValueError(f'count_{axis} must be positive')
         require_positive(settings, f'spacing_{axis}_mm')
 
-    if settings['execute']:
+    if settings['execute'] or validate_motion:
         transfer_z = settings['transfer_z_mm']
         if not math.isfinite(transfer_z) or transfer_z <= pose[2]:
             raise ValueError('transfer_z_mm must be above the measurement start height')

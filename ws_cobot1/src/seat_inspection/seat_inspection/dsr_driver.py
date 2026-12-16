@@ -8,11 +8,14 @@ from time import monotonic, sleep
 from dsr_msgs2.srv import (
     CheckMotion,
     GetCurrentPosx,
+    GetRobotState,
     GetToolForce,
     MoveHome,
     MoveLine,
     MoveStop,
     ReleaseComplianceCtrl,
+    ReleaseForce,
+    SetDesiredForce,
     TaskComplianceCtrl,
 )
 import rclpy
@@ -21,6 +24,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 
 SERVICES = {
     'motion/check_motion': CheckMotion,
+    'system/get_robot_state': GetRobotState,
     'motion/move_home': MoveHome,
     'motion/move_line': MoveLine,
     'motion/move_stop': MoveStop,
@@ -45,11 +49,17 @@ class DsrDriver:
         controller = settings['controller_name'].strip('/')
         prefix = '/'.join(part for part in (namespace, controller) if part)
         self.service_prefix = f'/{prefix}/' if prefix else '/'
+        services = SERVICES.copy()
+        if settings.get('seating_force_control'):
+            services['force/set_desired_force'] = SetDesiredForce
+            services['force/release_force'] = ReleaseForce
+        self.force_active = False
         self.clients = {
             path: node.create_client(service, self.service_prefix + path,
                                      callback_group=self.client_group)
-            for path, service in SERVICES.items()
-            if path != 'motion/move_home' or not settings['force_test']
+            for path, service in services.items()
+            if (path != 'motion/move_home' or not settings['force_test'])
+            and (path != 'system/get_robot_state' or settings.get('pickup_home_pose') is not None)
         }
         self.compliance_active = False
 
@@ -64,11 +74,14 @@ class DsrDriver:
     def request(self, path, *, timeout_sec=None, **fields):
         """Call a service with a bounded wait and require a successful response."""
         # Never block stop and compliance cleanup on a cancellation request.
-        cleanup = ('motion/move_stop', 'force/release_compliance_ctrl')
+        cleanup = ('motion/move_stop', 'force/release_force', 'force/release_compliance_ctrl')
         if self.check_interrupt and path not in cleanup:
             self.check_interrupt()
-        request = SERVICES[path].Request(**fields)
-        future = self.clients[path].call_async(request)
+        client = self.clients.get(path)
+        if client is None:
+            raise RuntimeError(f'Doosan service not configured: {self.service_prefix}{path}')
+        request = client.srv_type.Request(**fields)
+        future = client.call_async(request)
         try:
             timeout = self.settings['service_timeout_s'] if timeout_sec is None else timeout_sec
             if self.node.executor is None:
@@ -88,9 +101,13 @@ class DsrDriver:
             raise RuntimeError(f'Doosan service failed: {path}')
         return response
 
-    # 마지막 지점에서 상승한 뒤 컨트롤러에 저장된 사용자 홈으로 복귀한다.
+    # 컨트롤러에 저장된 사용자 홈으로 복귀한다.
+    def robot_state(self):
+        """Read the controller state separately from the Cartesian motion queue."""
+        return self.request('system/get_robot_state').robot_state
+
     def return_to_user_home(self):
-        """Run the controller's user-home motion after the final retraction."""
+        """Request user-home joint motion. The response may precede arrival."""
         self.node.get_logger().info('Returning to user home')
         self.request('motion/move_home', target=1, timeout_sec=self.settings['motion_timeout_s'])
 
@@ -161,16 +178,22 @@ class DsrDriver:
             raise
 
     # 비동기 직선 이동 중 측정 콜백을 실행하고 목표 도달, 조기 정지, 시간 초과를 판정한다.
-    def move(self, target, *, probe=False, monitor, stop_when=None, speed_limit=None):
+    def move(self, target, *, probe=False, monitor, stop_when=None, speed_limit=None,
+             pickup_lift=False, seating=False, precision=False):
         """Monitor a linear move and optionally request a soft stop on contact."""
+        if seating and not (probe and self.compliance_active and stop_when is not None):
+            raise ValueError('Timed seating requires a monitored compliant probe')
         velocity = self.settings['probe_velocity_mm_s' if probe else 'travel_velocity_mm_s']
+        if pickup_lift:
+            velocity = min(velocity, self.settings['pickup_lift_mm_s'])
         if speed_limit is not None:
             if not math.isfinite(speed_limit) or speed_limit <= 0:
                 raise ValueError('Invalid motion speed limit')
             velocity = min(velocity, speed_limit)
         acceleration = self.settings['acceleration_mm_s2']
         if not probe:
-            acceleration = self.settings.get('travel_acceleration_mm_s2') or acceleration
+            travel_acc = self.settings.get('travel_acceleration_mm_s2') or acceleration
+            acceleration = min(acceleration, travel_acc) if precision else travel_acc
         monitor()
         if stop_when is not None and stop_when():
             return
@@ -178,9 +201,10 @@ class DsrDriver:
         distance = math.dist(start[:3], target[:3])
         # Match DSR_ROBOT2.amovel's scalar speed/acceleration for a probing stroke.
         auto_rotation = -10000.0  # DR_COND_NONE
+        rotation_speed = min(velocity, 60.0)  # Angular travel limit in deg/s.
         self.request(
             'motion/move_line', pos=target,
-            vel=[velocity, auto_rotation if self.compliance_active else velocity],
+            vel=[velocity, auto_rotation if self.compliance_active else rotation_speed],
             acc=[acceleration, auto_rotation if self.compliance_active else acceleration],
             ref=0, sync_type=1,
         )
@@ -196,6 +220,12 @@ class DsrDriver:
                 stopped_early = True
             status = self.request('motion/check_motion').status
             if status == 0:
+                if seating and (saw_motion or stopped_early):
+                    # The stroke bounds displacement. Check controller health instead.
+                    if self.robot_state() != 1:
+                        raise RuntimeError('Controller not in standby after seating')
+                    monitor()
+                    return
                 actual = self.position()
                 # Sub-millimetre seating strokes can be inside the ordinary 1 mm
                 # pose tolerance even before the asynchronous move starts.
@@ -211,7 +241,7 @@ class DsrDriver:
                     raise RuntimeError(
                         f'No active motion reported; start Z={start[2]:.2f}, '
                         f'actual Z={actual[2]:.2f}, target Z={target[2]:.2f} mm, '
-                        f'compliance={self.compliance_active}',
+                        f'control={"compliance" if self.compliance_active else "position"}',
                     )
             else:
                 saw_motion = True
@@ -232,6 +262,23 @@ class DsrDriver:
             monitor()
             sleep(0.02)
 
+    def start_seating_force(self, target):
+        """Ramp relative BASE -Z force immediately after entering compliance."""
+        if not 0 < target <= 5.0 or self.compliance_active:
+            raise ValueError('Invalid seating force or active compliance')
+        self.compliance_active = True
+        self.request('force/task_compliance_ctrl', stx=self.settings['compliance_stiffness'],
+                     ref=0, time=0.0)
+        self.force_active = True
+        self.request('force/set_desired_force', fd=[0., 0., -target, 0., 0., 0.],
+                     dir=[0, 0, 1, 0, 0, 0], ref=0, time=0.5, mod=1)
+
+    def release_seating_force(self):
+        """Remove the force command before leaving compliance."""
+        if self.force_active:
+            self.request('force/release_force', time=0.0)
+            self.force_active = False
+
     # 순응제어를 해제해 위치 제어로 돌아간다.
     def disable_compliance(self):
         """Restore position control after loading."""
@@ -245,6 +292,11 @@ class DsrDriver:
             self.request('motion/move_stop', stop_mode=1)
         except Exception as error:
             self.node.get_logger().error(f'Robot stop was not confirmed: {error}')
+        if self.force_active:
+            try:
+                self.release_seating_force()
+            except Exception as error:
+                self.node.get_logger().error(f'Force release was not confirmed: {error}')
         if self.compliance_active:
             try:
                 self.disable_compliance()

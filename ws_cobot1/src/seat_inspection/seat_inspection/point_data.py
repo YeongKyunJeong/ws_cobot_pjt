@@ -15,7 +15,7 @@ def new_point(pose, *, item_id, kind, point_idx=-1, zone=0):
     }
 
 
-def to_measure_point(point):
+def to_measure_point(point, *, uncalibrated=False):
     """Convert a completed attempt. Missing thickness must never appear as valid zero."""
     msg = MeasurePoint()
     if point['status'] in ('NOT_MEASURED', 'IN_PROGRESS'):
@@ -29,6 +29,9 @@ def to_measure_point(point):
         setattr(msg, key, point[key])
     for key in ('contact_z_mm', 'depth_mm', 'force_n'):
         value = point.get(key)
+        if key == 'contact_z_mm' and value is None and uncalibrated:
+            msg.contact_z_mm = float('nan')
+            continue
         if value is None and not msg.ok:
             continue
         if value is None or not isfinite(value):

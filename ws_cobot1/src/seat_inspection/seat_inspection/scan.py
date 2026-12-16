@@ -4,23 +4,20 @@ from pathlib import Path
 from statistics import median
 from uuid import uuid4
 
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+
 from .check9 import run_check9
 from .dsr_driver import DsrDriver
 from .measurement import ForceLimitError, measure_force_test, measure_point
-from .point_data import MeasurePoint, new_point
+from .point_data import MeasurePoint, new_point, to_measure_point
 from .results import write_results
 from .stiffness import analyze_scan
 
 
-def scan_hover(pose):
-    """Return the normal clearance pose directly above a measurement point."""
-    hover = list(pose)
-    hover[2] += 20.0
-    return hover
-
-
-def measurement_points(settings, item_id=0):
+def measurement_points(settings, item_id=None):
     """Scan each row in +X, shifting every second row by half a pitch."""
+    if item_id is None:
+        item_id = settings.get('item_id', 0)
     x, y, z, *orientation = settings['start_pose']
     points = []
     for row in range(settings['count_y']):
@@ -48,7 +45,7 @@ def run_scan(driver, settings, points, *, on_point=None, result=None):
     first = points[0]['target_pose'].copy()
     hovers = []
     if not settings['force_test']:
-        hovers = [scan_hover(point['target_pose']) for point in points]
+        hovers = [point['target_pose'].copy() for point in points]
         first = hovers[0]
     driver.move_to_scan_start(first, grid_hovers=hovers)
     scan_zero = median(driver.force_z() for _ in range(3))
@@ -88,12 +85,14 @@ def run_scan(driver, settings, points, *, on_point=None, result=None):
         result['analysis'] = analysis
         extra = result['check9_points'] = []
 
+        zones = {p['point_idx']: i for i, p in enumerate(analysis['suspects'][:2], 1)}
+
         def measure(x, y, parent, phase):
             pose = [x, y, *settings['start_pose'][2:]]
             point = new_point(pose, item_id=points[0]['item_id'], kind=MeasurePoint.CHECK9)
-            point.update(parent_idx=parent, phase=phase)
+            point.update(parent_idx=parent, phase=phase, zone=zones.get(parent, 0))
             extra.append(point)
-            if not press(point, scan_hover(pose), True):
+            if not press(point, pose, True):
                 raise Check9Incomplete
             return point
 
@@ -124,7 +123,20 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None):
     try:
         driver.wait_until_ready()
 
+        publisher = None
+        uncalibrated = settings.get('board_z_mm') is None
+        if not settings['force_test']:
+            qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+            publisher = node.create_publisher(MeasurePoint, '/inspection/point', qos)
+            if uncalibrated:
+                node.get_logger().warning('board_z_mm unset: contact_z_mm will be NaN')
+
         def log_point(point):
+            if publisher is not None:
+                try:
+                    publisher.publish(to_measure_point(point, uncalibrated=uncalibrated))
+                except (ValueError, RuntimeError, AssertionError) as exc:
+                    node.get_logger().error(f'/inspection/point publish failed: {exc}')
             label = (f"CHECK9 #{point['parent_idx']} {point['phase']} "
                      f"({point['x_mm']}, {point['y_mm']})" if 'parent_idx' in point
                      else f"#{point['point_idx']}")
@@ -142,7 +154,7 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None):
             raise RuntimeError(f"Point {idx}: {failed['status']}")
         if after_scan is not None:
             last = (result.get('check9_points') or points)[-1]
-            after_scan(scan_hover(last['target_pose']))
+            after_scan(last['target_pose'].copy())
         elif not settings['force_test']:
             try:
                 driver.return_to_user_home()

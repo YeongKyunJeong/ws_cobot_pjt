@@ -2,6 +2,7 @@
 
 import csv
 import json
+from math import isnan
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,7 +19,7 @@ import yaml
 def config(**overrides):
     path = Path(__file__).resolve().parents[1] / 'config' / 'seat_scan.yaml'
     params = yaml.safe_load(path.read_text())['/**']['ros__parameters']
-    params.update(execute=True, board_z_mm=300.0)
+    params.update(execute=True, board_z_mm=100.0)
     params.update(overrides)
 
     def declare(name, default):
@@ -30,7 +31,7 @@ def config(**overrides):
 class FakeDriver:
     """Supply sampled (BASE Z, force) without running ROS."""
 
-    def __init__(self, samples=((360., 2.), (358., 4.), (354., 8.), (350., 12.))):
+    def __init__(self, samples=((160., 2.), (158., 4.), (154., 8.), (150., 12.))):
         self.samples = samples
         self.force = 0.
         self.homed = self.aborted = False
@@ -74,7 +75,7 @@ class FakeDriver:
 def test_grid_and_message():
     settings = config()
     points = measurement_points(settings, item_id=42)
-    assert len(points) == 27 and all(p['target_pose'][2] == 374.2 for p in points)
+    assert len(points) == 27 and all(p['target_pose'][2] == 174.7 for p in points)
     driver = FakeDriver()
     messages = []
     assert run_scan(driver, settings, points,
@@ -95,7 +96,7 @@ def test_custom_target_no_board():
     settings = config(target_force_n=7., board_z_mm=None)
     point = measurement_points(settings)[0]
     assert run_scan(FakeDriver(), settings, [point])
-    assert (point['read_base_z_mm'], point['depth_mm'], point['force_n']) == (355, 5, 7)
+    assert (point['read_base_z_mm'], point['depth_mm'], point['force_n']) == (155, 5, 7)
     assert point['contact_z_mm'] is None
     with pytest.raises(ValueError, match='board_z_mm'):
         to_measure_point(point)
@@ -108,8 +109,8 @@ def test_invalid_force(target):
 
 
 @pytest.mark.parametrize('samples,status', [
-    ([(334., 0.)], 'NO_CONTACT'),
-    ([(360., 2.), (358., 3.), (345., 5.)], 'TARGET_NOT_REACHED'),
+    ([(134.7, 0.)], 'NO_CONTACT'),
+    ([(160., 2.), (158., 3.), (145., 5.)], 'TARGET_NOT_REACHED'),
 ])
 def test_invalid_point_stops_scan(samples, status):
     settings = config()
@@ -121,7 +122,7 @@ def test_invalid_point_stops_scan(samples, status):
 
 def test_force_limit_stops_before_notification():
     settings = config()
-    driver = FakeDriver([(360., 20.)])
+    driver = FakeDriver([(160., 20.)])
     events = []
     with pytest.raises(ForceLimitError):
         run_scan(driver, settings, measurement_points(settings),
@@ -131,7 +132,7 @@ def test_force_limit_stops_before_notification():
 
 
 def test_curve_message():
-    point = new_point([335., 0., 374.], item_id=2, kind=MeasurePoint.CURVE, zone=1)
+    point = new_point([335., 0., 174.7], item_id=2, kind=MeasurePoint.CURVE, zone=1)
     point.update(status='OK', ok=True, contact_z_mm=60., depth_mm=2., force_n=6.,
                  samples=[{'depth_mm': 0., 'force_n': 2.}, {'depth_mm': 2., 'force_n': 6.}])
     msg = to_measure_point(point)
@@ -142,9 +143,17 @@ def test_curve_message():
 @pytest.mark.parametrize('complete', [True, False])
 def test_standalone_outputs(tmp_path, monkeypatch, complete):
     settings = config(output_dir=str(tmp_path))
-    driver = FakeDriver() if complete else FakeDriver([(334., 0.)])
+    driver = FakeDriver() if complete else FakeDriver([(134.7, 0.)])
     monkeypatch.setattr('seat_inspection.scan.DsrDriver', lambda *_: driver)
-    node = SimpleNamespace(get_logger=lambda: SimpleNamespace(info=lambda _: None),
+    received = []
+
+    def publisher(kind, topic, qos):
+        assert kind is MeasurePoint and topic == '/inspection/point'
+        assert qos.depth == 50 and qos.reliability.name == 'RELIABLE'
+        return SimpleNamespace(publish=received.append)
+
+    node = SimpleNamespace(create_publisher=publisher,
+                           get_logger=lambda: SimpleNamespace(info=lambda _: None),
                            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(
                                nanoseconds=1000000000)))
     points = measurement_points(settings)
@@ -153,6 +162,8 @@ def test_standalone_outputs(tmp_path, monkeypatch, complete):
     else:
         with pytest.raises(RuntimeError, match='NO_CONTACT'):
             save_scan(node, settings, points)
+    assert len(received) == (27 if complete else 1)
+    assert received[-1].ok == complete
     assert driver.homed == complete
     result = json.loads(next(tmp_path.glob('*.json')).read_text())
     assert result['status'] == ('COMPLETE' if complete else 'INCOMPLETE')
@@ -164,7 +175,7 @@ def test_standalone_outputs(tmp_path, monkeypatch, complete):
         assert result['analysis']['stiffness_map'] is None
         assert rows[0]['stiffness_status'] == 'REFERENCE_REQUIRED'
         assert float(rows[0]['stiffness_n_per_mm']) == 1.
-        assert float(rows[0]['contact_base_z_mm']) == 360.
+        assert float(rows[0]['contact_base_z_mm']) == 160.
         assert float(rows[0]['contact_z_mm']) == 60.
 
 
@@ -176,8 +187,8 @@ def test_preview_never_moves():
 
 def test_invalid_height_and_single_sample_jump():
     for settings, driver, status in [
-        (config(board_z_mm=362.), FakeDriver(), 'INVALID_HEIGHT'),
-        (config(), FakeDriver([(361., 0.), (360., 11.)]), 'INVALID_DEPTH'),
+        (config(board_z_mm=162.), FakeDriver(), 'INVALID_HEIGHT'),
+        (config(), FakeDriver([(161., 0.), (160., 11.)]), 'INVALID_DEPTH'),
     ]:
         points = measurement_points(settings)
         assert not run_scan(driver, settings, points)
@@ -210,7 +221,8 @@ def test_check9_after_press27(tmp_path, monkeypatch):
     def stroke(driver, settings, point, zero, hover):
         x, y = point['x_mm'], point['y_mm']
         assert driver.pose == hover
-        assert hover[:2] == [x, y] and hover[2] == 394.2
+        assert point['target_pose'][2] == 174.7
+        assert hover[:2] == [x, y] and hover[2] == 174.7
         k = {(455., -1.5): .75, (515., -1.5): .7, (475., -1.5): .6}.get((x, y), 1.)
         point.update(ok=True, status='OK', force_n=10., depth_mm=8 / k, contact_z_mm=60.)
 
@@ -226,4 +238,52 @@ def test_check9_after_press27(tmp_path, monkeypatch):
     for point in result['check9_points']:
         assert point['item_id'] == 42 and point['point_idx'] == -1
         assert point['kind'] == MeasurePoint.CHECK9
+        assert point['zone'] == {12: 1, 13: 2}[point['parent_idx']]
     json.dumps(result, allow_nan=False)
+
+
+def test_uncalibrated_live_points(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    settings = config(item_id=37, board_z_mm=None, output_dir=str(tmp_path))
+    node = Mock()
+    driver = FakeDriver()
+    points = measurement_points(settings)
+    received = []
+
+    def receive(msg):
+        assert not driver.homed and msg.item_id == 37 and msg.ok
+        assert msg.point_idx == len(received) + 1
+        if msg.point_idx < 27:
+            assert points[msg.point_idx]['status'] == 'NOT_MEASURED'
+        wire = deserialize_message(serialize_message(msg), MeasurePoint)
+        assert isnan(wire.contact_z_mm) and wire.force_n == 10. and wire.depth_mm == 8.
+        received.append(wire)
+
+    node.create_publisher.return_value.publish.side_effect = receive
+    monkeypatch.setattr('seat_inspection.scan.write_results', Mock())
+    save_scan(node, settings, points, driver=driver)
+    assert len(received) == 27
+
+
+def test_horizontal_transfer_at_measurement_height():
+    settings = config()
+    points = measurement_points(settings)
+    driver = FakeDriver()
+    moves = []
+    move = driver.move
+
+    def record(target, **kwargs):
+        if not kwargs.get('probe'):
+            moves.append((driver.position(), target.copy()))
+        move(target, **kwargs)
+
+    driver.move = record
+    assert run_scan(driver, settings, points)
+    assert len(moves) == 27 + 26
+    for index, (before, after) in enumerate(moves):
+        assert after[2] == 174.7
+        if index % 2:
+            assert before[2] == after[2] and before[:2] != after[:2]
+        else:
+            assert before[2] < after[2] and before[:2] == after[:2]
