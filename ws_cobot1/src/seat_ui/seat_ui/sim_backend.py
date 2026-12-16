@@ -29,7 +29,7 @@ import time
 from PyQt5.QtCore import pyqtSignal, QObject, QTimer
 
 from .constants import (
-    CHECK9, DETAIL, ERR, ERROR, ESTOP, FAIL, grip_joint, JOINT_NAMES, MANUAL, MARK_TRI,
+    CHECK9, DETAIL, ERR, ERROR, ESTOP, FAIL, grip_joint, INFO, JOINT_NAMES, MANUAL, MARK_TRI,
     MARK_X, PASS, PAUSED, POINTS, PRESS27, READY, REWORK, RUNNING, SPEED_DEFAULT, STEP_NAMES,
     to_robot, TORQUE_REF, WARN,
 )
@@ -46,6 +46,8 @@ GRIP = {1: 45.0, 2: 85.0, 3: 85.0, 4: 20.0, 5: 20.0, 6: 20.0, 7: 12.0, 8: 12.0, 
         10: 60.0, 11: 85.0}   # RG2 폭 (mm, 데모용 값)
 GRIP_SPEED = 80.0             # mm/s. 그리퍼는 동작 속도 설정과 상관없음
 MEASURE_STEPS = (4, 5, 6)
+PHASES = ((1, 3), (4, 6), (7, 9), (10, 11))   # Action 단위: load · inspect · mark · unload
+HOMING_S = 1.5                # 리셋 뒤 홈까지 가는 시간 (데모)
 FAIL_AT = 14                  # 수작업 시나리오: 15번 점에서 접촉 없음 (EX-05)
 
 
@@ -75,6 +77,7 @@ class SimBackend(QObject):
         self.step_start = time.time()
         self.plan, self.idx, self.t, self.fired = [], 0, 0.0, 0
         self.sheet, self.resume_from = None, None
+        self.homing = 0.0                    # > 0: 리셋 뒤 홈으로 가는 중 (남은 초)
         self.speed_req = SPEED_DEFAULT       # /cell/set_speed로 받은 값 (저장만)
         self.speed_pct = SPEED_DEFAULT       # 지금 적용 중인 값 (CellState.speed_pct)
         self.acc = {}                        # 단계 → 지금 시트에서 작동한 시간 (InspectionResult.step_times)
@@ -95,8 +98,8 @@ class SimBackend(QObject):
         if self.st not in (READY, PAUSED):
             return False, '대기 · 일시정지에서만 속도를 바꿀 수 있습니다'
         pct = int(round(pct))
-        if not 0 <= pct <= 100:
-            return False, '속도는 0~100 % 범위여야 합니다'
+        if not 1 <= pct <= 100:
+            return False, '속도는 1~100 % 범위여야 합니다 (0 %는 거절)'
         self.speed_req = pct
         return True, f'속도 {pct}% 저장 (시작 · 재개할 때 적용)'
 
@@ -126,30 +129,42 @@ class SimBackend(QObject):
     def resume(self):
         if self.st != PAUSED:
             return False, '일시정지 상태에서만 재개할 수 있습니다'
+        if self.homing:
+            return False, '리셋으로 홈에 가는 중입니다. 끝나면 작업 시작을 누르세요'
         if self.speed_req == 0:
             return False, '속도가 0%라 재개할 수 없습니다'
         self.speed_pct = self.speed_req
         self.st = RUNNING
-        self.t, self.fired = 0.0, 0          # 멈춘 단계를 처음부터 다시
-        self.step_start = time.time()
-        self.detail = STEP_NAMES[self.step]
-        self._emit()
-        return True, f'재개했습니다 (속도 {self.speed_pct}%)'
+        if self.step in MEASURE_STEPS:
+            # 측정(inspect)을 이어서 할지는 inspection_node가 정합니다. 데모는 멈춘 점부터 이어 갑니다
+            self.detail = STEP_NAMES[self.step]
+            self._emit()
+        else:
+            # task_manager는 멈춘 Action(load · mark · unload)을 같은 시트로 다시 보냅니다
+            first = next(a for a, b in PHASES if a <= self.step <= b)
+            self._enter(next(i for i, e in enumerate(self.plan) if e['step'] >= first))
+        return True, f'재개했습니다 (속도 {self.speed_pct}%, 멈춘 단계부터)'
 
     def reset(self):
         if self.st not in (PAUSED, ERROR, ESTOP):
             return False, '일시정지 · 오류 · 비상정지에서만 리셋할 수 있습니다'
+        if self.homing:
+            return False, '이미 홈으로 가는 중'
         self._send(self.alarm, None)
-        if self.sheet is not None:
+        if self.sheet is not None and self.step:
+            # 사람이 시트를 투입대 그 칸에 돌려놓았으므로 같은 시트를 1단계부터 다시 검사
             self._send(self.sheet_cleared, self.item)
-            self.resume_from = 1                 # task_manager: 같은 시트를 1단계부터 다시
+            self.resume_from = 1
             self.acc, self.depths = {}, []
-        self.st, self.step = READY, 0
-        self.detail = '리셋 끝: 홈 도착, 그 시트를 1단계부터 다시 검사'
+        # task_manager처럼 상태는 그대로 두고 단계 0으로 홈에 간 뒤 READY
+        self.step, self.homing = 0, HOMING_S
+        self.step_start = time.time()
+        self.detail = '리셋: 홈으로 가는 중'
         self._emit()
-        return True, '리셋했습니다'
+        return True, '홈 이동 후 READY'
 
     def emergency_stop(self):
+        self.homing = 0.0                    # 홈 이동 중이었으면 그 자리에서 멈춤 (ESTOP 유지)
         if self.st != ESTOP:
             self.st = ESTOP
             self.detail = '비상정지: 로봇이 즉시 멈췄습니다'
@@ -273,6 +288,14 @@ class SimBackend(QObject):
 
     def _tick(self):
         self._robot_step()
+        if self.homing:
+            self.homing = max(0.0, self.homing - self.TICK)
+            if not self.homing:
+                self.st = READY
+                self.detail = '리셋 끝: 홈 도착, 그 시트를 1단계부터 다시 검사'
+                self._alarm(INFO, '', self.detail)
+                self._emit()
+            return
         if self.st != RUNNING or not self.plan:
             return
         self.t += self.TICK * self._rate()
@@ -384,7 +407,7 @@ class SimBackend(QObject):
                 target[1] += (self.cur_xy[1] - 150) / 300 * 25
             alpha = min(1.0, 0.12 * rate)
             grip_target = GRIP.get(self.step, 85.0)
-        elif self.st == READY:
+        elif self.st == READY or self.homing:
             target, alpha, grip_target = HOME, 0.1, 85.0
         else:
             target, alpha, grip_target = self.q, 0.0, self.grip_mm   # 일시정지 · 오류 · 비상정지: 멈춤

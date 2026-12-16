@@ -42,7 +42,8 @@ HELP_TEXT = [
     ('동작 속도', '0~100 % 슬라이더예요. 대기나 일시정지에서만 바꾸고, 작업 시작 · 재개를 누를 때 '
               '적용돼요. 0 %에서는 시작 · 재개할 수 없어요. 누르며 재는 속도는 바뀌지 않아요 '
               '(측정값이 흔들리지 않게). 사이클 목표 시간은 속도 100 % 기준이에요.'),
-    ('일시정지 / 재개', '동작을 멈추고 손을 위로 빼요. 재개하면 멈춘 단계를 처음부터 다시 해요.'),
+    ('일시정지 / 재개', '동작을 멈추고 손을 위로 빼요. 재개하면 멈춘 단계부터 이어서 해요 '
+                  '(측정 중이면 이어갈지 처음부터 할지 검사 노드가 정해요).'),
     ('리셋', '일시정지 · 오류 · 비상정지에서만 눌러요. 누르기 전에 시트를 투입대 그 칸에, 펜과 압자를 '
            '거치대에 다시 놓아요. 알람을 지우고 홈으로 간 뒤 대기하고, 시작하면 그 시트를 1단계부터 '
            '다시 검사해요.'),
@@ -74,8 +75,8 @@ class MainPage(QWidget):
         self.accum_ms = 0
         self.clock = QElapsedTimer()
         self.last_rx, self.latency, self.link_ok = time.monotonic(), None, True
-        self.cur_step = None                  # (item, step, step_start) 지금 단계
-        self.left_running = None              # 작동 중이 아니게 된 시각 (진행 시간 멈춤용)
+        self.cur_step = None                  # (item, step, 작동 구간 시작 시각 또는 None) 지금 단계
+        self.resetting = False                # 리셋을 받아 홈으로 가는 중 (READY가 될 때까지)
         db.on_error = lambda text: self.log(WARN, '기록', text)
 
         root = QVBoxLayout(self)
@@ -356,7 +357,7 @@ class MainPage(QWidget):
         self.start_btn.clicked.connect(self._start)
         self.pause_btn.clicked.connect(self._pause_or_resume)
         self.reset_btn.clicked.connect(self._reset)
-        self.estop_btn.clicked.connect(lambda: self._call('비상정지', self.backend.emergency_stop))
+        self.estop_btn.clicked.connect(self._estop)
         lay.addLayout(grid)
         self.feedback = label('', 12, MUTED)
         self.feedback.setMinimumWidth(10)
@@ -592,8 +593,15 @@ class MainPage(QWidget):
             self, '리셋', '리셋할까요?\n시트는 투입대 그 칸에, 펜과 압자는 거치대에 놓았는지 확인하세요.\n'
             '알람을 지우고 홈으로 간 뒤 대기하고, 시작하면 그 시트를 1단계부터 다시 '
             '검사합니다.')
-        if answer == QMessageBox.Yes:
-            self._call('리셋', self.backend.reset)
+        if answer == QMessageBox.Yes and self._call('리셋', self.backend.reset):
+            # task_manager는 홈에 닿을 때까지 상태를 그대로 둡니다. 그동안 재개 · 리셋을 막습니다
+            self.resetting = self.cell['state'] in (PAUSED, ERROR, ESTOP)
+            self._apply_buttons()
+
+    def _estop(self):
+        self._call('비상정지', self.backend.emergency_stop)
+        self.resetting = False              # 홈 이동 중이었으면 그 자리에서 멈춤
+        self._apply_buttons()
 
     def _logout(self):
         if self.cell['state'] != READY:
@@ -715,8 +723,8 @@ class MainPage(QWidget):
             self.latency = ms if self.latency is None else self.latency * 0.7 + ms * 0.3
         prev, new = self.cell, s['state']
         self._track_step(s)
-        if prev['state'] == RUNNING and new != RUNNING:
-            self.left_running = time.time()
+        if self.resetting and (new == READY or new != prev['state']):
+            self.resetting = False          # 홈 도착(READY), 또는 홈 이동 중 비상정지 · 실패
 
         counts = self._counts(s)
         if sum(counts) > sum(self.prev_counts):
@@ -873,6 +881,8 @@ class MainPage(QWidget):
             sheet = f" (시트 #{a['item_id']})" if a['item_id'] else ''
             self.log(a['level'], '알람', f"{a['code']} {a['message']}{sheet}")
             if a['level'] == ERR:
+                self.resetting = False      # 리셋 실패(홈 이동 안 됨) · 비상정지
+                self._apply_buttons()
                 self._set_tab(1)
         self._refresh_alarms()
 
@@ -882,7 +892,7 @@ class MainPage(QWidget):
             rec.update(measured={}, extras=[], result=None, final=False, heatmaps={},
                        live_img=None,
                        done=False, grade=None)
-            rec['step_times'].clear()       # task_manager가 그 시트를 1단계부터 다시 하므로
+            rec['step_times'].clear()       # 리셋: task_manager가 그 시트를 1단계부터 다시 하므로
             rec['robot_times'].clear()
         self.db.discard(item)
         self.current_pos = None
@@ -935,9 +945,13 @@ class MainPage(QWidget):
     def _apply_buttons(self):
         st, ok = self.cell['state'], self.link_ok
         self.start_btn.setEnabled(ok and st == READY)
-        self.pause_btn.setEnabled(ok and st in (RUNNING, PAUSED))
+        homing = self.resetting
+        self.pause_btn.setEnabled(ok and st in (RUNNING, PAUSED) and not homing)
         self.pause_btn.setText('재개' if st == PAUSED else '일시정지')
-        self.reset_btn.setEnabled(ok and st in (PAUSED, ERROR, ESTOP))
+        self.reset_btn.setEnabled(ok and st in (PAUSED, ERROR, ESTOP) and not homing)
+        tip = '리셋: 홈으로 가는 중이에요. 끝나면 작업 시작을 누르세요' if homing else ''
+        self.pause_btn.setToolTip(tip)
+        self.reset_btn.setToolTip(tip)
         self.speed_slider.setEnabled(ok and st in (READY, PAUSED))
         self.logout_btn.setEnabled(st == READY)
         self.logout_btn.setToolTip('' if st == READY else '로봇 작동 중에는 로그아웃할 수 없습니다')
@@ -1174,21 +1188,30 @@ class MainPage(QWidget):
     # ================================================================ 소요시간
     def _track_step(self, s):
         """
-        CellState의 단계 · step_start 변화로 단계별 시간을 잽니다.
+        단계별로 작동(RUNNING)한 시간만 더해 잽니다.
 
-        재개하면 멈춘 단계를 처음부터 다시 하므로, 그 단계는 다시 시작한 시각부터 잽니다.
+        task_manager의 step_times와 같은 방식입니다. 일시정지 · 오류 · 비상정지 시간은 빼고,
+        재개로 같은 단계를 다시 지나가면 (멈춘 Action을 다시 보내 1 · 7 · 10단계로 돌아가는 경우)
+        그 단계에 더합니다.
         """
-        cur, start = self.cur_step, s['step_start']
-        if cur and cur[:2] == (s['item_id'], s['step']):
-            if start != cur[2]:
-                self.cur_step = (cur[0], cur[1], start)
-            return
-        if cur:
-            end = start if s['step'] and start > cur[2] else time.time()
+        now = time.time()
+        running = s['state'] == RUNNING
+        key = (s['item_id'], s['step']) if s['item_id'] and s['step'] else None
+        cur = self.cur_step
+        if cur and cur[2] is not None and (cur[:2] != key or not running):
             rec = self.records.get(cur[0])
             if rec is not None:
-                rec['step_times'][cur[1]] = max(0.0, end - cur[2])
-        self.cur_step = (s['item_id'], s['step'], start) if s['step'] and s['item_id'] else None
+                times = rec['step_times']
+                times[cur[1]] = times.get(cur[1], 0.0) + max(0.0, now - cur[2])
+            cur = (cur[0], cur[1], None)
+        if key is None:
+            self.cur_step = None
+            return
+        if cur is None or cur[:2] != key:
+            cur = (key[0], key[1], None)
+        if running and cur[2] is None:
+            cur = (key[0], key[1], now)
+        self.cur_step = cur
 
     @staticmethod
     def _times(rec):
@@ -1206,12 +1229,9 @@ class MainPage(QWidget):
         return TARGET_NORMAL, '정상'
 
     def _live_elapsed(self):
+        """지금 단계에서 이번에 작동 중인 구간의 초 (멈춰 있으면 0)."""
         start = self.cur_step[2]
-        if self.cell['state'] == RUNNING:
-            return max(0.0, time.time() - start)
-        if self.left_running and self.left_running > start:
-            return self.left_running - start
-        return 0.0
+        return max(0.0, time.time() - start) if start is not None else 0.0
 
     def _refresh_times(self):
         if not self.times.isVisible():
@@ -1221,7 +1241,8 @@ class MainPage(QWidget):
         times = self._times(rec)
         live_step = live_val = None
         if rec and not rec['done'] and self.cur_step and self.cur_step[0] == rec['item']:
-            live_step, live_val = self.cur_step[1], self._live_elapsed()
+            live_step = self.cur_step[1]
+            live_val = times.pop(live_step, 0.0) + self._live_elapsed()   # 앞서 작동한 시간 + 지금
         vmax = max(max(times.values(), default=0.0), (live_val or 0.0) * 1.25, 1.0)
         longest = max(times, key=times.get) if rec and rec['done'] and times else None
         for k, (name, bar, value) in enumerate(self.time_rows, start=1):
