@@ -8,7 +8,7 @@ dict의 키는 메시지 필드 이름과 같고, 시각(builtin_interfaces/Time
 import math
 import time
 
-from .constants import POINTS, PRESS27
+from .constants import JOINT_NAMES, POINTS, PRESS27
 
 NAN = float('nan')
 
@@ -147,3 +147,45 @@ class Converter:
                 else time.time(),
                 'name': list(m.name), 'position': _floats(m.position),
                 'velocity': _floats(m.velocity), 'effort': _floats(m.effort)}
+
+
+# ---------------------------------------------------------------- 관절 토크
+def joint_order(names):
+    """
+    JOINT_NAMES(joint_1~6) 순서로 메시지 배열의 인덱스.
+
+    /dsr01/joint_states에는 rg2 손가락 관절도 섞여 오므로 이름이 다 있으면 이름으로 찾고,
+    이름이 없거나 모자라면 앞 6개를 씁니다.
+    """
+    names = list(names or [])
+    if all(n in names for n in JOINT_NAMES):
+        return [names.index(n) for n in JOINT_NAMES]
+    return list(range(len(JOINT_NAMES)))
+
+
+def joint_torques(m):
+    """
+    관절 메시지 dict → joint_1~6 토크 N·m 6개, 쓸 값이 하나도 없으면 None.
+
+    NaN · inf인 관절은 그 자리만 None입니다. 6개가 모두 0이거나 NaN이면 드라이버가 effort를
+    채우지 않는 것으로 보고 None을 돌려줍니다 (두산 드라이버는 effort를 NaN으로 보냅니다).
+    """
+    eff = m.get('effort') or []
+    order = joint_order(m.get('name'))
+    if len(eff) <= max(order):
+        return None
+    tau = [float(eff[i]) for i in order]
+    tau = [t if math.isfinite(t) else None for t in tau]
+    if not any(tau):                            # 모두 None 또는 0
+        return None
+    return tau
+
+
+def place_torques(m, torques):
+    """토크 서비스 값(joint_1~6 순서)을 메시지의 effort 배열 자리에 넣은 새 effort."""
+    names = list(m.get('name') or [])
+    order = joint_order(names)
+    eff = [float('nan')] * max(len(names), max(order) + 1)
+    for k, i in enumerate(order):
+        eff[i] = float(torques[k])
+    return eff

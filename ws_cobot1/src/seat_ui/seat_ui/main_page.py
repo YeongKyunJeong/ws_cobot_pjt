@@ -13,25 +13,27 @@ from PyQt5.QtWidgets import (
 )
 
 from .constants import (
-    AMBER, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL, ERR, ERROR, ESTOP, FAIL,
-    GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO, JOINT_NAMES, JOINT_STALE_S, JOINTS,
-    LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED, P_FAIL, P_MISS, P_NOW, P_OK,
-    P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, POINTS, POINTS_ROBOT, PRESS27, READY, RED,
-    REWORK, RUNNING, SPEED_DEFAULT, STATE_COLOR, STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED,
-    TARGET_DEFECT, TARGET_LINE_AVG, TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
+    AMBER, BAR_ERR, BAR_MUTED, BAR_TEXT, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL,
+    ERR, ERROR, ESTOP, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO,
+    JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED,
+    P_FAIL, P_MISS, P_NOW, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, POINTS,
+    POINTS_ROBOT, PRESS27, READY, RED, RED_SOFT, REWORK, RUNNING, SPEED_DEFAULT, STATE_COLOR_BAR,
+    STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG,
+    TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
 )
+from .convert import joint_order, joint_torques
 from .drawing import is_flagged, render_heatmap
 from .widgets import (
     dot_icon, GradeTile, label, Lamp, panel, ResultView, SheetCanvas, StageBar, StepBar,
 )
 
 
-def new_record(item, slot=0):
+def new_record(item):
     """시트 한 장의 화면 기록."""
-    return {'item': item, 'slot': slot, 'measured': {}, 'extras': [], 'result': None,
+    return {'item': item, 'slot': 0, 'measured': {}, 'extras': [], 'result': None,
             'final': False,
             'heatmaps': {}, 'live_img': None,       # heatmaps = 최종 그림, live_img = 측정 중 그림
-            'done': False, 'grade': None, 'started': time.time(), 'finished': None,
+            'done': False, 'grade': None, 'finished': None,
             'step_times': {}, 'robot_times': {},   # 단계 → 초 (HMI 측정 / InspectionResult.step_times)
             'speeds': []}                        # 이 시트를 작업한 속도 % (바뀐 순서대로)
 
@@ -51,7 +53,7 @@ HELP_TEXT = [
              '비상정지 버튼을 누르세요.'),
 ]
 SCROLL_BG = f'QScrollArea, QScrollArea > QWidget > QWidget {{background:{PANEL};}}'
-LEVEL_TEXT_COLOR = {INFO: '#8DB8F5', WARN: '#F5C76B', ERR: '#F59A94'}
+LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
 POINT_COLUMNS = ['번호', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
 
 
@@ -121,13 +123,13 @@ class MainPage(QWidget):
         lay.setContentsMargins(16, 10, 16, 10)
         lay.setSpacing(14)
         self.lamp = Lamp()
-        self.state_text = label('', 15, TEXT, True)
+        self.state_text = label('', 15, BAR_TEXT, True)
         self.state_text.setMinimumWidth(70)
         self.stages = StageBar()
-        self.count = label('', 15, TEXT)
+        self.count = label('', 15, BAR_TEXT)
         self.link = QLabel()
         self.link.setToolTip(f'/cell/state 수신 상태. {LINK_TIMEOUT:.0f}초 동안 안 오면 연결 끊김')
-        self.elapsed = label('', 15, TEXT)
+        self.elapsed = label('', 15, BAR_TEXT)
         self.elapsed.setToolTip('작업 경과 시간 (일시정지 중에는 멈춤)')
         self.logout_btn = QPushButton('로그아웃')
         self.logout_btn.setMinimumHeight(36)
@@ -196,7 +198,7 @@ class MainPage(QWidget):
         self.banner.setObjectName('banner')
         bl = QHBoxLayout(self.banner)
         bl.setContentsMargins(12, 5, 8, 5)
-        self.banner_text = label('', 13, '#F2D58A', True)
+        self.banner_text = label('', 13, TEXT, True)
         back = QPushButton('현재 작업으로')
         back.setObjectName('small')
         back.clicked.connect(lambda: self._view_sheet(self.live_item))
@@ -215,7 +217,7 @@ class MainPage(QWidget):
         sp.addLayout(head)
 
         self.stack = QStackedWidget()
-        self.stack.setStyleSheet('QStackedWidget, SheetCanvas, ResultView '
+        self.stack.setStyleSheet('QStackedWidget, SheetCanvas, ResultView, ResultView > QWidget '
                                  f'{{background:{PANEL};}}')
         self.canvas = SheetCanvas()
         self.canvas.point_clicked.connect(self._select)
@@ -321,7 +323,7 @@ class MainPage(QWidget):
         lay.setSpacing(4)
         foot = QHBoxLayout()
         foot.setSpacing(10)
-        foot.addWidget(label('동작 속도', 13, MUTED))
+        foot.addWidget(label('동작 속도', 13, BAR_MUTED))
         self.speed_slider = QSlider(Qt.Horizontal)
         self.speed_slider.setRange(0, 100)
         self.speed_slider.setSingleStep(1)
@@ -333,9 +335,9 @@ class MainPage(QWidget):
         self.speed_slider.setFixedWidth(280)
         self.speed_slider.setMinimumHeight(30)
         self.speed_slider.valueChanged.connect(self._speed_changed)
-        self.speed_value = label('', 16, TEXT, True)
+        self.speed_value = label('', 16, BAR_TEXT, True)
         self.speed_value.setMinimumWidth(48)
-        self.speed_note = label('', 12, MUTED)
+        self.speed_note = label('', 12, BAR_MUTED)
         self.speed_note.setMinimumWidth(190)
         foot.addWidget(self.speed_slider)
         foot.addWidget(self.speed_value)
@@ -359,7 +361,7 @@ class MainPage(QWidget):
         self.reset_btn.clicked.connect(self._reset)
         self.estop_btn.clicked.connect(self._estop)
         lay.addLayout(grid)
-        self.feedback = label('', 12, MUTED)
+        self.feedback = label('', 12, BAR_MUTED)
         self.feedback.setMinimumWidth(10)
         self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.help_btn = QPushButton('도움말')
@@ -436,7 +438,7 @@ class MainPage(QWidget):
         lay.addLayout(grid)
         line = QFrame()
         line.setFixedHeight(1)
-        line.setStyleSheet('background:#4A5563;')
+        line.setStyleSheet(f'background:{LINE};')
         lay.addWidget(line)
         self.times_total = QLabel()
         self.times_total.setWordWrap(True)
@@ -473,7 +475,7 @@ class MainPage(QWidget):
         lay.addWidget(self.torque_missing)
         line = QFrame()
         line.setFixedHeight(1)
-        line.setStyleSheet('background:#4A5563;')
+        line.setStyleSheet(f'background:{LINE};')
         lay.addWidget(line)
         self.robot_extra = QLabel()
         self.robot_extra.setWordWrap(True)
@@ -534,7 +536,7 @@ class MainPage(QWidget):
     def _call(self, name, fn):
         ok, message = fn()
         self.feedback.setText(message)
-        self.feedback.setStyleSheet(f'color:{MUTED if ok else RED};font-size:12px;')
+        self.feedback.setStyleSheet(f'color:{BAR_MUTED if ok else BAR_ERR};font-size:12px;')
         self.log(INFO if ok else ERR, '명령', f'{name} → {"성공" if ok else "실패"}: {message}')
         return ok
 
@@ -548,7 +550,7 @@ class MainPage(QWidget):
         if v == 0:
             what = '재개' if self.cell['state'] == PAUSED else '시작'
             self.feedback.setText(f'속도가 0%입니다. 슬라이더를 올린 뒤 {what}하세요')
-            self.feedback.setStyleSheet(f'color:{RED};font-size:12px;')
+            self.feedback.setStyleSheet(f'color:{BAR_ERR};font-size:12px;')
             return False
         ok, message = self.backend.set_speed(v)
         if ok is None:                              # 속도 서비스가 아직 없는 셀: 건너뛰고 진행
@@ -782,9 +784,10 @@ class MainPage(QWidget):
             if rec is None or rec['done']:
                 self._close_run()
 
-        self.lamp.set_state(STATE_COLOR[new], new in (ERROR, ESTOP))
+        self.lamp.set_state(LAMP_COLOR[new], new in (ERROR, ESTOP))
         self.state_text.setText(STATE_TEXT[new])
-        self.state_text.setStyleSheet(f'color:{STATE_COLOR[new]};font-size:15px;font-weight:bold;')
+        self.state_text.setStyleSheet(
+            f'color:{STATE_COLOR_BAR[new]};font-size:15px;font-weight:bold;')
         self.stages.set_step(s['step'], new)
         self.count.setText(f'작업 <b style="font-size:20px">{sum(counts)}</b>장')
         for g, n in zip((PASS, REWORK, FAIL, MANUAL), counts):
@@ -959,7 +962,7 @@ class MainPage(QWidget):
     def _refresh_link(self):
         if self.link_ok:
             ms = f' · {self.latency:.0f} ms' if self.latency is not None else ''
-            text, fg, bg, border = f'연결됨{ms}', '#7FD6A1', '#16281E', '#2E6B49'
+            text, fg, bg, border = f'연결됨{ms}', '#86EFAC', '#14532D', '#22C55E'
         else:
             gap = time.monotonic() - self.last_rx
             text, fg, bg, border = f'연결 끊김 · {gap:.0f}초', '#FFFFFF', '#B91C1C', '#EF4444'
@@ -1129,8 +1132,10 @@ class MainPage(QWidget):
         tab = self.tab_buttons[1]
         tab.setText(f'알람 이력 · 미해결 {unresolved}' if unresolved else f'알람 이력 ({len(self.alarms)})')
         tab.setStyleSheet('' if not unresolved else
-                          f'QPushButton{{color:white;background:#7F1D1D;border:1px solid {RED};}}'
-                          f'QPushButton:checked{{background:{RED};border-color:{RED};}}')
+                          f'QPushButton{{color:{RED};background:{RED_SOFT};'
+                          f'border:1px solid {RED};}}'
+                          f'QPushButton:checked{{color:white;background:{RED};'
+                          f'border-color:{RED};}}')
         if not self.alarms:
             self.alarm_list.setText(f'<p style="color:{MUTED}">이번 작업에서 발생한 알람이 없어요</p>')
             return
@@ -1335,16 +1340,15 @@ class MainPage(QWidget):
     # ================================================================ 로봇 상태
     @staticmethod
     def _joint_values(m):
-        """관절 메시지 → (각도 rad 6개, 토크 N·m 6개 또는 None). 이름이 맞으면 이름 순서로."""
-        names = list(m.get('name') or [])
-        named = all(n in names for n in JOINT_NAMES)
-        order = [names.index(n) for n in JOINT_NAMES] if named else range(6)
-        pos, eff = m.get('position') or [], m.get('effort') or []
-        q = [pos[i] for i in order] if len(pos) >= 6 else []
-        tau = [eff[i] for i in order] if len(eff) >= 6 else None
-        if tau is not None and all(t == 0 for t in tau):
-            tau = None                                  # 모두 0이면 값이 안 들어오는 것으로 봄
-        return q, tau
+        """
+        관절 메시지 → (각도 rad 6개, 토크 N·m 6개 또는 None). 이름이 맞으면 이름 순서로.
+
+        토크는 NaN인 관절만 None, 모두 0 · NaN이면 전체 None (convert.joint_torques).
+        """
+        order = joint_order(m.get('name'))
+        pos = m.get('position') or []
+        q = [pos[i] for i in order] if len(pos) > max(order) else []
+        return q, joint_torques(m)
 
     def _refresh_robot(self):
         if not self.robot_win.isVisible():
@@ -1364,8 +1368,8 @@ class MainPage(QWidget):
                                        f'{"움직이는 중" if self.joint_moving else "멈춤"}{source}')
             q, tau = self._joint_values(m)
             for k, (angle, torque, bar) in enumerate(self.robot_rows):
-                angle.setText(f'{math.degrees(q[k]):+.1f}°' if q else '-')
-                if tau is None:
+                angle.setText(f'{math.degrees(q[k]):+.1f}°' if q and math.isfinite(q[k]) else '-')
+                if tau is None or tau[k] is None:       # 토크 없음 또는 그 관절만 NaN
                     torque.setText('-')
                     bar.set_frac(0)
                     continue
@@ -1373,11 +1377,11 @@ class MainPage(QWidget):
                 torque.setText(f'{tau[k]:+.1f} N·m')
                 bar.set_frac(frac, RED if frac >= 0.9 else AMBER if frac >= 0.7 else BLUE)
             self.torque_missing.setVisible(tau is None)
-            self.torque_missing.setText('토크 값이 오지 않아요 (joint_states의 effort가 비었거나 모두 0, '
+            self.torque_missing.setText('토크 값이 오지 않아요 (joint_states의 effort가 비었거나 0 · NaN뿐이고, '
                                         '두산 토크 서비스도 응답 없음)')
 
         g = self.grip_msg
-        if g is None or not g.get('position'):
+        if g is None or not g.get('position') or not math.isfinite(g['position'][0]):
             grip = '<b>-</b> <span style="color:{0}">(값 없음)</span>'.format(MUTED)
         else:
             busy = any(abs(e) > 1e-6 for e in g.get('effort') or [])

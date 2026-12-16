@@ -4,32 +4,107 @@ from pathlib import Path
 from statistics import median
 from uuid import uuid4
 
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+
+from .check9 import run_check9
 from .dsr_driver import DsrDriver
-from .measurement import measure_force_test, measure_point
+from .measurement import ForceLimitError, measure_force_test, measure_point
+from .point_data import MeasurePoint, new_point, to_measure_point
 from .results import write_results
+from .stiffness import analyze_scan
 
 
-# 열마다 행의 순서를 뒤집어 인접 지점끼리 이어지는 BASE 좌표 목록을 만든다.
-def measurement_points(settings):
-    """Visit adjacent rows in alternating directions down each grid column."""
+def measurement_points(settings, item_id=None):
+    """Scan each row in +X, shifting every second row by half a pitch."""
+    if item_id is None:
+        item_id = settings.get('item_id', 0)
     x, y, z, *orientation = settings['start_pose']
-    rows = range(settings['count_y'])
-    return [
-        {
-            'row': row, 'col': col, 'status': 'NOT_MEASURED',
-            'target_pose': [
-                x + col * settings['spacing_x_mm'],
-                y + row * settings['spacing_y_mm'],
-                z, *orientation,
-            ],
-        }
-        for col in range(settings['count_x'])
-        for row in (rows if col % 2 == 0 else reversed(rows))
-    ]
+    points = []
+    for row in range(settings['count_y']):
+        stagger = row % 2 if settings['count_x'] > 1 else 0
+        for col in range(settings['count_x'] - stagger):
+            pose = [x + (col + 0.5 * stagger) * settings['spacing_x_mm'],
+                    y + row * settings['spacing_y_mm'], z, *orientation]
+            point = new_point(pose, item_id=item_id, kind=MeasurePoint.PRESS27,
+                              point_idx=len(points) + 1)
+            edge = row in (0, settings['count_y'] - 1) or (
+                not stagger and col in (0, settings['count_x'] - 1))
+            point.update(row=row, col=col, group='EDGE' if edge else 'INNER')
+            points.append(point)
+    return points
+
+
+class Check9Incomplete(Exception):
+    """A CHECK9 stroke finished without a valid reading."""
+
+
+def run_scan(driver, settings, points, *, on_point=None, result=None):
+    """Run one set of points without returning home or writing files."""
+    if not settings['execute']:
+        raise ValueError('Motion disabled (execute=false)')
+    first = points[0]['target_pose'].copy()
+    hovers = []
+    if not settings['force_test']:
+        hovers = [point['target_pose'].copy() for point in points]
+        first = hovers[0]
+    driver.move_to_scan_start(first, grid_hovers=hovers)
+    scan_zero = median(driver.force_z() for _ in range(3))
+
+    def monitor_transfer():
+        if abs(driver.force_z() - scan_zero) >= settings['max_force_n']:
+            raise ForceLimitError('Force limit reached during transfer')
+
+    def press(point, hover, transfer):
+        try:
+            if settings['force_test']:
+                measure_force_test(driver, settings, point, scan_zero)
+                point['ok'] = True
+            else:
+                if transfer:
+                    driver.move(hover, monitor=monitor_transfer)
+                measure_point(driver, settings, point, scan_zero, hover)
+        except (Exception, KeyboardInterrupt) as error:
+            driver.abort()
+            status = 'FORCE_LIMIT' if isinstance(error, ForceLimitError) else 'ABORTED'
+            point.update(status=status, ok=False, error=str(error))
+            if on_point and status == 'FORCE_LIMIT':
+                on_point(point)
+            raise
+        if on_point:
+            on_point(point)
+        return point['ok']
+
+    for index, point in enumerate(points):
+        if not press(point, hovers[index] if hovers else None, index > 0):
+            return False
+
+    if len(points) == 27 and settings['stiffness_reference_file'] and not settings['force_test']:
+        if result is None:
+            result = {}
+        analysis = analyze_scan({'settings': settings, 'points': points, 'status': 'COMPLETE'})
+        result['analysis'] = analysis
+        extra = result['check9_points'] = []
+
+        zones = {p['point_idx']: i for i, p in enumerate(analysis['suspects'][:2], 1)}
+
+        def measure(x, y, parent, phase):
+            pose = [x, y, *settings['start_pose'][2:]]
+            point = new_point(pose, item_id=points[0]['item_id'], kind=MeasurePoint.CHECK9)
+            point.update(parent_idx=parent, phase=phase, zone=zones.get(parent, 0))
+            extra.append(point)
+            if not press(point, pose, True):
+                raise Check9Incomplete
+            return point
+
+        try:
+            result['check9_regions'] = run_check9(analysis, measure, settings=settings)
+        except Check9Incomplete:
+            return False
+    return True
 
 
 # 측정점을 순서대로 실행하고 정상 종료 시 사용자 홈으로 복귀한다. 중단돼도 부분 결과를 저장한다.
-def save_scan(node, settings, points):
+def save_scan(node, settings, points, *, driver=None, after_scan=None):
     """Run the scan, then save and print the complete or partial result."""
     scan_id = uuid4().hex
     result = {
@@ -43,44 +118,44 @@ def save_scan(node, settings, points):
     directory = Path(settings['output_dir']).expanduser()
     directory.mkdir(parents=True, exist_ok=True)
     output = directory / f'{scan_id}.json'
-    driver = DsrDriver(node, settings)
+    if driver is None:
+        driver = DsrDriver(node, settings)
     try:
         driver.wait_until_ready()
-        node.get_logger().info('Positioning the robot at the first measurement point')
-        first = points[0]['target_pose'].copy()
-        grid_hovers = []
-        if not settings['force_test']:
-            first[2] += 20.0
-            for point in points:
-                hover = point['target_pose'].copy()
-                hover[2] = first[2]
-                grid_hovers.append(hover)
-        driver.move_to_scan_start(first, grid_hovers=grid_hovers)
-        scan_zero = median(driver.force_z() for _ in range(3))
-        node.get_logger().info(f'Starting measurement at {len(points)} point(s)')
-        try:
-            for index, point in enumerate(points):
-                if settings['force_test']:
-                    measure_force_test(driver, settings, point, scan_zero)
-                else:
-                    hover = grid_hovers[index]
-                    if index:
-                        # 쿠션 위에서 다음 지점으로 수평 이동할 때 전체 스캔의 힘 상한을 감시한다.
-                        def monitor_transfer():
-                            if abs(driver.force_z() - scan_zero) >= settings['max_force_n']:
-                                raise RuntimeError('Force limit reached during transfer')
 
-                        driver.move(hover, monitor=monitor_transfer)
-                    measure_point(driver, settings, point, scan_zero, hover)
-                    node.get_logger().info(
-                        f"[{point['row'] + 1}, {point['col'] + 1}] {point['status']} "
-                        f"contact Z={point['contact_height_mm']}, 10 N Z={point['height_at_10n_mm']}",
-                    )
-        except (Exception, KeyboardInterrupt):
-            point['status'] = 'ABORTED'
-            driver.abort()
-            raise
+        publisher = None
+        uncalibrated = settings.get('board_z_mm') is None
         if not settings['force_test']:
+            qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+            publisher = node.create_publisher(MeasurePoint, '/inspection/point', qos)
+            if uncalibrated:
+                node.get_logger().warning('board_z_mm unset: contact_z_mm will be NaN')
+
+        def log_point(point):
+            if publisher is not None:
+                try:
+                    publisher.publish(to_measure_point(point, uncalibrated=uncalibrated))
+                except (ValueError, RuntimeError, AssertionError) as exc:
+                    node.get_logger().error(f'/inspection/point publish failed: {exc}')
+            label = (f"CHECK9 #{point['parent_idx']} {point['phase']} "
+                     f"({point['x_mm']}, {point['y_mm']})" if 'parent_idx' in point
+                     else f"#{point['point_idx']}")
+            node.get_logger().info(
+                f"{label} {point['status']} "
+                f"BASE Z={point.get('contact_base_z_mm')}, depth={point.get('depth_mm')}"
+            )
+
+        complete = run_scan(driver, settings, points, on_point=log_point, result=result)
+        if not complete:
+            result['status'] = 'INCOMPLETE'
+            attempted = points + result.get('check9_points', [])
+            failed = next(point for point in attempted if not point['ok'])
+            idx = failed.get('parent_idx', failed['point_idx'])
+            raise RuntimeError(f"Point {idx}: {failed['status']}")
+        if after_scan is not None:
+            last = (result.get('check9_points') or points)[-1]
+            after_scan(last['target_pose'].copy())
+        elif not settings['force_test']:
             try:
                 driver.return_to_user_home()
             except (Exception, KeyboardInterrupt):

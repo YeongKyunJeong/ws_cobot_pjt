@@ -3,12 +3,15 @@
 <package format="3">
   <name>seat_inspection</name>
   <version>0.0.0</version>
-  <description>inspection_node: 2-stage judgement, boundary probing and circle fit, load-curve knee point, grading, next-measurement commands</description>
+  <description>Seat cushion PRESS27 measurements, reference-based stiffness analysis and adaptive CHECK9 inspection</description>
   <maintainer email="lee@todo.todo">lee</maintainer>
   <license>MIT</license>
 
   <depend>rclpy</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <depend>seat_interfaces</depend>
+  <exec_depend>seat_motion</exec_depend>
   <exec_depend>dsr_msgs2</exec_depend>
   <exec_depend>python3-matplotlib</exec_depend>
 

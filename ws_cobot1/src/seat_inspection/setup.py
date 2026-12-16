@@ -16,7 +16,8 @@ setup(
     zip_safe=True,
     maintainer='lee',
     maintainer_email='lee@todo.todo',
-    description='inspection_node: 2-stage judgement, boundary probing and circle fit, load-curve knee point, grading, next-measurement commands',
+    description=('Seat cushion PRESS27 measurements, reference-based stiffness analysis '
+                 'and adaptive CHECK9 inspection'),
     license='MIT',
     extras_require={
         'test': [

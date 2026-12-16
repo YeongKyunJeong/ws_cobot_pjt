@@ -6,7 +6,9 @@ from types import SimpleNamespace as NS
 from seat_ui.constants import (
     grip_joint, grip_width_mm, POINTS, POINTS_ROBOT, to_robot, to_sheet,
 )
-from seat_ui.convert import Converter, seconds, StiffnessEstimator
+from seat_ui.convert import (
+    Converter, joint_order, joint_torques, place_torques, seconds, StiffnessEstimator,
+)
 
 # 팀 27점 표 (로봇 베이스 mm, z = 374). seat_motion 시험과 같은 표.
 REFERENCE = [
@@ -96,3 +98,48 @@ def test_cell_state_without_step_start_uses_first_seen_time():
     d = conv.cell_state(m)
     assert d['step_start'] == 100.0 and d['stamp'] == 5.5 and d['speed_pct'] == 70
     assert seconds(NS(sec=1, nanosec=250000000)) == 1.25
+
+
+# ------------------------------------------------------------ 관절 토크 (두산 드라이버는 effort = NaN)
+NAN = float('nan')
+JOINTS6 = [f'joint_{i}' for i in range(1, 7)]
+FINGERS = ['rg2_finger_joint', 'rg2_left_inner_knuckle_joint']
+
+
+def test_torques_all_nan_means_missing():
+    assert joint_torques({'name': JOINTS6, 'effort': [NAN] * 6}) is None
+
+
+def test_torques_all_zero_or_short_or_empty_means_missing():
+    assert joint_torques({'name': JOINTS6, 'effort': [0.0] * 6}) is None
+    assert joint_torques({'name': JOINTS6, 'effort': [1.0] * 5}) is None
+    assert joint_torques({'name': JOINTS6, 'effort': []}) is None
+    assert joint_torques({}) is None
+
+
+def test_torques_partial_nan_only_that_joint_missing():
+    tau = joint_torques({'name': JOINTS6, 'effort': [3.6, 54.5, NAN, 2.3, float('inf'), 1.1]})
+    assert tau == [3.6, 54.5, None, 2.3, None, 1.1]
+
+
+def test_torques_follow_joint_names_with_fingers_mixed_in():
+    # 실제 /dsr01/joint_states처럼 손가락 관절이 섞이고 순서가 바뀌어도 이름으로 찾음
+    names = FINGERS[:1] + list(reversed(JOINTS6)) + FINGERS[1:]
+    effort = [0.0] + [6.0, 5.0, 4.0, 3.0, 2.0, 1.0] + [0.0]
+    assert joint_torques({'name': names, 'effort': effort}) == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    # 손가락 effort만 값이 있고 관절은 NaN이면 토크 없음
+    effort = [9.0] + [NAN] * 6 + [9.0]
+    assert joint_torques({'name': names, 'effort': effort}) is None
+
+
+def test_joint_order_without_names_uses_first_six():
+    assert joint_order(None) == [0, 1, 2, 3, 4, 5]
+    assert joint_order(['a', 'b']) == [0, 1, 2, 3, 4, 5]
+
+
+def test_place_service_torques_in_message_order():
+    names = FINGERS[:1] + list(reversed(JOINTS6))
+    m = {'name': names, 'effort': [NAN] * 7}
+    eff = place_torques(m, [11.0, 22.0, 33.0, 4.0, 5.0, 6.0])
+    assert len(eff) == 7 and math.isnan(eff[0])
+    assert joint_torques({'name': names, 'effort': eff}) == [11.0, 22.0, 33.0, 4.0, 5.0, 6.0]

@@ -9,7 +9,8 @@ SimBackend(데모)와 같은 시그널 · 메서드라서 화면 코드는 어�
     point            /inspection/point          MeasurePoint, reliable 10
     judged           /inspection/judged         InspectionResult, reliable 10 (발행되면 받음)
     result           /inspection/result         InspectionResult, reliable 10
-    joints           /dsr01/joint_states        JointState, sensor data (effort가 비면 토크 서비스)
+    joints           /dsr01/joint_states        JointState, sensor data (effort가 비거나 0 · NaN뿐이면
+                                                토크 서비스)
     gripper          /onrobot_joint_states      JointState, sensor data
 
     메서드            서비스
@@ -32,7 +33,7 @@ from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 
 from .constants import READY, STEP_NAMES
-from .convert import Converter
+from .convert import Converter, joint_torques, place_torques
 
 try:
     from seat_interfaces.srv import SetSpeed
@@ -70,7 +71,7 @@ class RosBackend(QObject):
             'joint_torque_service': '/dsr01/dsr_controller2/aux_control/get_joint_torque',
             'service_timeout_s': 6.0,       # task_manager의 resume · reset은 3초까지 기다림
             'robot_rate_hz': 10.0,          # 관절 · 그리퍼를 화면에 넘기는 최대 빈도
-            'torque_poll_hz': 5.0,          # effort가 비었을 때 토크 서비스를 읽는 빈도
+            'torque_poll_hz': 5.0,          # effort가 비었을 때(0 · NaN 포함) 토크 서비스 빈도
         }
         self.params = {k: n.declare_parameter(k, v).value for k, v in p.items()}
         self.conv = Converter()
@@ -224,11 +225,11 @@ class RosBackend(QObject):
         self._joint_t = now
         d = self.conv.joint_state(m)
         d['effort_source'] = 'topic'
-        if len(d['effort']) < 6 or not any(d['effort'][:6]):
+        if joint_torques(d) is None:              # 비었거나 0 · NaN뿐 (두산 드라이버는 NaN)
             if self._effort_empty_t is None:
                 self._effort_empty_t = now
             if self._torque is not None and now - self._torque_t < 1.0:
-                d['effort'], d['effort_source'] = list(self._torque), 'service'
+                d['effort'], d['effort_source'] = place_torques(d, self._torque), 'service'
         else:
             self._effort_empty_t = None
         self.joints.emit(d)
@@ -241,7 +242,7 @@ class RosBackend(QObject):
         self.gripper.emit(self.conv.joint_state(m))
 
     def _poll_torque(self):
-        """joint_states의 effort가 비어 있을 때만 두산 토크 서비스를 읽습니다 (계약서)."""
+        """joint_states의 effort가 비었거나 0 · NaN뿐일 때만 두산 토크 서비스를 읽습니다 (계약서)."""
         if self._effort_empty_t is None or self._torque_busy:
             return
         if not self.torque_client.service_is_ready():
@@ -253,6 +254,8 @@ class RosBackend(QObject):
             self._torque_busy = False
             res = f.result()
             values = getattr(res, 'jts', None) if res is not None else None
+            if not getattr(res, 'success', True):
+                values = None                       # 실패 응답의 jts는 쓰지 않음
             if values is not None and len(values) >= 6:
                 self._torque = [float(v) for v in values[:6]]
                 self._torque_t = time.monotonic()

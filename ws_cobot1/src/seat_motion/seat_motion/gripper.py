@@ -30,6 +30,7 @@ import time
 
 from onrobot_rg_msgs.srv import SetCommand
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Bool
 
 
 MAX_WIDTH_MM = 110.0          # RG2 stroke
@@ -85,11 +86,16 @@ class Gripper:
         self._stall_s = stall_s       # fingers still this long = stopped on an object
         self._moved_t = 0.0           # last time the measured width changed
         self._cli = node.create_client(SetCommand, service, callback_group=callback_group)
+        self._grip = None
+        self._grip_t = 0.0
         self._busy = None             # None until the first status message
         self._width = None            # measured width in mm (real driver only)
+        self._width_t = 0.0
         self._status_t = 0.0
         self._lock = threading.Lock()
         if not virtual:
+            self._grip_sub = node.create_subscription(
+                Bool, '/onrobot/grip_detected', self._on_grip, 1, callback_group=callback_group)
             node.create_subscription(JointState, status_topic, self._on_status, 10,
                                      callback_group=callback_group)
 
@@ -101,6 +107,17 @@ class Gripper:
         """Return the measured finger width in mm, or None if unknown (virtual)."""
         with self._lock:
             return self._width
+
+    def confirm_open(self, timeout_s=2.0):
+        """Require fresh idle and width feedback before a recovery lift."""
+        start = time.monotonic()
+        while time.monotonic() - start < timeout_s:
+            with self._lock:
+                if (self._width_t > start and self._busy is False
+                        and self._width is not None and self._width >= MAX_WIDTH_MM - 5.0):
+                    return self._width
+            time.sleep(0.02)
+        raise GripperError('RG2 full opening not confirmed. No lift requested.')
 
     def open_full(self):
         """Open fully (110 mm)."""
@@ -129,6 +146,33 @@ class Gripper:
             raise GripperError('그리퍼 명령 시간 초과')
         return fut.result()
 
+    def _on_grip(self, msg):
+        with self._lock:
+            self._grip = msg.data
+            self._grip_t = time.monotonic()
+
+    def grip_detected(self):
+        """Return fresh idle RG2 object detection, or None without feedback."""
+        with self._lock:
+            if self._grip is None or time.monotonic() - self._grip_t > 0.25:
+                return None
+            return self._grip
+
+    def grip_diagnostics(self):
+        """Report reception separately from the last measured finger width."""
+        if self._virtual:
+            return 'virtual RG2'
+        count = self._grip_sub.get_publisher_count()
+        with self._lock:
+            now = time.monotonic()
+            state = 'never received'
+            if self._grip is not None:
+                age = now - self._grip_t
+                state = f'{"stale" if age > 0.25 else "fresh"} {self._grip}, age={age:.3f}s'
+            width = (f'{self._width:.2f} mm, age={now-self._width_t:.3f}s'
+                     if self._width_t else 'unknown')
+        return f'/onrobot/grip_detected publishers={count}, {state}, RG2 width={width}'
+
     def _on_status(self, msg):
         with self._lock:
             self._busy = any(abs(e) > 1e-6 for e in msg.effort)
@@ -138,6 +182,8 @@ class Gripper:
                 if self._width is None or abs(w - self._width) > 0.2:
                     self._moved_t = now
                 self._width = w
+                if msg.effort:
+                    self._width_t = now
             self._status_t = now
 
     def _wait_stopped(self, sent):
