@@ -55,8 +55,7 @@ def test_estimator_needs_ten_points_then_signs():
 
 def _point(**kw):
     base = {'item_id': 3, 'kind': 0, 'point_idx': 1, 'zone': 0, 'x_mm': 335.0, 'y_mm': -97.5,
-            'contact_z_mm': 60.1, 'depth_mm': 24.0, 'force_n': 25.0, 'tool': 1, 'ok': True,
-            'curve_disp_mm': [], 'curve_f_n': []}
+            'contact_z_mm': 60.1, 'depth_mm': 24.0, 'force_n': 25.0, 'tool': 1, 'ok': True}
     base.update(kw)
     return NS(**base)
 
@@ -78,16 +77,13 @@ def test_failed_point_has_no_depth():
     assert math.isnan(d['depth_mm']) and math.isnan(d['contact_z_mm'])
 
 
-def test_result_takes_curve_from_curve_point():
-    conv = Converter()
-    conv.point(_point(kind=3, point_idx=-1, curve_disp_mm=[0.0, 10.0], curve_f_n=[0.0, 9.0]))
+def test_result_converts_marks():
     mark = NS(symbol=1, x_mm=401.0, y_mm=4.5, size_mm=28.0, drawn=0)
     r = NS(item_id=3, grade=1, defect_type=1, defect_x_mm=401.0, defect_y_mm=4.5,
            defect_d_mm=28.0, defect_depth_mm=38.0, defect_side=1,
            thickness_map=[60.0] * 27, stiffness_map=[0.0] * 27, marks=[mark],
            step_times=[-1.0] * 11, cycle_time_s=0.0, note='')
-    d = conv.result(r)
-    assert d['curve'] == ([0.0, 10.0], [0.0, 9.0])
+    d = Converter().result(r)
     assert d['marks'] == [(1, 401.0, 4.5, 28.0)] and d['marks_drawn'] == [0]
 
 

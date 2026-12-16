@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .constants import (
-    AMBER, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, CURVE, DEFECT_TEXT, DETAIL, ERR, ERROR, ESTOP, FAIL,
+    AMBER, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL, ERR, ERROR, ESTOP, FAIL,
     GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO, JOINT_NAMES, JOINT_STALE_S, JOINTS,
     LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED, P_FAIL, P_MISS, P_NOW, P_OK,
     P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, POINTS, POINTS_ROBOT, PRESS27, READY, RED,
@@ -214,7 +214,7 @@ class MainPage(QWidget):
         sp.addLayout(head)
 
         self.stack = QStackedWidget()
-        self.stack.setStyleSheet('QStackedWidget, SheetCanvas, ResultView, LoadCurve '
+        self.stack.setStyleSheet('QStackedWidget, SheetCanvas, ResultView '
                                  f'{{background:{PANEL};}}')
         self.canvas = SheetCanvas()
         self.canvas.point_clicked.connect(self._select)
@@ -1092,7 +1092,7 @@ class MainPage(QWidget):
             rows.append(self._table(items))
         m = self.current_msg
         if self.current_pos is not None and m and self.view_item == self.live_item:
-            kind = ['27점 누름', '3×3 확인', '경계 탐색', '하중 곡선'][m['kind']]
+            kind = ['27점 누름', '3×3 확인', '경계 탐색'][m['kind']] if m['kind'] < 3 else '기타'
             rows.append(f'<p style="font-size:16px;margin-top:12px"><b>지금 누르는 점</b> '
                         f'<span style="color:{P_NOW}">●</span></p>')
             depth = (f"{m['depth_mm']:.1f} mm" if m['ok']
@@ -1161,11 +1161,11 @@ class MainPage(QWidget):
                     cell.setForeground(QColor(MUTED))
                 self.table.setItem(i, col, cell)
         if rec:
-            n = {k: sum(1 for e in rec['extras'] if e[0] == k) for k in (CHECK9, DETAIL, CURVE)}
+            n = {k: sum(1 for e in rec['extras'] if e[0] == k) for k in (CHECK9, DETAIL)}
             done = len(rec['measured'])
             guess = any(self._estimated(rec, i) for i in rec['measured'])
             self.points_note.setText(f'27점 중 {done}점 측정 · 추가 측정: 확인 {n[CHECK9]}회, '
-                                     f'경계 탐색 {n[DETAIL]}회, 하중 곡선 {n[CURVE]}회 · '
+                                     f'경계 탐색 {n[DETAIL]}회 · '
                                      '좌표는 로봇 베이스 mm · 줄을 누르면 시트에서 그 점을 표시해요'
                                      + (' · * = 판정 전 화면 어림값' if guess else ''))
         else:

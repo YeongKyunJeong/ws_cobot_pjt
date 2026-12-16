@@ -24,7 +24,7 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 |---|---|---|---|
 | 구독 | `/cell/state` | CellState (best effort) | 상태등, 단계, 수량, 속도. 5초 안 오면 "연결 끊김" |
 | 구독 | `/cell/alarm` | Alarm | 알람 이력, 로그 |
-| 구독 | `/inspection/point` | MeasurePoint | 누름 시트, 실시간 히트맵, 점 측정 표, 하중 곡선(CURVE) |
+| 구독 | `/inspection/point` | MeasurePoint | 누름 시트, 실시간 히트맵, 점 측정 표 |
 | 구독 | `/inspection/judged` | InspectionResult | 측정 직후 판정 미리 보기 (발행될 때만) |
 | 구독 | `/inspection/result` | InspectionResult | 최종 판정, 단계 시간, DB 저장 |
 | 구독 | `/dsr01/joint_states` | JointState | 로봇 상태 창: 각도(rad → 도), 토크(effort) |

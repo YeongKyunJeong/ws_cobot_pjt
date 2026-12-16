@@ -19,7 +19,7 @@ GRADE_CODE = {PASS: 'PASS', REWORK: 'REWORK', FAIL: 'FAIL', MANUAL: 'MANUAL'}
 DEFECT_TEXT = {0: '없음', 1: '기공 (VOID)', 2: '연질 (SOFT)', 3: '경질 (HARD)',
                4: '두꺼움 (THICK)', 5: '얇음 (THIN)'}
 SIDE_TEXT = {0: '윗면 쪽', 1: '아랫면 쪽', 2: '알 수 없음'}
-PRESS27, CHECK9, DETAIL, CURVE = range(4)   # MeasurePoint 측정 단계
+PRESS27, CHECK9, DETAIL, CURVE = range(4)   # MeasurePoint 측정 단계 (CURVE: 하중 곡선은 미사용, 값만 msg와 맞춤)
 MARK_X, MARK_TRI, MARK_O = range(3)
 MARK_TEXT = {MARK_X: 'X', MARK_TRI: '△', MARK_O: 'O'}
 DRAWN_PENDING, DRAWN_OK, DRAWN_SKIPPED = range(3)   # Mark.drawn
@@ -28,7 +28,7 @@ INFO, WARN, ERR = range(3)                          # Alarm.level
 LEVEL_NAME = {INFO: 'INFO', WARN: 'WARN', ERR: 'ERROR'}
 
 STEP_NAMES = ['', '칸 확인 · 집어 운반', '내려놓기', '정렬 · 가장자리 짚기', '27점 누름 스캔',
-              '확인 · 경계 탐색', '하중 곡선 분석', '펜 집기 · 끝 높이', '기호 그리기', '펜 반납',
+              '확인 · 경계 탐색', '압자 반납', '펜 집기 · 끝 높이', '기호 그리기', '펜 반납',
               '밀어내고 모서리 잡기', '등급별 분류 · 적치']
 STAGES = [('투입', 1, 2), ('위치 확정', 3, 3), ('측정 · 판정', 4, 6), ('결함 표시', 7, 9),
           ('배출', 10, 11)]

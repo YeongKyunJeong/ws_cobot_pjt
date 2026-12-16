@@ -1,9 +1,9 @@
-"""공용 위젯: 상태등, 단계 칩, 누름 시트(파스텔) 캔버스, 하중 곡선, 판정 결과, 등급 타일."""
+"""공용 위젯: 상태등, 단계 칩, 누름 시트(파스텔) 캔버스, 판정 결과, 등급 타일."""
 
 import numpy as np
 
 from PyQt5.QtCore import pyqtSignal, QPointF, QRectF, Qt, QTimer
-from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import QFrame, QGridLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from .constants import (
@@ -253,59 +253,6 @@ class StageBar(QWidget):
             p.drawText(r, Qt.AlignCenter, name)
 
 
-class LoadCurve(QWidget):
-    """CURVE 점의 하중 곡선 (curve_disp_mm, curve_f_n)."""
-
-    def __init__(self):
-        super().__init__()
-        self.curve, self.side, self.empty_text = None, 2, ''
-        self.setMinimumHeight(240)
-        self.setAttribute(Qt.WA_StyledBackground, True)
-
-    def set_curve(self, curve, side=2, empty_text=''):
-        self.curve, self.side, self.empty_text = curve, side, empty_text
-        self.update()
-
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        if not self.curve or not self.curve[0]:
-            p.setPen(QColor(MUTED))
-            p.setFont(font_px(14))
-            p.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap,
-                       self.empty_text or '하중 곡선 없음 (곡선 측정을 하지 않은 시트)')
-            return
-        disp, force = self.curve
-        area = QRectF(48, 14, self.width() - 64, self.height() - 52)
-        xmax = max(5.0, max(disp) * 1.05)
-        ymax = max(5.0, max(force) * 1.1)
-        xstep = 5 if xmax <= 40 else 10
-        ystep = 5 if ymax <= 40 else 10
-
-        def px(d, f):
-            return QPointF(area.left() + area.width() * d / xmax,
-                           area.bottom() - area.height() * f / ymax)
-
-        p.setFont(font_px(12))
-        for f in range(0, int(ymax) + 1, ystep):
-            p.setPen(QColor(LINE))
-            p.drawLine(px(0, f), px(xmax, f))
-            p.setPen(QColor(MUTED))
-            p.drawText(QRectF(4, px(0, f).y() - 8, 38, 16), Qt.AlignRight | Qt.AlignVCenter,
-                       str(f))
-        for d in range(0, int(xmax) + 1, xstep):
-            p.setPen(QColor(MUTED))
-            p.drawText(QRectF(px(d, 0).x() - 20, area.bottom() + 4, 40, 16), Qt.AlignCenter,
-                       str(d))
-        p.drawText(QRectF(area.left(), area.bottom() + 20, area.width(), 18), Qt.AlignCenter,
-                   '변위 (mm)  ·  세로축 힘 (N)')
-        p.setPen(QPen(QColor(RED), 2.5))
-        p.drawPolyline(QPolygonF([px(d, f) for d, f in zip(disp, force)]))
-        p.setPen(QColor(TEXT))
-        p.drawText(QPointF(area.left() + 8, area.top() + 14),
-                   f'결함 중심 · 깊이 판정: {SIDE_TEXT.get(self.side, "알 수 없음")}')
-
-
 class ResultView(QWidget):
 
     def __init__(self):
@@ -325,18 +272,14 @@ class ResultView(QWidget):
             self.values[key].setWordWrap(True)
             grid.addWidget(self.values[key], row, 1)
         grid.setColumnStretch(1, 1)
-        self.curve = LoadCurve()
         lay.addWidget(self.empty, 1)
         lay.addWidget(self.body)
-        lay.addWidget(label('하중 곡선 (기공 중심)', 14, TEXT, True))
-        lay.addWidget(self.curve, 1)
+        lay.addStretch()        # 판정이 나오면 표를 위쪽에 붙입니다
         self.set_result(None)
 
     def set_result(self, r):
         self.empty.setVisible(r is None)
-        for w in (self.body, self.curve):
-            w.setVisible(r is not None)
-        self.layout().itemAt(2).widget().setVisible(r is not None)
+        self.body.setVisible(r is not None)
         if r is None:
             return
         g = r['grade']
@@ -363,11 +306,6 @@ class ResultView(QWidget):
         v['비고'].setText(note or '-')
         color = GRADE_COLOR[MANUAL] if note else TEXT
         v['비고'].setStyleSheet(f'color:{color};font-size:15px;font-weight:bold;')
-        if g == MANUAL:
-            empty = '하중 곡선 없음 (측정을 끝내지 못한 시트)'
-        else:
-            empty = '하중 곡선 없음\n기공이 의심될 때만 6단계에서 하중 곡선을 재요'
-        self.curve.set_curve(r['curve'], r['defect_side'], empty)
 
 
 class StepBar(QWidget):

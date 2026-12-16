@@ -8,7 +8,7 @@ dict의 키는 메시지 필드 이름과 같고, 시각(builtin_interfaces/Time
 import math
 import time
 
-from .constants import CURVE, POINTS, PRESS27
+from .constants import POINTS, PRESS27
 
 NAN = float('nan')
 
@@ -69,18 +69,16 @@ class StiffnessEstimator:
 
 
 class Converter:
-    """메시지 변환과, 변환에 필요한 시트별 기억(하중 곡선, 강성 어림, 단계 시작 시각)."""
+    """메시지 변환과, 변환에 필요한 시트별 기억(강성 어림, 단계 시작 시각)."""
 
     def __init__(self, clock=time.time):
         self.clock = clock
         self.estimator = StiffnessEstimator()
-        self.curves = {}            # item_id → (변위 목록, 힘 목록), 마지막 CURVE 점
         self._step_seen = {}        # (item_id, step) → 처음 받은 시각 (step_start가 0일 때)
 
     def clear_item(self, item_id):
         """리셋으로 그 시트의 측정값을 버릴 때."""
         self.estimator.clear(item_id)
-        self.curves.pop(item_id, None)
 
     # ------------------------------------------------------------ /cell/state
     def cell_state(self, m):
@@ -106,7 +104,6 @@ class Converter:
             'x_mm': float(m.x_mm), 'y_mm': float(m.y_mm),
             'contact_z_mm': float(m.contact_z_mm), 'depth_mm': float(m.depth_mm),
             'force_n': float(m.force_n), 'ok': bool(m.ok),
-            'curve_disp_mm': _floats(m.curve_disp_mm), 'curve_f_n': _floats(m.curve_f_n),
         }
         if not d['ok']:
             d['contact_z_mm'] = d['depth_mm'] = NAN
@@ -118,8 +115,6 @@ class Converter:
             if kind == PRESS27 and idx > 0 and d['ok']:
                 est = self.estimator.add(d['item_id'], idx - 1, d['depth_mm'])
             d['stiffness_pct'], d['stiffness_estimated'] = est, True
-        if kind == CURVE and d['curve_disp_mm'] and d['curve_f_n']:
-            self.curves[d['item_id']] = (d['curve_disp_mm'], d['curve_f_n'])
         return d
 
     # ---------------------------------------- /inspection/judged, /inspection/result
@@ -136,7 +131,7 @@ class Converter:
                       for k in marks],
             'marks_drawn': [int(k.drawn) for k in marks],
             'step_times': _floats(m.step_times), 'cycle_time_s': float(m.cycle_time_s),
-            'note': m.note, 'curve': self.curves.get(item),
+            'note': m.note,
         }
 
     # ------------------------------------------------------------- /cell/alarm

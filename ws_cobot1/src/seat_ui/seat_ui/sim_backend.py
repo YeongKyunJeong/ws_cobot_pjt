@@ -29,7 +29,7 @@ import time
 from PyQt5.QtCore import pyqtSignal, QObject, QTimer
 
 from .constants import (
-    CHECK9, CURVE, DETAIL, ERR, ERROR, ESTOP, FAIL, grip_joint, JOINT_NAMES, MANUAL, MARK_TRI,
+    CHECK9, DETAIL, ERR, ERROR, ESTOP, FAIL, grip_joint, JOINT_NAMES, MANUAL, MARK_TRI,
     MARK_X, PASS, PAUSED, POINTS, PRESS27, READY, REWORK, RUNNING, SPEED_DEFAULT, STEP_NAMES,
     to_robot, TORQUE_REF, WARN,
 )
@@ -204,11 +204,8 @@ class SimBackend(QObject):
                 if math.hypot(x - 150, y - 150) < 55:       # 결함 원(지름 110 mm) 안의 점
                     stiff[i] = -float(random.randint(13, 18))
         thick = [round(60.1 + random.uniform(-0.8, 0.8), 1) for _ in POINTS]
-        disp = [i * 30.2 / 39 for i in range(40)]
         self.sheet = {'case': case, 'stiff': stiff, 'thick': thick, 'defect': (96, 132),
-                      'depth': [round(23.8 * (1 - s / 100), 1) for s in stiff],
-                      'curve': (disp, [f if f < 9 else 9 + (d - 8.7) * 16 / 21.5
-                                       for d, f in ((d, d * 9 / 8.7) for d in disp)])}
+                      'depth': [round(23.8 * (1 - s / 100), 1) for s in stiff]}
         self.acc, self.depths = {}, []
         self.plan = self._full_plan()
 
@@ -246,8 +243,7 @@ class SimBackend(QObject):
                 ev.append((t, self._publish_judged))
             plan.append({'step': 5, 'dur': t + 0.2, 'ev': ev})
         if case == 'void':
-            plan.append({'step': 6, 'dur': 1.8, 'ev': [(1.2, self._curve_point),
-                                                       (1.5, self._publish_judged)]})
+            plan.append({'step': 6, 'dur': 1.8, 'ev': [(1.5, self._publish_judged)]})
         if case != 'normal':
             plan += [{'step': 7, 'dur': 1.0, 'ev': []}, {'step': 8, 'dur': 1.5, 'ev': []},
                      {'step': 9, 'dur': 0.8, 'ev': []}]
@@ -311,15 +307,13 @@ class SimBackend(QObject):
             self._enter(0)
 
     # ================================================================ 측정 · 판정
-    def _point_msg(self, kind, idx, x, y, depth, force=25.0, curve=((), ()), pct=NAN, zone=0,
-                   ok=True):
+    def _point_msg(self, kind, idx, x, y, depth, force=25.0, pct=NAN, zone=0, ok=True):
         self.cur_xy, self.last_force, self.press_t = (x, y), force, time.time()
         z = (self.sheet['thick'][idx - 1] if idx > 0 else 60.1) if ok else NAN
         rx, ry = to_robot(x, y)
         return {'item_id': self.item, 'kind': kind, 'point_idx': idx, 'x_mm': rx, 'y_mm': ry,
                 'contact_z_mm': z, 'depth_mm': depth, 'force_n': force, 'ok': ok,
-                'stiffness_pct': pct, 'stiffness_estimated': False, 'zone': zone,
-                'curve_disp_mm': list(curve[0]), 'curve_f_n': list(curve[1])}
+                'stiffness_pct': pct, 'stiffness_estimated': False, 'zone': zone}
 
     def _scan_point(self, i):
         x, y, _e = POINTS[i]
@@ -342,17 +336,10 @@ class SimBackend(QObject):
         self._emit()
 
     def _extra(self, kind, x, y, detail):
-        # CHECK9 / DETAIL / CURVE 점은 stiffness_pct를 NaN으로 둡니다 (데모 기준). zone 1 = 의심 구역
+        # CHECK9 / DETAIL 점은 stiffness_pct를 NaN으로 둡니다 (데모 기준). zone 1 = 의심 구역
         depth = round(random.uniform(21, 28), 1)
         self._send(self.point, self._point_msg(kind, -1, x, y, depth, zone=1))
         self.detail = detail
-        self._emit()
-
-    def _curve_point(self):
-        cx, cy = self.sheet['defect']
-        self._send(self.point, self._point_msg(CURVE, -1, cx, cy, 30.2, curve=self.sheet['curve'],
-                                               zone=1))
-        self.detail = '하중 곡선 분석 (기공 중심)'
         self._emit()
 
     def _publish_judged(self):
@@ -361,12 +348,12 @@ class SimBackend(QObject):
         res = {'item_id': self.item, 'grade': PASS, 'defect_type': 0, 'defect_x_mm': 0.0,
                'defect_y_mm': 0.0, 'defect_d_mm': 0.0, 'defect_depth_mm': 0.0, 'defect_side': 2,
                'thickness_map': list(s['thick']), 'stiffness_map': list(s['stiff']),
-               'marks': [], 'curve': None, 'note': ''}
+               'marks': [], 'note': ''}
         if s['case'] == 'void':
             cx, cy = to_robot(*s['defect'])
             res.update(grade=REWORK, defect_type=1, defect_x_mm=cx, defect_y_mm=cy,
                        defect_d_mm=28.0, defect_depth_mm=38.0, defect_side=1,
-                       marks=[(MARK_TRI, cx, cy, 28.0)], curve=s['curve'])
+                       marks=[(MARK_TRI, cx, cy, 28.0)])
             self.detail = f'기공 ({cx:.0f}, {cy:.1f}) 28 mm, 아랫면 쪽 → 재작업'
         elif s['case'] == 'soft':
             cx, cy = to_robot(150.0, 150.0)
