@@ -97,3 +97,63 @@ def test_bad_scan_never_passes(changes):
     scan['points'][0].update(changes)
     with pytest.raises(ValueError):
         analyze_scan(scan)
+
+
+def test_sixteen_good_scans(tmp_path):
+    import csv
+    from seat_inspection.normal_set import folder, summarize
+    for n in range(1, 17):
+        scan = uniform(1. if n <= 8 else 1.2)
+        scan['scan_id'] = str(n)
+        scan['settings'].update(item_id=n, start_pose=[335., -97.5, 174.7],
+                                probe_velocity_mm_s=2.5, compliance_stiffness=[3000.])
+        for point in scan['points']:
+            point['item_id'] = n
+        path = folder(tmp_path, n) / '001'
+        path.mkdir(parents=True)
+        (path / 'scan.json').write_text(json.dumps(scan))
+        if n == 15:
+            summarize(tmp_path)
+            assert not (tmp_path / 'normal_reference.json').exists()
+    retry = folder(tmp_path, 16) / '002'
+    retry.mkdir()
+    scan['status'] = 'ABORTED'
+    (retry / 'failed.json').write_text(json.dumps(scan))
+    summarize(tmp_path)
+    reference = json.loads((tmp_path / 'normal_reference.json').read_text())
+    assert reference['count'] == 432
+    assert reference['mean_n_per_mm'] == pytest.approx(1.1)
+    assert analyze_scan(uniform(1.1), reference=reference)['suspects'] == []
+    with (tmp_path / 'normal_27.csv').open() as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 27
+    assert float(rows[0]['mean_n_per_mm']) == pytest.approx(1.1)
+
+
+def test_saved_threshold_settings():
+    ref = calibrate(uniform(.95), uniform(1.05))
+    scan = uniform(.85)
+    scan['settings'].update(stiffness_min_pct=17., stiffness_mad_multiplier=1.,
+                            thickness_threshold_mm=4.)
+    scan['points'][0]['contact_z_mm'] = 57.
+    assert not analyze_scan(scan, reference=ref)['suspects']
+    scan['settings'].update(stiffness_min_pct=12., thickness_threshold_mm=2.)
+    result = analyze_scan(scan, reference=ref)
+    assert result['points'][0]['reasons'] == ['SOFT', 'THIN']
+    assert result['points'][0]['threshold_pct'] == 12.
+
+
+def test_ros_force_interpolation_before_json_roundtrip():
+    from dsr_msgs2.srv import GetToolForce
+
+    scan = sheet()
+    response = GetToolForce.Response()
+    response.tool_force[2] = 14.959412574768066
+    force = abs(response.tool_force[2] - 4.893238067626953)
+    fraction = (10. - 9.925396919250488) / (force - 9.925396919250488)
+    depth = 168.88755798339844 - (160.2604217529297 - fraction * 0.2074127197265625)
+    scan['points'][0]['depth_mm'] = depth
+    assert analyze_scan(scan)['points'][0]['stiffness_n_per_mm'] == pytest.approx(.91564069)
+    scan['points'][0]['depth_mm'] = True
+    with pytest.raises(ValueError):
+        analyze_scan(scan)

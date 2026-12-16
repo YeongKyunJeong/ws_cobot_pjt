@@ -2,11 +2,10 @@
 
 from math import isclose
 
+from .parameters import value
 from .stiffness import point_stiffness
 
 
-STEP_MM = 20
-HALF_SHEET_MM = 150
 NEIGHBORS = [(i, j) for j in (-1, 0, 1) for i in (-1, 0, 1) if i or j]
 
 
@@ -21,10 +20,12 @@ def expansion_offsets(i, j):
     return [(k, 2 * j) for k in (-1, 0, 1)]
 
 
-def run_check9(analysis, measure):
+def run_check9(analysis, measure, *, settings=None):
     """Call measure(x, y, parent_idx, phase) only on a cache miss in this scan."""
     if analysis['layout'] != 'PRESS27' or analysis['stiffness_status'] != 'READY':
         raise ValueError('CHECK9 requires PRESS27 and a good-sheet reference')
+    step = value(settings or {}, 'check9_step_mm')
+    half_sheet = value(settings or {}, 'sheet_side_mm') / 2
     ref = analysis['reference']
     # Keys are nominal BASE coordinates, never measured TCP positions or nearest cells.
     cache = {(p['x_mm'], p['y_mm']): p for p in analysis['points']}
@@ -43,8 +44,8 @@ def run_check9(analysis, measure):
 
         def sample(offset, phase):
             i, j = offset
-            x, y = x0 + i * STEP_MM, y0 + j * STEP_MM
-            if abs(x - cx) > HALF_SHEET_MM or abs(y - cy) > HALF_SHEET_MM:
+            x, y = x0 + i * step, y0 + j * step
+            if abs(x - cx) > half_sheet or abs(y - cy) > half_sheet:
                 region['skipped_outside_mm'].append([x, y])
                 return
             reused = (x, y) in cache

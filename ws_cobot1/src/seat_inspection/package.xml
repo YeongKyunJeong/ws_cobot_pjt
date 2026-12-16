@@ -8,6 +8,8 @@
   <license>MIT</license>
 
   <depend>rclpy</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <depend>seat_interfaces</depend>
   <exec_depend>seat_motion</exec_depend>
   <exec_depend>dsr_msgs2</exec_depend>

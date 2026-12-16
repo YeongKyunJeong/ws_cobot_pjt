@@ -21,6 +21,8 @@ from dsr_msgs2.srv import (
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
 
+from .parameters import value
+
 
 SERVICES = {
     'motion/check_motion': CheckMotion,
@@ -201,7 +203,7 @@ class DsrDriver:
         distance = math.dist(start[:3], target[:3])
         # Match DSR_ROBOT2.amovel's scalar speed/acceleration for a probing stroke.
         auto_rotation = -10000.0  # DR_COND_NONE
-        rotation_speed = min(velocity, 60.0)  # Angular travel limit in deg/s.
+        rotation_speed = min(velocity, value(self.settings, 'travel_rotation_deg_s'))
         self.request(
             'motion/move_line', pos=target,
             vel=[velocity, auto_rotation if self.compliance_active else rotation_speed],
@@ -247,7 +249,7 @@ class DsrDriver:
                 saw_motion = True
             if monotonic() >= deadline:
                 raise RuntimeError('Linear move timed out')
-            sleep(0.02)
+            sleep(value(self.settings, 'motion_poll_s'))
 
     # 설정한 강성으로 순응제어를 켜고 전환 중에도 힘을 감시한다.
     def enable_compliance(self, monitor):
@@ -255,12 +257,12 @@ class DsrDriver:
         self.compliance_active = True
         self.request(
             'force/task_compliance_ctrl', stx=self.settings['compliance_stiffness'],
-            ref=0, time=0.5,
+            ref=0, time=value(self.settings, 'compliance_transition_s'),
         )
-        ready_at = monotonic() + 0.5
+        ready_at = monotonic() + value(self.settings, 'compliance_transition_s')
         while monotonic() < ready_at:
             monitor()
-            sleep(0.02)
+            sleep(value(self.settings, 'motion_poll_s'))
 
     def start_seating_force(self, target):
         """Ramp relative BASE -Z force immediately after entering compliance."""
@@ -271,7 +273,8 @@ class DsrDriver:
                      ref=0, time=0.0)
         self.force_active = True
         self.request('force/set_desired_force', fd=[0., 0., -target, 0., 0., 0.],
-                     dir=[0, 0, 1, 0, 0, 0], ref=0, time=0.5, mod=1)
+                     dir=[0, 0, 1, 0, 0, 0], ref=0,
+                     time=value(self.settings, 'compliance_transition_s'), mod=1)
 
     def release_seating_force(self):
         """Remove the force command before leaving compliance."""

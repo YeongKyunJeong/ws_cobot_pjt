@@ -4,46 +4,47 @@ import math
 
 from rclpy.parameter import Parameter
 
+from .parameters import DEFAULTS
 
-DEFAULTS = {
-    'start_pose': [335.0, -97.5, 174.7, 47.85, 179.97, -132.18],
-    'transfer_z_mm': 443.0,
-    'item_id': 0,
-    'count_x': 5,
-    'count_y': 6,
-    'spacing_x_mm': 60.0,
-    'spacing_y_mm': 48.0,
-    'execute': False,
-    'force_test': False,
-    'robot_namespace': 'dsr01',
-    'controller_name': 'dsr_controller2',
-    'output_dir': 'seat_test_results',
-    'descent_depth_mm': 40.0,
-    'max_compliance_depth_mm': 0.0,
-    'contact_force_n': 2.0,
-    'target_force_n': 10.0,
-    'stiffness_reference_file': '',
-    'board_z_mm': Parameter.Type.DOUBLE,
-    'max_force_n': 20.0,
-    'travel_velocity_mm_s': 0.0,
-    'travel_acceleration_mm_s2': 0.0,
-    'probe_velocity_mm_s': 0.0,
-    'acceleration_mm_s2': 0.0,
-    'depth_range_start_mm': 0.0,
-    'depth_range_end_mm': 0.0,
-    'compliance_stiffness': [3000.0, 3000.0, 3000.0, 200.0, 200.0, 200.0],
-    'service_timeout_s': 2.0,
-    'motion_timeout_s': 30.0,
-}
+
+SCAN_KEYS = """
+    start_pose transfer_z_mm count_x count_y item_id spacing_x_mm spacing_y_mm
+    robot_namespace controller_name output_dir descent_depth_mm max_compliance_depth_mm
+    contact_force_n target_force_n stiffness_reference_file max_force_n travel_velocity_mm_s
+    travel_acceleration_mm_s2 probe_velocity_mm_s acceleration_mm_s2 depth_range_start_mm
+    depth_range_end_mm compliance_stiffness service_timeout_s motion_timeout_s
+    motion_poll_s standby_poll_s feedback_poll_s
+    baseline_samples baseline_interval_s
+    force_test_depth_mm sheet_side_mm check9_step_mm stiffness_min_pct
+    stiffness_mad_multiplier thickness_threshold_mm travel_rotation_deg_s compliance_transition_s
+""".split()
 
 
 # YAML과 명령행 값을 읽어 힘·거리·속도 제한을 검증한다.
 def read_settings(node, *, validate_motion=False):
     """Read a fixed configuration for this scan and validate its limits."""
     settings = {
-        name: node.declare_parameter(name, default).value
-        for name, default in DEFAULTS.items()
+        name: node.declare_parameter(name, DEFAULTS[name]).value
+        for name in SCAN_KEYS
     }
+    # Never activate motion implicitly from the packaged defaults.
+    for mode in ('execute', 'force_test'):
+        settings[mode] = node.declare_parameter(mode, False).value
+    settings['board_z_mm'] = node.declare_parameter('board_z_mm', Parameter.Type.DOUBLE).value
+    for key, upper in (('motion_poll_s', 0.02), ('standby_poll_s', 0.1),
+                       ('feedback_poll_s', 0.05)):
+        if not 0 < settings[key] <= upper:
+            raise ValueError(f'{key} must be positive and at most {upper} seconds')
+    for name in ('force_test_depth_mm', 'sheet_side_mm', 'check9_step_mm', 'stiffness_min_pct',
+                 'stiffness_mad_multiplier', 'thickness_threshold_mm', 'travel_rotation_deg_s',
+                 'compliance_transition_s'):
+        require_positive(settings, name)
+    require_positive(settings, 'baseline_interval_s')
+    count = settings['baseline_samples']
+    if type(count) is not int or count < 1:
+        raise ValueError('baseline_samples must be a positive integer')
+    if settings['travel_rotation_deg_s'] > 60 or settings['force_test_depth_mm'] > 10:
+        raise ValueError('Rotation speed or force test depth exceeds its limit')
     if not 0 <= settings['item_id'] <= 0xffffffff:
         raise ValueError('item_id must fit uint32')
     pose = settings['start_pose']
@@ -53,7 +54,7 @@ def read_settings(node, *, validate_motion=False):
     if board_z is not None and (not math.isfinite(board_z) or board_z >= pose[2]):
         raise ValueError('board_z_mm must be finite and below the measurement start')
     if settings['force_test']:
-        settings.update(count_x=1, count_y=1, descent_depth_mm=10.0)
+        settings.update(count_x=1, count_y=1, descent_depth_mm=settings['force_test_depth_mm'])
     for axis in ('x', 'y'):
         if settings[f'count_{axis}'] < 1:
             raise ValueError(f'count_{axis} must be positive')

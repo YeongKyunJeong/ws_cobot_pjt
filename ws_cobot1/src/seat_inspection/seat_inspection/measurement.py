@@ -1,7 +1,7 @@
 """단일 지점의 힘과 TCP 높이를 측정하고 접촉 높이와 압축 특성을 계산한다."""
 
 from statistics import median
-from time import monotonic
+from time import monotonic, sleep
 
 
 # 지정한 두 압축 깊이 사이의 변위 차이를 힘 차이로 나눠 mm/N 값을 구한다.
@@ -23,6 +23,20 @@ def compliance_at_depths(samples, start, end):
     if first is None or last is None or last - first <= 1e-6:
         return None
     return (end - start) / (last - first)
+
+
+def crossing_height(samples, index, threshold):
+    """Interpolate the rising crossing without extrapolating a missing lower sample."""
+    high = samples[index]
+    if high['force_n'] == threshold:
+        return high['z_mm']
+    if index == 0:
+        return None
+    low = samples[index - 1]
+    if not low['force_n'] < threshold < high['force_n']:
+        return None
+    fraction = (threshold - low['force_n']) / (high['force_n'] - low['force_n'])
+    return low['z_mm'] + fraction * (high['z_mm'] - low['z_mm'])
 
 
 class ForceLimitError(RuntimeError):
@@ -48,17 +62,26 @@ def measure_point(driver, settings, point, scan_zero, hover):
     point.update(status='IN_PROGRESS', ok=False, contact_z_mm=None, depth_mm=None,
                  force_n=None, contact_base_z_mm=None, read_base_z_mm=None,
                  compliance_mm_per_n=None)
-    # run_scan already positioned the TCP at this point before the stroke.
-    check_force()
-    zero = median(check_force() for _ in range(3))
-    point['baseline_fz_n'] = zero
+    # Pre-transition readings protect the transition only, not the contact calculation.
+    before = float(median(check_force() for _ in range(3)))
+    point.update(pre_compliance_fz_n=before, scan_reference_fz_n=float(scan_zero),
+                 baseline_samples=[], baseline_method='post_compliance_median')
 
-    # 순응제어 전환 중 측정 하강 전에 이미 목표 힘에 도달했는지 검사한다.
     def check_transition():
-        if abs(check_force() - zero) >= target_force:
+        raw = check_force()
+        if abs(raw - before) >= target_force:
             raise RuntimeError('Target force reached before the measurement stroke')
+        return raw
 
     driver.enable_compliance(check_transition)
+    # 각 지점의 하강 직전 무접촉 Fz를 영점으로 고정한다.
+    baseline = point['baseline_samples']
+    for index in range(settings['baseline_samples']):
+        if index:
+            sleep(settings['baseline_interval_s'])
+        baseline.append(float(check_transition()))
+    zero = median(baseline)
+    point['baseline_fz_n'] = zero
     started = monotonic()
     contact_index = None
     depth_limit = floor_z
@@ -74,7 +97,6 @@ def measure_point(driver, settings, point, scan_zero, hover):
             if force >= target_force:
                 raise RuntimeError('Target force reached above measurement start height')
             return
-        previous = samples[-1] if samples else None
         sample = {'time_s': monotonic() - started, 'z_mm': z, 'force_z_raw_n': raw,
                   'force_n': force, 'phase': 'approach', 'depth_mm': 0.0}
         samples.append(sample)
@@ -88,7 +110,12 @@ def measure_point(driver, settings, point, scan_zero, hover):
                 if contact_index is None:
                     contact_index = len(samples) - 1
                 if contact_index < len(samples) - 1 or force >= target_force:
-                    contact_z = samples[contact_index]['z_mm']
+                    contact_z = crossing_height(
+                        samples, contact_index, settings['contact_force_n'])
+                    if contact_z is None:
+                        raise RuntimeError('Missing sample below contact force at stroke start')
+                    first = samples[contact_index]
+                    first.update(phase='compression', depth_mm=contact_z - first['z_mm'])
                     point['contact_base_z_mm'] = contact_z
                     board_z = settings['board_z_mm']
                     if board_z is not None:
@@ -97,10 +124,9 @@ def measure_point(driver, settings, point, scan_zero, hover):
         if point['contact_base_z_mm'] is not None:
             sample.update(phase='compression', depth_mm=point['contact_base_z_mm'] - z)
         if point['read_base_z_mm'] is None and force >= target_force:
-            crossing_z = z
-            if previous is not None and previous['force_n'] < target_force:
-                fraction = (target_force - previous['force_n']) / (force - previous['force_n'])
-                crossing_z = previous['z_mm'] + fraction * (z - previous['z_mm'])
+            crossing_z = crossing_height(samples, len(samples) - 1, target_force)
+            if crossing_z is None:
+                raise RuntimeError('Missing sample below target force')
             point['read_base_z_mm'] = crossing_z
             # The interpolated height and force describe the same threshold crossing.
             point['force_n'] = target_force
@@ -121,7 +147,9 @@ def measure_point(driver, settings, point, scan_zero, hover):
     )
     driver.disable_compliance()
     if point['read_base_z_mm'] is not None:
-        point['status'] = 'OK' if point['depth_mm'] > 0 else 'INVALID_DEPTH'
+        # A single jump across both thresholds still lacks an independent loading sample.
+        valid = point['depth_mm'] > 0 and samples[contact_index]['force_n'] < target_force
+        point['status'] = 'OK' if valid else 'INVALID_DEPTH'
     elif limit_reached:
         point['status'] = ('NO_CONTACT' if point['contact_base_z_mm'] is None
                            else 'TARGET_NOT_REACHED')

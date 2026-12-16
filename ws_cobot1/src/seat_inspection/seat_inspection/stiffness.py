@@ -3,12 +3,15 @@
 import argparse
 import json
 from math import isclose, isfinite
+from numbers import Real
 from pathlib import Path
 from statistics import mean, median
 
+from .parameters import value as setting
+
 
 def _number(value):
-    return type(value) in (int, float) and isfinite(value)
+    return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value)
 
 
 def _layout(legacy):
@@ -78,32 +81,49 @@ def _measurements(scan):
     return rows, [p.get('contact_z_mm') for p in ordered], (contact, forces[0])
 
 
-def calibrate(first, second):
-    """Calculate a fixed mean and robust relative spread from two good PRESS27 scans."""
-    if first is second or (first.get('scan_id') and first['scan_id'] == second.get('scan_id')):
-        raise ValueError('Use two distinct reference scans')
-    a, _, forces = _measurements(first)
-    b, _, other = _measurements(second)
-    if len(a) != 27 or len(b) != 27 or forces != other:
-        raise ValueError('Require two PRESS27 scans with identical force settings')
-    values = [p['stiffness_n_per_mm'] for p in a + b]
+def calibrate(*scans):
+    """Calculate a global reference from two or sixteen complete good scans."""
+    ids = [scan.get('scan_id') for scan in scans]
+    present = [sid for sid in ids if sid]
+    if (len(scans) not in (2, 16) or len(set(map(id, scans))) != len(scans)
+            or len(set(present)) != len(present)):
+        raise ValueError('Use 2 or 16 distinct reference scans')
+    rows = []
+    forces = None
+    for scan in scans:
+        points, _, pair = _measurements(scan)
+        if len(points) != 27 or (forces is not None and pair != forces):
+            raise ValueError('Require PRESS27 scans with identical force settings')
+        if rows and any((a['x_mm'], a['y_mm']) != (b['x_mm'], b['y_mm'])
+                        for a, b in zip(rows, points)):
+            raise ValueError('Reference grid coordinates differ')
+        forces = pair
+        rows.extend(points)
+    values = [p['stiffness_n_per_mm'] for p in rows]
     center = mean(values)
     mid = median(values)
     mad_pct = 100 * median(abs(v - mid) for v in values) / center
     return {
         'count': len(values), 'mean_n_per_mm': center, 'mad_pct': mad_pct,
         'spread_pct': 1.4826 * mad_pct, 'contact_force_n': forces[0],
-        'target_force_n': forces[1], 'scan_ids': [first.get('scan_id'), second.get('scan_id')],
+        'target_force_n': forces[1], 'scan_ids': ids,
         'group_means_n_per_mm': {
-            group: mean(p['stiffness_n_per_mm'] for p in a + b if p['group'] == group)
+            group: mean(p['stiffness_n_per_mm'] for p in rows if p['group'] == group)
             for group in ('EDGE', 'INNER')
         },
     }
 
 
-def analyze_scan(scan, *, reference=None, min_pct=10.0, mad_multiplier=3.0, thickness_mm=2.0):
+def analyze_scan(scan, *, reference=None, min_pct=None, mad_multiplier=None, thickness_mm=None):
     """Compare against a frozen good-sheet reference. Never normalize to the test sheet."""
     rows, heights, forces = _measurements(scan)
+    settings = scan['settings']
+    if min_pct is None:
+        min_pct = setting(settings, 'stiffness_min_pct')
+    if mad_multiplier is None:
+        mad_multiplier = setting(settings, 'stiffness_mad_multiplier')
+    if thickness_mm is None:
+        thickness_mm = setting(settings, 'thickness_threshold_mm')
     if not all(_number(v) and v > 0 for v in (min_pct, mad_multiplier, thickness_mm)):
         raise ValueError('Thresholds must be positive and finite')
     path = scan['settings'].get('stiffness_reference_file')
@@ -116,9 +136,9 @@ def analyze_scan(scan, *, reference=None, min_pct=10.0, mad_multiplier=3.0, thic
     if reference is not None:
         center = reference['mean_n_per_mm']
         spread = reference['spread_pct']
-        if (reference['count'] != 54 or not _number(center) or center <= 0
+        if (reference['count'] not in (54, 432) or not _number(center) or center <= 0
                 or not _number(spread) or spread < 0):
-            raise ValueError('Invalid 54-point calibration')
+            raise ValueError('Invalid PRESS27 calibration')
         if (reference['contact_force_n'], reference['target_force_n']) != forces:
             raise ValueError('Reference force settings differ from the scan')
         threshold = max(min_pct, mad_multiplier * spread)
@@ -153,7 +173,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('scan', type=Path, nargs='?')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--calibrate', type=Path, nargs=2, metavar=('GOOD_A', 'GOOD_B'))
+    mode.add_argument('--calibrate', type=Path, nargs='+', metavar='GOOD')
     mode.add_argument('--reference', type=Path)
     args = parser.parse_args()
     try:
@@ -163,7 +183,7 @@ def main():
             ref = json.loads(args.reference.read_text()) if args.reference else None
             report = analyze_scan(json.loads(args.scan.read_text()), reference=ref)
         else:
-            parser.error('Specify one scan or --calibrate GOOD_A GOOD_B')
+            parser.error('Specify one scan or --calibrate with 2 or 16 scans')
         print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))

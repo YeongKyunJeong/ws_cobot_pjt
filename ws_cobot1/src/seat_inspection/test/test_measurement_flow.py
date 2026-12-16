@@ -287,3 +287,48 @@ def test_horizontal_transfer_at_measurement_height():
             assert before[2] == after[2] and before[:2] != after[:2]
         else:
             assert before[2] < after[2] and before[:2] == after[:2]
+
+
+def test_zero_is_local_to_each_point_after_compliance(monkeypatch):
+    monkeypatch.setattr('seat_inspection.measurement.sleep', lambda _: None)
+    settings = config()
+    points = measurement_points(settings)[:2]
+    driver = FakeDriver()
+    driver.force = 5.
+    offsets = iter([5., 8.])
+
+    def enable(monitor):
+        driver.force = offset = next(offsets)
+        monitor()
+        driver.samples = [(z, offset + load) for z, load in
+                          [(174., 0.), (160., 2.), (158., 4.), (154., 8.), (150., 12.)]]
+
+    driver.enable_compliance = enable
+    assert run_scan(driver, settings, points)
+    assert [p['baseline_fz_n'] for p in points] == [5., 8.]
+    for point in points:
+        assert point['samples'][0]['force_n'] == 0.
+        assert point['contact_base_z_mm'] == 160.
+        assert point['depth_mm'] == 8.
+
+
+def test_interpolate_both_crossings_after_false_contact():
+    settings = config()
+    point = measurement_points(settings)[0]
+    driver = FakeDriver([(163., 0.), (162., 2.2), (161., 1.5), (160., 2.5),
+                         (159., 3.), (153., 9.), (152., 11.)])
+    assert run_scan(driver, settings, [point])
+    assert point['contact_base_z_mm'] == 160.5
+    assert point['samples'][3]['depth_mm'] == 0.5
+    assert point['read_base_z_mm'] == 152.5
+    assert point['depth_mm'] == 8.
+    assert to_measure_point(point).contact_z_mm == 60.5
+
+
+def test_no_extrapolation_when_first_reading_already_above_contact():
+    settings = config()
+    point = measurement_points(settings)[0]
+    driver = FakeDriver([(160., 2.3), (159., 3.)])
+    with pytest.raises(RuntimeError, match='Missing sample below contact'):
+        run_scan(driver, settings, [point])
+    assert driver.aborted and not point['ok']

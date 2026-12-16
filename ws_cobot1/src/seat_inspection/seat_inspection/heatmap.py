@@ -8,8 +8,7 @@ from matplotlib.collections import PolyCollection
 from matplotlib.figure import Figure
 from matplotlib.font_manager import fontManager, FontProperties
 
-
-SHEET_SIDE_MM = 300.0
+from .parameters import DEFAULTS
 
 
 def voronoi_cells(sites, bounds, neighbors=None):
@@ -49,7 +48,9 @@ def staggered_cells(sites, dx, dy):
     return [[(x + vx, y + vy) for vx, vy in outline] for x, y in sites]
 
 
-def save_compression_heatmap(grid, output, contact_n=2.0, target_n=10.0):
+def save_compression_heatmap(grid, output, contact_n=DEFAULTS['contact_force_n'],
+                             target_n=DEFAULTS['target_force_n'],
+                             sheet_side_mm=DEFAULTS['sheet_side_mm']):
     """Render contact-to-target displacement, with missing sites in grey."""
     sites, values = [], []
     metric = 'x_offset_mm' in grid[0][0]
@@ -74,7 +75,7 @@ def save_compression_heatmap(grid, output, contact_n=2.0, target_n=10.0):
         xs, ys = zip(*sites)
         if metric:
             cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
-            half = SHEET_SIDE_MM / 2
+            half = sheet_side_mm / 2
             bounds = (cx - half, cx + half, cy - half, cy + half)
         else:
             bounds = (min(xs) - 0.5, max(xs) + 0.5, min(ys) - 0.5, max(ys) + 0.5)

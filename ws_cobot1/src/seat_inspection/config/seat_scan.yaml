@@ -2,28 +2,47 @@
 /**:
   ros__parameters:
     execute: false
+    force_test: false
+    force_test_depth_mm: 10.0
+    # Feedback loop timing. Controller safety limits remain in code.
+    motion_poll_s: 0.02
+    standby_poll_s: 0.1
+    feedback_poll_s: 0.05
+    service_timeout_s: 2.0
+    motion_timeout_s: 30.0
     item_id: 0  # Standalone sheet number, override for each sheet
     robot_namespace: dsr01
     controller_name: dsr_controller2
     start_pose: [335.0, -97.5, 174.7, 47.85, 179.97, -132.18]
-    transfer_z_mm: 443.0
+    transfer_z_mm: 443.0  # Standalone scan approach only, not pickup or return
     count_x: 5
     count_y: 6
     spacing_x_mm: 60.0
     spacing_y_mm: 48.0
+    sheet_side_mm: 300.0
+    check9_step_mm: 20.0
+    # Suspect threshold = max(minimum %, MAD multiplier * robust spread %).
+    stiffness_min_pct: 10.0
+    stiffness_mad_multiplier: 3.0
+    thickness_threshold_mm: 2.0
     descent_depth_mm: 40.0
     max_force_n: 20.0
-    output_dir: seat_test_results
+    output_dir: '~/Project/Cobot1/ws_cobot_pjt/ws_cobot1/seat_test_results'
 
     # Initial trial settings. Tune after checking the first measurement.
+    travel_rotation_deg_s: 60.0
+    compliance_transition_s: 0.5
     travel_velocity_mm_s: 100.0
     travel_acceleration_mm_s2: 65.0
     probe_velocity_mm_s: 2.5
     compliance_stiffness: [3000.0, 3000.0, 1500.0, 200.0, 200.0, 200.0]
     acceleration_mm_s2: 10.0
+    # PRESS27 / CHECK9: unloaded reference after compliance settles.
+    baseline_samples: 5
+    baseline_interval_s: 0.03
     contact_force_n: 2.0
     target_force_n: 10.0
-    # Absolute path to JSON from python3 -m seat_inspection.stiffness --calibrate A B
+    # Path to a 54- or 432-point reference JSON, empty for raw collection.
     stiffness_reference_file: ''  # Set a valid reference to enable CHECK9 after PRESS27.
     # board_z_mm: set the taught BASE Z (mm) with the same TCP for thickness, otherwise NaN on /inspection/point
     max_compliance_depth_mm: 15.0
@@ -31,14 +50,20 @@
     depth_range_end_mm: 5.0
 
     # inspection_node only. With execute enabled, choose exactly one mode.
+    resume_to_start: false
+    holder_clearance_mm: 200.0  # Vertical lift above indenter_pose
+    release_approach_mm: 10.0  # Stop this far above the holder before final descent
+    grip_settle_timeout_s: 2.0
+    grip_feedback_wait_s: 1.0
+    seating_release_timeout_s: 0.5
     grip_only: false  # close at holder without seating or lifting
     release_and_retreat: false  # supported at holder: open, verify, lift straight up
     release_at_holder_only: false  # open only at verified holder, no arm motion
     release_only_limit_n: 15.0  # Standalone opening only, no pickup reference available
     pickup_only: false
     pickup_to_start: false  # stop at point 1 before pressing
-    pickup_scan_return: false  # pick, inspect, release and stop 200 mm above holder
-    # Initial test limits (mm/s). Last 10 mm starts from a full stop.
+    pickup_scan_return: false  # pick, inspect, release and stop at holder clearance
+    # Initial test limits (mm/s). Final approach starts from a full stop.
     return_descent_mm_s: 100.0
     return_final_mm_s: 80.0
     # Leave untaught parameters commented out. Poses are BASE [x,y,z,a,b,c].

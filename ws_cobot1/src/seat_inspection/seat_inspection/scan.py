@@ -97,7 +97,7 @@ def run_scan(driver, settings, points, *, on_point=None, result=None):
             return point
 
         try:
-            result['check9_regions'] = run_check9(analysis, measure)
+            result['check9_regions'] = run_check9(analysis, measure, settings=settings)
         except Check9Incomplete:
             return False
     return True

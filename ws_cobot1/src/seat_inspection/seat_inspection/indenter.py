@@ -9,10 +9,9 @@ from seat_motion.gripper import MAX_WIDTH_MM
 
 from .dsr_driver import pose_matches
 from .measurement import ForceLimitError
+from .parameters import DEFAULTS, value
 
 
-HOLDER_CLEARANCE_MM = 200.0
-RELEASE_APPROACH_MM = 10.0
 POSES = ('pickup_home_pose', 'indenter_pose')
 SCALARS = ('pickup_approach_limit_n', 'indenter_grip_width_mm', 'seating_target_n',
            'pickup_descent_mm_s', 'inspection_approach_mm_s', 'seating_relative_limit_n',
@@ -25,14 +24,13 @@ def read_pickup_settings(node):
               for name in ('resume_to_start', 'pickup_only', 'pickup_to_start',
                            'pickup_scan_return', 'grip_only',
                            'release_at_holder_only', 'release_and_retreat')}
-    params['pickup_lift_mm_s'] = node.declare_parameter(
-        'pickup_lift_mm_s', 100.0).value
-    params['seating_press_s'] = node.declare_parameter('seating_press_s', 2.0).value
     params['seating_force_control'] = node.declare_parameter(
         'seating_force_control', False).value
-    params['release_only_limit_n'] = node.declare_parameter('release_only_limit_n', 15.0).value
-    for name, default in (('return_descent_mm_s', 100.0), ('return_final_mm_s', 80.0)):
-        params[name] = node.declare_parameter(name, default).value
+    for name in ('pickup_lift_mm_s', 'seating_press_s', 'release_only_limit_n',
+                 'return_descent_mm_s', 'return_final_mm_s', 'holder_clearance_mm',
+                 'release_approach_mm', 'grip_settle_timeout_s', 'grip_feedback_wait_s',
+                 'seating_release_timeout_s'):
+        params[name] = node.declare_parameter(name, DEFAULTS[name]).value
     for name in POSES + SCALARS:
         kind = Parameter.Type.DOUBLE_ARRAY if name in POSES else Parameter.Type.DOUBLE
         params[name] = node.declare_parameter(name, kind).value
@@ -51,7 +49,13 @@ def pickup_path(settings, home=None):
     for name in SCALARS:
         if not math.isfinite(settings[name]) or settings[name] <= 0:
             raise ValueError(f'{name} must be positive and finite')
-    if not 0 < settings.get('pickup_lift_mm_s', 100.) <= 100.:
+    clearance = value(settings, 'holder_clearance_mm')
+    if not math.isfinite(clearance) or not 0 < value(settings, 'release_approach_mm') < clearance:
+        raise ValueError('Require 0 < release_approach_mm < holder_clearance_mm')
+    for key in ('grip_settle_timeout_s', 'grip_feedback_wait_s', 'seating_release_timeout_s'):
+        if not math.isfinite(value(settings, key)) or value(settings, key) <= 0:
+            raise ValueError(f'Invalid {key}')
+    if not 0 < value(settings, 'pickup_lift_mm_s') <= 100.:
         raise ValueError('Invalid pickup lift speed')
     if settings['pickup_descent_mm_s'] > 40.0:
         raise ValueError('pickup_descent_mm_s must not exceed 40 mm/s')
@@ -67,7 +71,7 @@ def pickup_path(settings, home=None):
         raise ValueError('Invalid relative seating limit')
     if settings.get('seating_force_control') and settings['seating_target_n'] > 5.0:
         raise ValueError('Force seating target must not exceed 5 N')
-    if not 0 < settings.get('seating_press_s', 2.) <= 2.:
+    if not 0 < value(settings, 'seating_press_s') <= 2.:
         raise ValueError('Seating press duration must be positive and at most 2 s')
     if settings['seating_travel_mm'] > 5.0:
         raise ValueError('Seating travel must not exceed 5 mm')
@@ -78,7 +82,7 @@ def pickup_path(settings, home=None):
         home = settings['pickup_home_pose']
     pose = list(settings['indenter_pose'][:3]) + list(home[3:])
     above = pose.copy()
-    above[2] = round(pose[2] + HOLDER_CLEARANCE_MM, 9)
+    above[2] = round(pose[2] + clearance, 9)
     return above, pose
 
 
@@ -100,7 +104,8 @@ def post_grip_reference(driver, settings, unloaded):
     limit = settings['seating_relative_limit_n']
     target = settings['seating_target_n']
     samples = []
-    deadline = monotonic() + min(2.0, settings['seating_timeout_s'])
+    deadline = monotonic() + min(value(settings, 'grip_settle_timeout_s'),
+                                 settings['seating_timeout_s'])
     while True:
         force = driver.force_z()
         if abs(force - unloaded) >= limit:
@@ -114,7 +119,7 @@ def post_grip_reference(driver, settings, unloaded):
             raise ForceLimitError(
                 f'No stable post-grip reference: Fz={force:.3f} N, delta={force-unloaded:.3f} N, '
                 f'target=+{target:.3f} N, relative limit={limit:.3f} N')
-        sleep(0.1)
+        sleep(value(settings, 'standby_poll_s'))
 
 
 def seat_at_holder(driver, settings, baseline, unloaded, grip_feedback=None,
@@ -163,13 +168,14 @@ def seat_at_holder(driver, settings, baseline, unloaded, grip_feedback=None,
     monitor()
     if force_mode:
         # No MoveLine while force control owns BASE Z.
-        deadline = monotonic() + min(2.0, settings['seating_timeout_s'])
+        deadline = monotonic() + min(value(settings, 'seating_press_s'),
+                                     settings['seating_timeout_s'])
         try:
             driver.start_seating_force(target)
             while not touched:
                 monitor()
                 if not touched:
-                    sleep(0.02)
+                    sleep(value(settings, 'motion_poll_s'))
         finally:
             driver.release_seating_force()
         driver.disable_compliance()
@@ -179,7 +185,7 @@ def seat_at_holder(driver, settings, baseline, unloaded, grip_feedback=None,
     settled = driver.position()
     if settled[2] <= goal[2]:
         raise RuntimeError('No remaining seating travel after compliance transition')
-    duration = settings.get('seating_press_s', 2.)
+    duration = value(settings, 'seating_press_s')
     speed = settings['seating_velocity_mm_s']
     # Bound the command itself even if a monitoring service responds late.
     settled[2] = max(goal[2], settled[2] - min(speed * duration, settings['seating_travel_mm']))
@@ -199,7 +205,7 @@ def seat_at_holder(driver, settings, baseline, unloaded, grip_feedback=None,
         raise RuntimeError(f'Seating move failed ({exc}): {detail}') from exc
     # Once contact is detected, keep compliance on without further descent.
     while monotonic() < press_end:
-        sleep(0.02)
+        sleep(value(settings, 'motion_poll_s'))
         monitor()
     detected = grip_feedback() if grip_feedback else None
     if detected is False:
@@ -208,9 +214,9 @@ def seat_at_holder(driver, settings, baseline, unloaded, grip_feedback=None,
         raise RuntimeError(f'Seating reaction lost before release: {detail}')
     if detected is None and not touched and grip_feedback is not None:
         driver.disable_compliance()
-        retry_end = monotonic() + 1.0
+        retry_end = monotonic() + value(settings, 'grip_feedback_wait_s')
         while monotonic() < retry_end:
-            sleep(0.05)
+            sleep(value(settings, 'feedback_poll_s'))
             detected = grip_feedback()
             if detected is False:
                 raise RuntimeError(f'RG2 reports no grip after seating: {detail}')
@@ -313,7 +319,7 @@ def wait_for_pickup_home(driver, settings):
                 ready_count = 0
         else:
             ready_count = 0
-        sleep(0.1)
+        sleep(value(settings, 'standby_poll_s'))
     raise TimeoutError(f'User home not confirmed: state={state}, motion={status}, '
                        f'last standby pose={pose}, expected={taught}')
 
@@ -330,7 +336,7 @@ def release_at_holder(driver, gripper, settings):
             driver.position(), pose):
         raise RuntimeError('Release requires a stationary TCP at the holder pose')
     # Standalone release has no stored unloaded reference. Keep its separate guard.
-    limit = settings.get('release_only_limit_n', 15.0)
+    limit = value(settings, 'release_only_limit_n')
     if not 0 < limit <= 15.0 or abs(driver.force_z()) >= limit:
         raise ForceLimitError('Overload at holder before release')
     gripper.open_full()
@@ -573,7 +579,7 @@ def pick_indenter(driver, gripper, settings, *, stage=None):
         if stage and detected is True:
             stage('level: RG2 grip confirmed after press')
         # Check residual pressure at rest before starting the position-only transfer.
-        deadline = monotonic() + 0.5
+        deadline = monotonic() + value(settings, 'seating_release_timeout_s')
         while True:
             force = driver.force_z()
             change = max(abs(force - seating_zero), abs(force - check_load.baseline))
@@ -584,7 +590,7 @@ def pick_indenter(driver, gripper, settings, *, stage=None):
             if monotonic() >= deadline:
                 raise ForceLimitError(f'Residual seating load: Fz={force:.3f} N, '
                                       f'post-grip baseline={seating_zero:.3f} N')
-            sleep(0.05)
+            sleep(value(settings, 'feedback_poll_s'))
         if path:
             move_to_inspection(driver, path)
         return home
@@ -607,7 +613,7 @@ def return_path(settings, home):
     """Go directly from the last scan hover to holder clearance, then descend vertically."""
     above, release = pickup_path(settings, home)
     pause = release.copy()
-    pause[2] = round(release[2] + RELEASE_APPROACH_MM, 9)
+    pause[2] = round(release[2] + value(settings, 'release_approach_mm'), 9)
     return above, pause, release
 
 

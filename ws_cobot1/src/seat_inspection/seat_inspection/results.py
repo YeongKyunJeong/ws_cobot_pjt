@@ -69,7 +69,7 @@ def write_results(node, result, output):
         )
         heatmap = output.with_name(f'{started:%Y_%m_%d_%H_%M_%S}_heatmap.png')
         save_compression_heatmap(result['grid'], heatmap, settings['contact_force_n'],
-                                 settings['target_force_n'])
+                                 settings['target_force_n'], settings['sheet_side_mm'])
         node.get_logger().info(f'Compression heatmap: {heatmap.resolve()}')
     node.get_logger().info(f'Scan result: {output.resolve()}')
     print(payload, flush=True)

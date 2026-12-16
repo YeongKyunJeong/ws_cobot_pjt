@@ -85,3 +85,15 @@ def test_outside_sheet():
     assert len(calls) == 8
     assert len(region['skipped_outside_mm']) == 3
     assert expansion_offsets(-1, 0) == [(-2, -1), (-2, 0), (-2, 1)]
+
+
+def test_configurable_step_and_sheet_boundary():
+    calls = []
+
+    def measure(x, y, parent, phase):
+        calls.append((x, y))
+        return {'ok': True, 'status': 'OK', 'force_n': 10., 'depth_mm': 8.}
+
+    run_check9(analysis(1), measure, settings={'check9_step_mm': 15., 'sheet_side_mm': 250.})
+    assert (-105., -96.) in calls
+    assert (-135., -96.) not in calls

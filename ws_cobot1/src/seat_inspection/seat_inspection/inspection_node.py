@@ -10,7 +10,7 @@ from seat_motion.gripper import Gripper
 
 from .dsr_driver import DsrDriver
 from .indenter import (
-    approach_path, HOLDER_CLEARANCE_MM, pick_indenter, pickup_path, read_pickup_settings,
+    approach_path, pick_indenter, pickup_path, read_pickup_settings,
     recover_at_holder, release_at_holder, return_indenter, return_path,
     transfer_path, validate_return_speeds,
 )
@@ -36,7 +36,7 @@ def run_cycle(node, driver, gripper, settings):
 
         save_scan(node, settings, measurement_points(settings), driver=driver,
                   after_scan=put_back)
-        log.info('Indenter released. Stopped 200 mm above holder.')
+        log.info('Indenter released. Stopped at holder clearance.')
     elif settings.get('grip_only'):
         log.info('Stopped closed at holder. No seating or lift requested.')
     elif settings['pickup_to_start']:
@@ -90,7 +90,7 @@ def main(args=None):
                 return 0
             if settings['release_and_retreat']:
                 log.info(f'Preview only: if on transfer line, return to {above}, '
-                         f'descend via Z={pose[2]+10:.2f} '
+                         f"descend via Z={pose[2]+settings['release_approach_mm']:.2f} "
                          f'to Z={pose[2]:.2f}, verify stop, open RG2, confirm open, '
                          f'lift vertically to Z={above[2]:.2f} mm, no home')
                 return 0
@@ -100,7 +100,7 @@ def main(args=None):
             xyz = settings.get('indenter_pose')
             if xyz is not None and len(xyz) >= 3:
                 log.info(f'Holder BASE XYZ: {list(xyz[:3])}, home ABC, '
-                         f'approach/return Z={xyz[2] + HOLDER_CLEARANCE_MM:.2f} mm')
+                         f'approach/return Z={above[2]:.2f} mm')
                 if cycle:
                     top, pause, release = return_path(settings, settings['pickup_home_pose'])
                     log.info(f'Preview return: last hover -> {top} -> Z={pause[2]:.2f} stop '
