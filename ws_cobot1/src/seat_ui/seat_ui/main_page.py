@@ -28,12 +28,12 @@ from .widgets import (
 )
 
 
-def new_record(item, slot=0):
+def new_record(item):
     """시트 한 장의 화면 기록."""
-    return {'item': item, 'slot': slot, 'measured': {}, 'extras': [], 'result': None,
+    return {'item': item, 'slot': 0, 'measured': {}, 'extras': [], 'result': None,
             'final': False,
             'heatmaps': {}, 'live_img': None,       # heatmaps = 최종 그림, live_img = 측정 중 그림
-            'done': False, 'grade': None, 'started': time.time(), 'finished': None,
+            'done': False, 'grade': None, 'finished': None,
             'step_times': {}, 'robot_times': {},   # 단계 → 초 (HMI 측정 / InspectionResult.step_times)
             'speeds': []}                        # 이 시트를 작업한 속도 % (바뀐 순서대로)
 
