@@ -21,6 +21,7 @@ except ImportError:
     sys.modules['dsr_msgs2.srv'] = _srv
 
 from seat_motion.marking import Marking, MarkingError, Stopped, symbol_strokes  # noqa: E402
+from seat_motion.marking import SETTINGS as REAL  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +31,7 @@ def no_sleep(monkeypatch):
         sleep=lambda _: None, monotonic=marking.time.monotonic))
 
 
-SAFE_Z = 476.36
+SAFE_Z = REAL['safe_z']        # heights follow marking.py, so tuning them keeps tests
 TIP = 55.0                     # pen tip below the gripper tip
 SETTINGS = {'retries': 2, 'start_wait_s': 0.0}  # else: the real SETTINGS in marking.py
 PEN = (296.86, 255.18, 111.52)
@@ -69,7 +70,7 @@ class FakeRobot:
         if self.no_touch:
             return -1e9
         if 300 < x < 620 and -140 < y < 180:
-            return 376.36
+            return REAL['sheet_top_z']
         return -1e9
 
     def get_tool(self):
