@@ -16,8 +16,6 @@ import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from seat_inspection.scan import measurement_points
-from seat_inspection.settings import DEFAULTS
 from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import Trigger
 
@@ -280,26 +278,36 @@ class RG2:
 
     def status(self):
         # Register 268 is a bit field. Register 275 includes fingertip offset.
-        reply = self.exchange(struct.pack('>BHH', 3, 268, 8))
-        if len(reply) != 18 or reply[1] != 16:
+        reply = self.exchange(struct.pack('>BHH', 3, 258, 18))
+        if len(reply) != 38 or reply[:2] != bytes((3, 36)):
             raise RuntimeError('RG2 상태 응답 오류')
-        flags = int.from_bytes(reply[2:4], 'big')
+        registers = struct.unpack('>18h', reply[2:])
+        flags = registers[10]
         if flags & 0x7c:
             raise RuntimeError(f'RG2 안전 스위치 또는 장치 오류: {flags}')
         # Offset-corrected register 275 may go slightly negative at closure.
-        width = int.from_bytes(reply[-2:], 'big', signed=True) / 10
-        if not -2.0 <= width <= 112.0:
+        offset, raw, corrected = registers[0], registers[9], registers[17]
+        width = corrected / 10
+        if corrected < 0:
+            # Only normalize a near-zero reading corroborated by the same frame.
+            # All three registers use 0.1 mm units, offset is per finger.
+            if (corrected < -30 or not 0 <= raw <= 1100 or offset < 0
+                    or abs(raw - 2 * offset - corrected) > 1):
+                raise RuntimeError(
+                    f'RG2 폭 보정 불일치: 원시={raw/10} mm, 보정={offset/10} mm, 폭={width} mm')
+            width = 0.0
+        if width > 112.0:
             raise RuntimeError(f'RG2 폭 범위 오류 {width:.1f} mm')
         return flags, width
 
-    def set_width(self, width_mm, *, grip_force_n=GRIP_FORCE_N):
+    def set_width(self, width_mm, *, grip_force_n=GRIP_FORCE_N, close_force_n=ALIGN_FORCE_N):
         flags, current = self.status()
         if width_mm not in (0, CLOSE, OPEN):
             raise ValueError('RG2 목표 폭 오류')
         if flags & 1 or (width_mm in (0, CLOSE) and (flags & 2 or current < OPEN - 2)):
             raise RuntimeError(f'RG2 초기 상태 확인 필요: {current:.1f} mm, 상태=0x{flags:04x}')
         # RG2 registers use tenths of a newton and tenths of a millimetre.
-        force_n = {CLOSE: grip_force_n, 0: ALIGN_FORCE_N, OPEN: OPEN_FORCE_N}[width_mm]
+        force_n = {CLOSE: grip_force_n, 0: close_force_n, OPEN: OPEN_FORCE_N}[width_mm]
         command = struct.pack('>BHHBHHH', 16, 0, 3, 6, force_n * 10, width_mm * 10, 16)
         initial_width = current
         if self.before_write is not None:
@@ -329,6 +337,7 @@ class RG2:
 
 def cushion_path(settings, pick_xy):
     """Generate BASE poses in mm for a 300 x 300 x 50 mm cushion."""
+    from seat_inspection.scan import measurement_points
     points = measurement_points(settings)
     x, y, surface, *angles = settings['start_pose']
     x += (settings['count_x'] - 1) * settings['spacing_x_mm'] / 2
@@ -837,8 +846,13 @@ class MotionServer(Node):
                 raise RuntimeError('응답 시간 초과 후 재시작이 필요합니다.')
             if self.real:
                 raise RuntimeError('가상 컨트롤러에서만 실행 가능합니다.')
+            try:
+                from seat_inspection.settings import DEFAULTS
+                preview = cushion_path(DEFAULTS, self.pick)
+            except ImportError as exc:
+                raise RuntimeError(f"가상 검사 미리보기에는 seat_inspection이 필요합니다: {exc}") from exc
             self.move_home()
-            for index, (label, pose) in enumerate(cushion_path(DEFAULTS, self.pick)):
+            for index, (label, pose) in enumerate(preview):
                 mode = self.call_driver(self.system, GetRobotSystem.Request())
                 if mode.robot_system != 1:
                     raise RuntimeError('가상 컨트롤러에서만 실행 가능합니다.')

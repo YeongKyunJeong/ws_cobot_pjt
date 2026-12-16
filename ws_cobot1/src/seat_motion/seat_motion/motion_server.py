@@ -1,8 +1,33 @@
-"""ROS 2 entry point for the current version of the cushion motion server."""
+"""ROS 2 entry point for the cushion motion server."""
+import rclpy
+from rclpy.executors import MultiThreadedExecutor
 
-from .motion_server_VR19 import MotionServer, main, plan
+from .motion_server_VR19 import MotionServer as VR19, plan
 
 __all__ = ['MotionServer', 'main', 'plan']
+
+
+class MotionServer(VR19):
+    def __init__(self):
+        super().__init__()
+        if self.real:
+            from .unload.server import UnloadServer
+            self.unload = UnloadServer(self)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = MotionServer()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':
