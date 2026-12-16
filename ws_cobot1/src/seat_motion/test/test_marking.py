@@ -12,10 +12,13 @@ from seat_interfaces.msg import Mark
 # Fake modules marking.py imports lazily.
 sys.modules.setdefault('DR_common2', types.SimpleNamespace(
     posx=lambda p: list(p), posj=lambda p: list(p)))
-_srv = types.ModuleType('dsr_msgs2.srv')
-_srv.MoveStop = types.SimpleNamespace(Request=lambda **k: k)
-sys.modules.setdefault('dsr_msgs2', types.ModuleType('dsr_msgs2'))
-sys.modules.setdefault('dsr_msgs2.srv', _srv)
+try:                           # the real one when Doosan's workspace is sourced, so
+    import dsr_msgs2.srv        # noqa: F401  other tests that import it still work
+except ImportError:
+    _srv = types.ModuleType('dsr_msgs2.srv')
+    _srv.MoveStop = types.SimpleNamespace(Request=lambda **k: k)
+    sys.modules['dsr_msgs2'] = types.ModuleType('dsr_msgs2')
+    sys.modules['dsr_msgs2.srv'] = _srv
 
 from seat_motion.marking import Marking, MarkingError, Stopped, symbol_strokes  # noqa: E402
 
