@@ -162,11 +162,17 @@ class TaskManager(Node):
         with self._lock:
             if self._state != CellState.PAUSED:
                 return self._answer(res, False, 'resume: PAUSED에서만')
+            if self._homing:
+                return self._answer(res, False, 'resume: 리셋 중 (홈으로 가는 중)')
             if self._speed_set == 0:
                 return self._answer(res, False, 'resume: 속도 0%')
         if not self._worker_idle.wait(3.0):
             return self._answer(res, False, '아직 멈추는 중, 잠시 후 다시')
         with self._lock:
+            # A reset or emergency stop may have come in while waiting: do not
+            # overwrite it (a finished reset would otherwise start a new sheet).
+            if self._state != CellState.PAUSED or self._homing:
+                return self._answer(res, False, 'resume: 기다리는 동안 상태가 바뀜, 재개 안 함')
             self._speed = self._speed_set
             self._interrupt = None
             self._set_state(CellState.RUNNING)
@@ -184,6 +190,9 @@ class TaskManager(Node):
         if not self._worker_idle.wait(3.0):
             return self._answer(res, False, '아직 멈추는 중, 잠시 후 다시')
         with self._lock:
+            if (self._state not in (CellState.PAUSED, CellState.ERROR, CellState.ESTOP)
+                    or self._homing):
+                return self._answer(res, False, 'reset: 기다리는 동안 상태가 바뀜, 리셋 안 함')
             self._interrupt = None
             self._homing = True
             self._set_step(0)
