@@ -87,6 +87,7 @@ SETTINGS = {
     'stroke_lift_mm': 15.0,         # lift between strokes of one symbol
 
     'touch_n': 1.0,                 # contact = force change above this
+    'contact_lost_n': 0.3,          # while drawing, below this = pen off the sheet (logged)
     'draw_force_n': 1.0,            # pressing force while drawing (plan: 1 N)
     'draw_z_stiffness': 200.0,      # N/m in Z under compliance (X, Y stay 3000)
 
@@ -206,6 +207,8 @@ class Marking:
         self._f0 = 0.0
         self._fmax = 0.0
         self._at_home = False
+        self._track = None            # [(t, force, z)] while drawing or inserting
+        self._draw = {}               # stats of the last drawing, for the log
         self._scale = 1.0
         self._tip = None
         self._no_width_logged = False
@@ -394,15 +397,41 @@ class Marking:
         self._travel(above)
         self._call(self.dr.task_compliance_ctrl(stx=list(self.s['pen_insert_stiffness'])),
                    'task_compliance_ctrl')
+        self._f0 = self._fz()
+        self._track = []
         try:
             vel, acc = self._va('probe')
             self._call(self.dr.amovel(posx(p), vel=vel, acc=acc), 'amovel')
             self._wait()
+            self._log_insert(p)
             self._grip(self.s['pen_open_mm'])
         finally:
+            self._track = None
             self._safe(self._release)
         self.holding_pen = False
         self._move_z(self._clear_z())         # empty hand: no need to go up to safe_z
+
+    def _summary(self, track):
+        """Force and height while drawing: what the log keeps per stroke."""
+        if not track:
+            return {}
+        f = [v for _, v, _ in track]
+        z = [v for _, _, v in track]
+        lost = sum(t1 - t0 for (t0, f0, _), (t1, _, _) in zip(track, track[1:])
+                   if f0 < self.s['contact_lost_n'])
+        return {'f_mean': sum(f) / len(f), 'f_min': min(f), 'f_max': max(f),
+                'z_min': min(z), 'z_max': max(z), 'lost_s': lost}
+
+    def _log_insert(self, target):
+        """Where the compliant pen insert ended up, and the force on the way."""
+        now = self._now()
+        f = [v for _, v, _ in (self._track or [])]
+        info = {'xy': math.dist(now[:2], target[:2]), 'dz': now[2] - target[2],
+                'f_max': max(f) if f else None}
+        self.log(f"펜 반납: xy 어긋남 {info['xy']:.1f} mm, z 차이 {info['dz']:+.1f} mm, "
+                 f"최대 힘 {info['f_max'] if info['f_max'] is None else round(info['f_max'], 2)} N")
+        if self.logger and self.logger.run is not None:
+            self.logger.run['insert'] = info
 
     def _clear_z(self):
         return self.s['free_z']
@@ -436,6 +465,7 @@ class Marking:
         for attempt in range(1 + self.s['retries']):
             t0 = time.monotonic()
             self._fmax = 0.0
+            self._draw = {}
             try:
                 z = self._stroke(stroke, first=(k == 0 or attempt > 0))
             except StepError as e:
@@ -453,7 +483,7 @@ class Marking:
             if self.logger:
                 self.logger.stroke(i, m, k, attempt + 1, z, self._fmax,
                                    time.monotonic() - t0, 'OK' if ok else '펜 놓침',
-                                   tip=self._tip, width=w)
+                                   tip=self._tip, width=w, draw=self._draw)
             if not ok:
                 self.holding_pen = False
                 raise PenLost(f'기호 {i + 1} 획 {k + 1} 뒤 그리퍼 너비 {w:.1f} mm')
@@ -484,6 +514,7 @@ class Marking:
                                             dir=[0, 0, 1, 0, 0, 0], mod=dr.DR_FC_MOD_REL),
                        'set_desired_force')
         draw_v, draw_a = self._va('draw')
+        self._track = []
         try:
             if stroke[0] == 'circle':
                 (cx, cy), r = stroke[1], stroke[2]
@@ -498,6 +529,8 @@ class Marking:
                                'amovel')
                     self._wait()
         finally:
+            self._draw = self._summary(self._track)
+            self._track = None
             self._safe(self._release)
         self._move_z(above)
         return z
@@ -633,6 +666,8 @@ class Marking:
                 raise StepError('동작 시간 초과')
             fz = abs(self._fz() - self._f0)
             self._fmax = max(self._fmax, fz)
+            if self._track is not None:
+                self._track.append((time.monotonic(), fz, self._now()[2]))
             if self._feedback:
                 self._feedback(self._index, fz)
             if touch and fz > self.s['touch_n']:

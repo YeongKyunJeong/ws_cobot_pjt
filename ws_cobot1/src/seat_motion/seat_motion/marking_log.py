@@ -17,10 +17,13 @@ import os
 RUN_COLUMNS = ['run_id', '시작', '끝', '걸린 시간(s)', '기호 수', '성공', '건너뜀',
                '재시도 합계', '결과', '오류', '펜 잡은 너비(mm)', '속도(%)', '누르는 힘(N)',
                '그리는 속도(mm/s, 100%)',
-               'Z 강성(N/m)', '메모']
+               'Z 강성(N/m)', '반납 xy 어긋남(mm)', '반납 z 차이(mm)', '반납 최대 힘(N)',
+               '메모']
 STROKE_COLUMNS = ['run_id', '시각', '기호 번호', '기호', 'x(mm)', 'y(mm)', '크기(mm)',
                   '획 번호', '시도', '닿은 z(mm)', '펜 길이(mm)', '그리퍼 너비(mm)', '최대 힘(N)',
-                  '걸린 시간(s)', '결과', '오류']
+                  '걸린 시간(s)', '결과', '오류',
+                  '그릴 때 평균 힘(N)', '그릴 때 최소 힘(N)', '그릴 때 최대 힘(N)',
+                  '그릴 때 z 최저(mm)', '그릴 때 z 최고(mm)', '접촉 끊김(s)']
 
 
 def default_dir():
@@ -81,13 +84,15 @@ class MarkingLog:
         self.msg(f'재시도: {what} ({error})')
 
     def stroke(self, mark_i, mark, stroke_i, attempt, touch_z, max_force, secs, result,
-               error='', tip=None, width=None):
+               error='', tip=None, width=None, draw=None):
         if self.run is None:
             return
         self.strokes.append([self.run['run_id'], _now(), mark_i + 1, _symbol(mark.symbol),
                              round(mark.x_mm, 2), round(mark.y_mm, 2), round(mark.size_mm, 1),
                              stroke_i + 1, attempt, _r(touch_z), _r(tip), _r(width),
-                             _r(max_force), _r(secs), result, error])
+                             _r(max_force), _r(secs), result, error]
+                            + [_r((draw or {}).get(k)) for k in
+                               ('f_mean', 'f_min', 'f_max', 'z_min', 'z_max', 'lost_s')])
 
     def finish(self, marks, result, error=''):
         if self.run is None:
@@ -99,7 +104,9 @@ class MarkingLog:
                len(marks), len(drawn), len(marks) - len(drawn), r['retries'], result, error,
                _r(r.get('grip_width')), s.get('speed_pct'), s.get('draw_force_n'),
                s.get('draw_vel'),
-               s.get('draw_z_stiffness'), r['note']]
+               s.get('draw_z_stiffness')]
+        ins = r.get('insert') or {}
+        row += [_r(ins.get('xy')), _r(ins.get('dz')), _r(ins.get('f_max')), r['note']]
         self.msg(f'run 끝: {result} {error}')
         try:
             os.makedirs(self.dir, exist_ok=True)
@@ -124,9 +131,14 @@ class MarkingLog:
             self._csv('marking_strokes.csv', STROKE_COLUMNS, self.strokes)
             return
         path = os.path.join(self.dir, 'marking_log.xlsx')
-        if os.path.exists(path):
-            wb = openpyxl.load_workbook(path)
-        else:
+        wb = openpyxl.load_workbook(path) if os.path.exists(path) else None
+        if wb is not None:
+            heads = [[c.value for c in next(wb[n].iter_rows(max_row=1))]
+                     for n in ('runs', 'strokes')]
+            if heads != [RUN_COLUMNS, STROKE_COLUMNS]:      # columns changed: keep the old file
+                os.replace(path, _aside(path))
+                wb = None
+        if wb is None:
             wb = openpyxl.Workbook()
             wb.active.title = 'runs'
             wb['runs'].append(RUN_COLUMNS)
@@ -138,6 +150,10 @@ class MarkingLog:
 
     def _csv(self, name, columns, rows):
         path = os.path.join(self.dir, name)
+        if os.path.exists(path):
+            with open(path, encoding='utf-8-sig') as f:
+                if next(csv.reader(f), None) != columns:    # columns changed: keep the old file
+                    os.replace(path, _aside(path))
         new = not os.path.exists(path)
         # BOM only at the start of a new file, so Excel reads the Korean header
         with open(path, 'a', newline='', encoding='utf-8-sig' if new else 'utf-8') as f:
@@ -147,6 +163,12 @@ class MarkingLog:
             for row in rows:
                 w.writerow([v.strftime('%Y-%m-%d %H:%M:%S') if isinstance(v, datetime.datetime)
                             else v for v in row])
+
+
+def _aside(path):
+    """Name for an old log whose columns no longer match: name_old_YYYYmmdd_HHMMSS.ext."""
+    root, ext = os.path.splitext(path)
+    return f'{root}_old_{_now():%Y%m%d_%H%M%S}{ext}'
 
 
 def _r(v):
