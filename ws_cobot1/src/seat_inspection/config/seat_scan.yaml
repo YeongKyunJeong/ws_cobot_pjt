@@ -1,14 +1,15 @@
-seat_measurement:
+# Pass this file only to seat_measurement or inspection_node.
+/**:
   ros__parameters:
     execute: false
     robot_namespace: dsr01
     controller_name: dsr_controller2
-    start_pose: [335.0, -97.5, 374.0, 47.85, 179.97, -132.18]
+    start_pose: [335.0, -97.5, 374.2, 47.85, 179.97, -132.18]
     transfer_z_mm: 443.0
     count_x: 5
-    count_y: 5
+    count_y: 6
     spacing_x_mm: 60.0
-    spacing_y_mm: 60.0
+    spacing_y_mm: 48.0
     descent_depth_mm: 40.0
     max_force_n: 20.0
     output_dir: seat_test_results
@@ -20,6 +21,29 @@ seat_measurement:
     compliance_stiffness: [3000.0, 3000.0, 1500.0, 200.0, 200.0, 200.0]
     acceleration_mm_s2: 10.0
     contact_force_n: 2.0
+    target_force_n: 10.0
+    # Absolute path to JSON from python3 -m seat_inspection.stiffness --calibrate A B
+    stiffness_reference_file: ''  # Set a valid reference to enable CHECK9 after PRESS27.
+    # board_z_mm: set the taught BASE Z (mm) with the same TCP before publishing thickness
     max_compliance_depth_mm: 15.0
     depth_range_start_mm: 2.0
     depth_range_end_mm: 5.0
+
+    # inspection_node only. With execute enabled, choose exactly one mode.
+    pickup_only: false
+    pickup_to_start: false  # stop at point 1 before pressing
+    pickup_scan_return: false  # pick, inspect, release and stop 200 mm above holder
+    # Initial test limits (mm/s). Last 10 mm starts from a full stop.
+    return_descent_mm_s: 15.0
+    return_final_mm_s: 5.0
+    # Leave untaught parameters commented out. Poses are BASE [x,y,z,a,b,c].
+    # pickup_home_pose:
+    # BASE XYZ only. Verify home and active TCP before use. ABC comes from measured home.
+    indenter_pose: [471.19, 251.95, 49.42]
+    indenter_grip_width_mm: 5.0
+    # Controller guards, not calibrated loads: target < limit <= 2 N, travel <= 1 mm.
+    # seating_target_n:
+    # seating_limit_n:
+    # seating_travel_mm:
+    # seating_velocity_mm_s:
+    # seating_timeout_s:

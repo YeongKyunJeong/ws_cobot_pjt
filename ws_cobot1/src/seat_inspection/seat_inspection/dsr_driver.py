@@ -2,6 +2,7 @@
 
 import math
 from statistics import median
+from threading import Event
 from time import monotonic, sleep
 
 from dsr_msgs2.srv import (
@@ -15,6 +16,7 @@ from dsr_msgs2.srv import (
     TaskComplianceCtrl,
 )
 import rclpy
+from rclpy.callback_groups import ReentrantCallbackGroup
 
 
 SERVICES = {
@@ -34,15 +36,18 @@ class DsrDriver:
     """Issue monitored Cartesian moves in the robot base frame."""
 
     # 로봇 네임스페이스와 모드에 맞춰 필요한 ROS 서비스 클라이언트를 준비한다.
-    def __init__(self, node, settings):
+    def __init__(self, node, settings, *, check_interrupt=None):
         self.node = node
         self.settings = settings
+        self.check_interrupt = check_interrupt
+        self.client_group = ReentrantCallbackGroup()
         namespace = settings['robot_namespace'].strip('/')
         controller = settings['controller_name'].strip('/')
         prefix = '/'.join(part for part in (namespace, controller) if part)
         self.service_prefix = f'/{prefix}/' if prefix else '/'
         self.clients = {
-            path: node.create_client(service, self.service_prefix + path)
+            path: node.create_client(service, self.service_prefix + path,
+                                     callback_group=self.client_group)
             for path, service in SERVICES.items()
             if path != 'motion/move_home' or not settings['force_test']
         }
@@ -58,14 +63,21 @@ class DsrDriver:
     # 서비스 요청을 전송하고 제한 시간 안에 성공 응답이 왔는지 확인한다.
     def request(self, path, *, timeout_sec=None, **fields):
         """Call a service with a bounded wait and require a successful response."""
+        # Never block stop and compliance cleanup on a cancellation request.
+        cleanup = ('motion/move_stop', 'force/release_compliance_ctrl')
+        if self.check_interrupt and path not in cleanup:
+            self.check_interrupt()
         request = SERVICES[path].Request(**fields)
         future = self.clients[path].call_async(request)
         try:
-            rclpy.spin_until_future_complete(
-                self.node, future, timeout_sec=(
-                    self.settings['service_timeout_s'] if timeout_sec is None else timeout_sec
-                ),
-            )
+            timeout = self.settings['service_timeout_s'] if timeout_sec is None else timeout_sec
+            if self.node.executor is None:
+                rclpy.spin_until_future_complete(self.node, future, timeout_sec=timeout)
+            else:
+                # When an executor already owns the node, run scans in a worker thread.
+                done = Event()
+                future.add_done_callback(lambda _: done.set())
+                done.wait(timeout)
         finally:
             if not future.done():
                 future.cancel()
@@ -124,7 +136,8 @@ class DsrDriver:
                 ('move above scan start', above_start + current[3:]),
                 ('align tool', above_start + target[3:]),
             ])
-        stage_name = 'return across grid at clearance' if grid_hover is not None else 'move to scan start'
+        stage_name = ('return across grid at clearance' if grid_hover is not None
+                      else 'move to scan start')
         waypoints.append((stage_name, target))
         zero = median(self.force_z() for _ in range(3))
 
@@ -148,9 +161,13 @@ class DsrDriver:
             raise
 
     # 비동기 직선 이동 중 측정 콜백을 실행하고 목표 도달, 조기 정지, 시간 초과를 판정한다.
-    def move(self, target, *, probe=False, monitor, stop_when=None):
+    def move(self, target, *, probe=False, monitor, stop_when=None, speed_limit=None):
         """Monitor a linear move and optionally request a soft stop on contact."""
         velocity = self.settings['probe_velocity_mm_s' if probe else 'travel_velocity_mm_s']
+        if speed_limit is not None:
+            if not math.isfinite(speed_limit) or speed_limit <= 0:
+                raise ValueError('Invalid motion speed limit')
+            velocity = min(velocity, speed_limit)
         acceleration = self.settings['acceleration_mm_s2']
         if not probe:
             acceleration = self.settings.get('travel_acceleration_mm_s2') or acceleration
@@ -180,7 +197,12 @@ class DsrDriver:
             status = self.request('motion/check_motion').status
             if status == 0:
                 actual = self.position()
-                if stopped_early or pose_matches(actual, target):
+                # Sub-millimetre seating strokes can be inside the ordinary 1 mm
+                # pose tolerance even before the asynchronous move starts.
+                arrived = pose_matches(actual, target)
+                if speed_limit is not None and not saw_motion:
+                    arrived = arrived and math.dist(actual[:3], target[:3]) < distance * 0.1
+                if stopped_early or arrived:
                     monitor()
                     return
                 if saw_motion:

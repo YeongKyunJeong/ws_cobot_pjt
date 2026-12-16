@@ -25,31 +25,37 @@ def compliance_at_depths(samples, start, end):
     return (end - start) / (last - first)
 
 
-# 한 지점에서 기준 힘을 잡고 순응 하강하며 접촉 및 10 N 높이를 기록한 뒤 이동 높이로 복귀한다.
+class ForceLimitError(RuntimeError):
+    """A measurement exceeded its permitted force (EX-06)."""
+
+
+# 한 지점에서 기준 힘을 잡고 순응 하강하며 접촉 및 목표 힘 높이를 기록한 뒤 이동 높이로 복귀한다.
 def measure_point(driver, settings, point, scan_zero, hover):
     """Measure contact and loading, then return to the approach height."""
     pose = point['target_pose']
     floor_z = pose[2] - settings['descent_depth_mm']
+    target_force = settings['target_force_n']
     maximum_force = settings['max_force_n']
 
     # 현재 BASE Z 힘을 읽고 스캔 시작 기준 대비 과부하를 검사한다.
     def check_force():
         raw = driver.force_z()
         if abs(raw - scan_zero) >= maximum_force:
-            raise RuntimeError('Scan force limit reached')
+            raise ForceLimitError('Scan force limit reached')
         return raw
 
     samples = point['samples'] = []
-    point.update(status='IN_PROGRESS', contact_height_mm=None, height_at_10n_mm=None,
+    point.update(status='IN_PROGRESS', ok=False, contact_z_mm=None, depth_mm=None,
+                 force_n=None, contact_base_z_mm=None, read_base_z_mm=None,
                  compliance_mm_per_n=None)
     driver.move(pose, monitor=check_force)
     zero = median(check_force() for _ in range(3))
     point['baseline_fz_n'] = zero
 
-    # 순응제어 전환 중 측정 하강 전에 이미 10 N에 도달했는지 검사한다.
+    # 순응제어 전환 중 측정 하강 전에 이미 목표 힘에 도달했는지 검사한다.
     def check_transition():
-        if abs(check_force() - zero) >= 10.0:
-            raise RuntimeError('10 N reached before the measurement stroke')
+        if abs(check_force() - zero) >= target_force:
+            raise RuntimeError('Target force reached before the measurement stroke')
 
     driver.enable_compliance(check_transition)
     started = monotonic()
@@ -57,41 +63,47 @@ def measure_point(driver, settings, point, scan_zero, hover):
     depth_limit = floor_z
     limit_reached = False
 
-    # 하강 샘플을 수집하고 첫 접촉, 10 N 통과 높이, 허용 압축 깊이를 갱신한다.
+    # 하강 샘플을 수집하고 첫 접촉, 목표 힘 통과 높이, 허용 압축 깊이를 갱신한다.
     def record_loading():
         nonlocal contact_index, depth_limit, limit_reached
         raw = check_force()
         z = driver.position()[2]
         force = abs(raw - zero)
         if z > pose[2]:
-            if force >= 10.0:
-                raise RuntimeError('10 N reached above measurement start height')
+            if force >= target_force:
+                raise RuntimeError('Target force reached above measurement start height')
             return
         previous = samples[-1] if samples else None
-        sample = dict(time_s=monotonic() - started, z_mm=z, force_z_raw_n=raw,
-                      force_n=force, phase='approach', depth_mm=0.0)
+        sample = {'time_s': monotonic() - started, 'z_mm': z, 'force_z_raw_n': raw,
+                  'force_n': force, 'phase': 'approach', 'depth_mm': 0.0}
         samples.append(sample)
         if force >= maximum_force:
-            raise RuntimeError('Point force limit reached')
+            raise ForceLimitError('Point force limit reached')
 
-        if point['contact_height_mm'] is None:
+        if point['contact_base_z_mm'] is None:
             if force < settings['contact_force_n']:
                 contact_index = None
             else:
                 if contact_index is None:
                     contact_index = len(samples) - 1
-                if contact_index < len(samples) - 1 or force >= 10.0:
+                if contact_index < len(samples) - 1 or force >= target_force:
                     contact_z = samples[contact_index]['z_mm']
-                    point['contact_height_mm'] = contact_z
+                    point['contact_base_z_mm'] = contact_z
+                    board_z = settings['board_z_mm']
+                    if board_z is not None:
+                        point['contact_z_mm'] = contact_z - board_z
                     depth_limit = max(floor_z, contact_z - settings['max_compliance_depth_mm'])
-        if point['contact_height_mm'] is not None:
-            sample.update(phase='compression', depth_mm=point['contact_height_mm'] - z)
-        if point['height_at_10n_mm'] is None and force >= 10.0:
+        if point['contact_base_z_mm'] is not None:
+            sample.update(phase='compression', depth_mm=point['contact_base_z_mm'] - z)
+        if point['read_base_z_mm'] is None and force >= target_force:
             crossing_z = z
-            if previous is not None and previous['force_n'] < 10.0:
-                fraction = (10.0 - previous['force_n']) / (force - previous['force_n'])
+            if previous is not None and previous['force_n'] < target_force:
+                fraction = (target_force - previous['force_n']) / (force - previous['force_n'])
                 crossing_z = previous['z_mm'] + fraction * (z - previous['z_mm'])
-            point['height_at_10n_mm'] = crossing_z
+            point['read_base_z_mm'] = crossing_z
+            # The interpolated height and force describe the same threshold crossing.
+            point['force_n'] = target_force
+            point['depth_mm'] = point['contact_base_z_mm'] - crossing_z
 
         # Stop on measured depth, including the contact-relative compression limit.
         if z <= depth_limit + 0.1:
@@ -104,21 +116,27 @@ def measure_point(driver, settings, point, scan_zero, hover):
     target[2] = floor_z
     driver.move(
         target, probe=True, monitor=record_loading,
-        stop_when=lambda: point['height_at_10n_mm'] is not None or limit_reached,
+        stop_when=lambda: point['read_base_z_mm'] is not None or limit_reached,
     )
     driver.disable_compliance()
-    if point['height_at_10n_mm'] is not None:
-        point['status'] = 'OK'
+    if point['read_base_z_mm'] is not None:
+        point['status'] = 'OK' if point['depth_mm'] > 0 else 'INVALID_DEPTH'
     elif limit_reached:
-        point['status'] = 'NO_CONTACT' if point['contact_height_mm'] is None else 'NO_10N'
+        point['status'] = ('NO_CONTACT' if point['contact_base_z_mm'] is None
+                           else 'TARGET_NOT_REACHED')
     else:
-        raise RuntimeError('Probe stopped before reaching 10 N or the measured depth limit')
-    if point['contact_height_mm'] is not None:
+        raise RuntimeError('Probe stopped before target force or depth limit')
+    if point['contact_base_z_mm'] is not None:
         point['compliance_mm_per_n'] = compliance_at_depths(
-            samples[contact_index:], settings['depth_range_start_mm'], settings['depth_range_end_mm'],
+            samples[contact_index:],
+            settings['depth_range_start_mm'], settings['depth_range_end_mm'],
         )
 
+    if point['contact_z_mm'] is not None and point['contact_z_mm'] <= 0:
+        point['status'] = 'INVALID_HEIGHT'
     driver.move(hover, monitor=check_force)
+    point['ok'] = point['status'] == 'OK'
+    return point
 
 
 # 지정 깊이까지 한 번 하강해 힘 변화량의 최댓값과 끝점 값을 기록하고 복귀한다.
@@ -136,8 +154,8 @@ def measure_force_test(driver, settings, point, zero):
         raw = driver.force_z()
         z = driver.position()[2]
         delta = abs(raw - zero)
-        samples.append(dict(time_s=monotonic() - started, z_mm=z,
-                            depth_mm=start[2] - z, force_z_raw_n=raw, force_n=delta))
+        samples.append({'time_s': monotonic() - started, 'z_mm': z, 'depth_mm': start[2] - z,
+                        'force_z_raw_n': raw, 'force_n': delta})
         point['peak_delta_fz_n'] = max(point['peak_delta_fz_n'], delta)
         if delta >= settings['max_force_n']:
             raise RuntimeError(f'Force test stopped at Z={z:.2f} mm, ΔFz={delta:.2f} N')

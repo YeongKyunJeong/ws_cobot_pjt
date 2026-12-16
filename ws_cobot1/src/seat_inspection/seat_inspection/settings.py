@@ -2,14 +2,16 @@
 
 import math
 
+from rclpy.parameter import Parameter
+
 
 DEFAULTS = {
-    'start_pose': [335.0, -97.5, 374.0, 47.85, 179.97, -132.18],
+    'start_pose': [335.0, -97.5, 374.2, 47.85, 179.97, -132.18],
     'transfer_z_mm': 443.0,
     'count_x': 5,
-    'count_y': 5,
+    'count_y': 6,
     'spacing_x_mm': 60.0,
-    'spacing_y_mm': 60.0,
+    'spacing_y_mm': 48.0,
     'execute': False,
     'force_test': False,
     'robot_namespace': 'dsr01',
@@ -17,7 +19,10 @@ DEFAULTS = {
     'output_dir': 'seat_test_results',
     'descent_depth_mm': 40.0,
     'max_compliance_depth_mm': 0.0,
-    'contact_force_n': 0.0,
+    'contact_force_n': 2.0,
+    'target_force_n': 10.0,
+    'stiffness_reference_file': '',
+    'board_z_mm': Parameter.Type.DOUBLE,
     'max_force_n': 20.0,
     'travel_velocity_mm_s': 0.0,
     'travel_acceleration_mm_s2': 0.0,
@@ -41,6 +46,9 @@ def read_settings(node):
     pose = settings['start_pose']
     if len(pose) != 6 or not all(map(math.isfinite, pose)):
         raise ValueError('start_pose must contain six finite values (mm and degrees)')
+    board_z = settings['board_z_mm']
+    if board_z is not None and (not math.isfinite(board_z) or board_z >= pose[2]):
+        raise ValueError('board_z_mm must be finite and below the measurement start')
     if settings['force_test']:
         settings.update(count_x=1, count_y=1, descent_depth_mm=10.0)
     for axis in ('x', 'y'):
@@ -64,8 +72,8 @@ def read_settings(node):
             return settings
         for name in ('max_compliance_depth_mm', 'contact_force_n'):
             require_positive(settings, name)
-        if not settings['contact_force_n'] < 10.0 < settings['max_force_n']:
-            raise ValueError('Require contact_force_n < 10 N < max_force_n')
+        if not settings['contact_force_n'] < settings['target_force_n'] < settings['max_force_n']:
+            raise ValueError('Require contact_force_n < target_force_n < max_force_n')
         start = settings['depth_range_start_mm']
         end = settings['depth_range_end_mm']
         if not 0.0 <= start < end <= settings['max_compliance_depth_mm']:
