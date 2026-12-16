@@ -49,12 +49,13 @@ def measure_point(driver, settings, point, scan_zero, hover):
     pose = point['target_pose']
     floor_z = pose[2] - settings['descent_depth_mm']
     target_force = settings['target_force_n']
-    maximum_force = settings['max_force_n']
+    maximum_force = settings['probe_max_force_n']
 
     # 현재 BASE Z 힘을 읽고 스캔 시작 기준 대비 과부하를 검사한다.
-    def check_force():
+    def check_force(*, loading=False):
         raw = driver.force_z()
-        if abs(raw - scan_zero) >= maximum_force:
+        limit = maximum_force if loading else settings['max_force_n']
+        if abs(raw - scan_zero) >= limit:
             raise ForceLimitError('Scan force limit reached')
         return raw
 
@@ -65,7 +66,7 @@ def measure_point(driver, settings, point, scan_zero, hover):
     # Pre-transition readings protect the transition only, not the contact calculation.
     before = float(median(check_force() for _ in range(3)))
     point.update(pre_compliance_fz_n=before, scan_reference_fz_n=float(scan_zero),
-                 baseline_samples=[], baseline_method='post_compliance_median')
+                 baseline_method='command_fallback')
 
     def check_transition():
         raw = check_force()
@@ -74,34 +75,69 @@ def measure_point(driver, settings, point, scan_zero, hover):
         return raw
 
     driver.enable_compliance(check_transition)
-    # 각 지점의 하강 직전 무접촉 Fz를 영점으로 고정한다.
-    baseline = point['baseline_samples']
-    for index in range(settings['baseline_samples']):
-        if index:
-            sleep(settings['baseline_interval_s'])
-        baseline.append(float(check_transition()))
-    zero = median(baseline)
-    point['baseline_fz_n'] = zero
-    started = monotonic()
+    sleep(settings['probe_start_delay_s'])
+
+    stream = driver.probe_stream
+    point['sample_source'] = stream.topic
+
+    # Use the same RT snapshot for the command reference and the starting Z.
+    def start_loading(start):
+        nonlocal started
+        stamp, start_z, zero = stream.read(fresh=True)
+        if abs(zero - scan_zero) >= settings['max_force_n']:
+            raise ForceLimitError('Scan force limit reached before descent')
+        if abs(zero - before) >= target_force:
+            raise RuntimeError('Target force reached before the measurement stroke')
+        point['command_fz_n'] = point['baseline_fz_n'] = zero
+        point['baseline_z_mm'] = start_z
+        samples.append({'time_s': 0.0, 'force_time_s': 0.0, 'z_mm': start_z,
+                        'rt_time_stamp': stamp, 'processed_s': 0.0,
+                        'force_z_raw_n': zero, 'force_n': 0.0,
+                        'phase': 'command', 'depth_mm': 0.0})
+        if min(start[2], start_z) <= floor_z + 0.1:
+            raise RuntimeError('Already at measurement depth limit before descent')
+        started = monotonic()
+
+    started = None
+    seeking_descent = True
     contact_index = None
     depth_limit = floor_z
     limit_reached = False
 
     # 하강 샘플을 수집하고 첫 접촉, 목표 힘 통과 높이, 허용 압축 깊이를 갱신한다.
     def record_loading():
-        nonlocal contact_index, depth_limit, limit_reached
-        raw = check_force()
-        z = driver.position()[2]
-        force = abs(raw - zero)
-        if z > pose[2]:
-            if force >= target_force:
-                raise RuntimeError('Target force reached above measurement start height')
-            return
-        sample = {'time_s': monotonic() - started, 'z_mm': z, 'force_z_raw_n': raw,
-                  'force_n': force, 'phase': 'approach', 'depth_mm': 0.0}
+        nonlocal contact_index, depth_limit, limit_reached, seeking_descent
+        stamp, z, raw = stream.read()
+        received_s = monotonic() - started
+        force_time = stamp - samples[0]['rt_time_stamp']
+        command_delta = abs(raw - point['command_fz_n'])
+        # Confirm two falling Z readings, then use the FIRST one, not the confirmation.
+        # Never zero against a sample already below the known free-space height.
+        if seeking_descent and len(samples) >= 2:
+            prior, first = samples[-2:]
+            if prior['z_mm'] > first['z_mm'] > z and first['z_mm'] >= pose[2]:
+                seeking_descent = False
+                point.update(baseline_method='first_descending_fz',
+                             baseline_fz_n=first['force_z_raw_n'], baseline_z_mm=first['z_mm'],
+                             baseline_time_s=first['time_s'])
+                first.update(phase='descent_start', force_n=0.0)
+        if z <= pose[2]:
+            seeking_descent = False
+        force = abs(raw - point['baseline_fz_n'])
+        sample = {'time_s': force_time, 'force_time_s': force_time, 'rt_time_stamp': stamp,
+                  'processed_s': received_s, 'z_mm': z, 'force_z_raw_n': raw, 'force_n': force,
+                  'phase': 'approach', 'depth_mm': 0.0}
         samples.append(sample)
-        if force >= maximum_force:
+        if abs(raw - scan_zero) >= maximum_force:
+            raise ForceLimitError('Scan force limit reached')
+        if max(force, command_delta) >= maximum_force:
             raise ForceLimitError('Point force limit reached')
+        if z > pose[2]:
+            sample['phase'] = 'above_start'
+            if max(force, command_delta) >= target_force:
+                raise RuntimeError('Target force reached above measurement start height')
+            contact_index = None
+            return
 
         if point['contact_base_z_mm'] is None:
             if force < settings['contact_force_n']:
@@ -112,7 +148,7 @@ def measure_point(driver, settings, point, scan_zero, hover):
                 if contact_index < len(samples) - 1 or force >= target_force:
                     contact_z = crossing_height(
                         samples, contact_index, settings['contact_force_n'])
-                    if contact_z is None:
+                    if contact_z is None or contact_z > pose[2]:
                         raise RuntimeError('Missing sample below contact force at stroke start')
                     first = samples[contact_index]
                     first.update(phase='compression', depth_mm=contact_z - first['z_mm'])
@@ -142,7 +178,7 @@ def measure_point(driver, settings, point, scan_zero, hover):
     target = driver.position()
     target[2] = floor_z
     driver.move(
-        target, probe=True, monitor=record_loading,
+        target, probe=True, monitor=record_loading, on_probe_start=start_loading,
         stop_when=lambda: point['read_base_z_mm'] is not None or limit_reached,
     )
     driver.disable_compliance()
@@ -163,7 +199,20 @@ def measure_point(driver, settings, point, scan_zero, hover):
 
     if point['contact_z_mm'] is not None and point['contact_z_mm'] <= 0:
         point['status'] = 'INVALID_HEIGHT'
-    driver.move(hover, monitor=check_force)
+    # Initial release can still carry the full probe load. Restore the transfer
+    # limit as soon as the cushion unloads and before any lateral travel.
+    loaded = True
+
+    def monitor_release():
+        nonlocal loaded
+        raw = check_force(loading=loaded)
+        if abs(raw - point['baseline_fz_n']) >= maximum_force:
+            raise ForceLimitError('Point force limit reached during unloading')
+        if abs(raw - scan_zero) < settings['max_force_n']:
+            loaded = False
+
+    driver.move(hover, monitor=monitor_release)
+    check_force()
     point['ok'] = point['status'] == 'OK'
     return point
 

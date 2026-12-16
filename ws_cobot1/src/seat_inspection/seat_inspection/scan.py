@@ -155,7 +155,7 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None):
         if after_scan is not None:
             last = (result.get('check9_points') or points)[-1]
             after_scan(last['target_pose'].copy())
-        elif not settings['force_test']:
+        elif not settings['force_test'] and not settings.get('gripper_scan'):
             try:
                 driver.return_to_user_home()
             except (Exception, KeyboardInterrupt):

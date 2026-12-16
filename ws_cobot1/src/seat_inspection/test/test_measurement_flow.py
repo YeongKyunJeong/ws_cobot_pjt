@@ -16,10 +16,19 @@ from seat_interfaces.msg import MeasurePoint
 import yaml
 
 
-def config(**overrides):
+@pytest.fixture(autouse=True)
+def skip_probe_delay(monkeypatch):
+    monkeypatch.setattr('seat_inspection.measurement.sleep', lambda _: None)
+
+
+def config(*, use_yaml=False, **overrides):
     path = Path(__file__).resolve().parents[1] / 'config' / 'seat_scan.yaml'
     params = yaml.safe_load(path.read_text())['/**']['ros__parameters']
     params.update(execute=True, board_z_mm=100.0)
+    if not use_yaml:
+        # Retain the original 2–10 N fixtures as coverage for historical settings.
+        params.update(contact_force_n=2., target_force_n=10., probe_max_force_n=20.,
+                      max_compliance_depth_mm=15., descent_depth_mm=40.)
     params.update(overrides)
 
     def declare(name, default):
@@ -35,6 +44,12 @@ class FakeDriver:
         self.samples = samples
         self.force = 0.
         self.homed = self.aborted = False
+        self.stamp = 0.
+        self.probe_stream = SimpleNamespace(topic='/rt_topic/seat_probe', read=self.read_rt)
+
+    def read_rt(self, *, fresh=False):
+        self.stamp += .01
+        return self.stamp, self.pose[2], self.force_z()
 
     def wait_until_ready(self):
         pass
@@ -48,12 +63,14 @@ class FakeDriver:
     def position(self):
         return self.pose.copy()
 
-    def move(self, target, *, monitor, probe=False, stop_when=None):
+    def move(self, target, *, monitor, probe=False, stop_when=None, on_probe_start=None):
         if not probe:
             self.pose = target.copy()
             self.force = 0.
             monitor()
             return
+        if on_probe_start:
+            on_probe_start(self.position())
         for self.pose[2], self.force in self.samples:
             monitor()
             if stop_when():
@@ -289,8 +306,7 @@ def test_horizontal_transfer_at_measurement_height():
             assert before[2] < after[2] and before[:2] == after[:2]
 
 
-def test_zero_is_local_to_each_point_after_compliance(monkeypatch):
-    monkeypatch.setattr('seat_inspection.measurement.sleep', lambda _: None)
+def test_zero_is_local_to_each_point_after_compliance():
     settings = config()
     points = measurement_points(settings)[:2]
     driver = FakeDriver()
@@ -319,16 +335,126 @@ def test_interpolate_both_crossings_after_false_contact():
                          (159., 3.), (153., 9.), (152., 11.)])
     assert run_scan(driver, settings, [point])
     assert point['contact_base_z_mm'] == 160.5
-    assert point['samples'][3]['depth_mm'] == 0.5
+    assert point['samples'][4]['depth_mm'] == 0.5
     assert point['read_base_z_mm'] == 152.5
     assert point['depth_mm'] == 8.
     assert to_measure_point(point).contact_z_mm == 60.5
 
 
-def test_no_extrapolation_when_first_reading_already_above_contact():
+def test_no_extrapolation_when_crossing_above_start():
     settings = config()
     point = measurement_points(settings)[0]
-    driver = FakeDriver([(160., 2.3), (159., 3.)])
+    driver = FakeDriver([(175., 2.3), (174., 2.4), (173., 3.)])
     with pytest.raises(RuntimeError, match='Missing sample below contact'):
         run_scan(driver, settings, [point])
     assert driver.aborted and not point['ok']
+
+
+def test_point_five_uses_first_descent_and_never_rezeros():
+    settings = config()
+    point = measurement_points(settings)[4]
+    driver = FakeDriver([(176., 4.6), (175.8, 4.6), (175.6, 4.6), (175., 4.6),
+                         (174., 4.6), (161., 6.1), (160., 7.1), (153., 14.1), (152., 15.1)])
+    driver.force = 5.1
+    reads = []
+
+    def enable(monitor):
+        driver.force = 3.117
+        monitor()
+        driver.pose[2] = 176.218
+        driver.force = 3.555
+        driver.force_z = lambda: reads.append(driver.force) or driver.force
+
+    driver.enable_compliance = enable
+    assert run_scan(driver, settings, [point])
+    assert reads[:2] == [3.555, 4.6]
+    assert point['command_fz_n'] == 3.555
+    assert point['baseline_fz_n'] == 4.6
+    assert point['baseline_z_mm'] == 176.
+    assert point['samples'][1]['phase'] == 'descent_start'
+    for sample in point['samples'][1:]:
+        assert sample['force_n'] == abs(sample['force_z_raw_n'] - 4.6)
+    assert point['depth_mm'] == pytest.approx(8.)
+
+
+def test_wait_then_take_last_force_once_per_point(monkeypatch):
+    settings = config()
+    driver = FakeDriver()
+    points = measurement_points(settings)[:2]
+    events = []
+
+    def enable(monitor):
+        driver.force = 2.
+        monitor()
+        events.append('compliance')
+
+    def wait(seconds):
+        events.append(seconds)
+        driver.force = 4.5
+        driver.samples = [(160., 6.5), (158., 8.5), (154., 12.5), (150., 16.5)]
+
+    driver.enable_compliance = enable
+    monkeypatch.setattr('seat_inspection.measurement.sleep', wait)
+    assert run_scan(driver, settings, points)
+    assert events == ['compliance', 1., 'compliance', 1.]
+    for point in points:
+        assert point['baseline_fz_n'] == 4.5
+        assert point['samples'][0]['force_n'] == 0.
+        assert point['depth_mm'] == 8.
+
+
+def test_initial_rise_then_actual_descent():
+    settings = config()
+    point = measurement_points(settings)[0]
+    # Observed startup followed by synthetic compression samples.
+    driver = FakeDriver([(176.081, 3.139), (176.136, 3.141), (176.124, 4.574),
+                         (176.049, 4.574), (175.891, 5.259), (174.686, 5.497),
+                         (174.495, 5.443), (170., 6.074), (169., 7.074),
+                         (162., 14.074), (161., 15.074)])
+    driver.force = 3.139
+
+    def enable(monitor):
+        driver.pose[2] = 176.072
+        monitor()
+
+    driver.enable_compliance = enable
+    assert run_scan(driver, settings, [point])
+    assert point['baseline_z_mm'] == 176.124
+    assert point['baseline_fz_n'] == 4.574
+    assert point['samples'][6]['force_n'] == pytest.approx(.923)
+    assert point['depth_mm'] == pytest.approx(8.)
+
+
+def test_yaml_probe_thresholds_and_message():
+    from seat_inspection.stiffness import point_stiffness
+    settings = config(use_yaml=True)
+    point = measurement_points(settings)[0]
+    driver = FakeDriver([(166., 7.), (164., 9.), (149., 24.), (147., 26.)])
+    assert run_scan(driver, settings, [point])
+    assert (point['contact_base_z_mm'], point['read_base_z_mm']) == (165., 148.)
+    msg = to_measure_point(point)
+    assert (msg.depth_mm, msg.force_n) == (17., 25.)
+    assert point_stiffness(point, settings['contact_force_n'])[0] == 1.
+
+
+def test_yaml_probe_stop_separate_from_transfer():
+    settings = config(use_yaml=True)
+    assert settings['max_force_n'] == 20.
+    assert settings['probe_max_force_n'] == 30.
+    driver = FakeDriver([(166., 7.), (164., 9.), (158., 30.)])
+    with pytest.raises(ForceLimitError):
+        run_scan(driver, settings, measurement_points(settings))
+    assert driver.aborted
+
+
+@pytest.mark.parametrize('contact_z,stop_z', [(165., 135.), (135., 109.7)])
+def test_yaml_first_depth_limit_wins(contact_z, stop_z):
+    settings = config(use_yaml=True)
+    assert settings['max_compliance_depth_mm'] == 30.
+    assert settings['descent_depth_mm'] == 65.
+    point = measurement_points(settings)[0]
+    driver = FakeDriver([(contact_z, 8.), (contact_z - 1., 9.), (stop_z, 14.),
+                         (stop_z - 1., 15.)])
+    assert not run_scan(driver, settings, [point])
+    assert point['status'] == 'TARGET_NOT_REACHED'
+    assert point['samples'][-1]['z_mm'] == stop_z
