@@ -42,7 +42,7 @@ class FakeRobot:
     DR_HOME_TARGET_USER = 1
     DR_BASE = 0
     ROBOT_MODE_AUTONOMOUS = 1
-    HOME = [367.0, 6.0, 520.0, 0.0, 180.0, 0.0]          # fkin of J3 = J5 = 90
+    HOME = [368.0, 6.2, 217.0, 45.0, 180.0, 45.0]        # fkin of J3 = J5 = 90 (TCP 208)
 
     def __init__(self, pen=True):
         self.pos = list(self.HOME)
@@ -89,6 +89,12 @@ class FakeRobot:
         self.vels.append(vel)
         self.target = list(p)
         return 0
+
+    def get_current_solution_space(self):
+        return 2
+
+    def amovejx(self, p, vel=None, acc=None, sol=None):
+        return self.amovel(p, vel=vel, acc=acc)
 
     def amovec(self, p1, p2, vel=None, acc=None, angle=None):
         self.draw_vels.append(vel)
@@ -218,6 +224,8 @@ def test_turns_only_in_the_air_and_holder_moves_are_vertical():
     robot = FakeRobot()
     make(robot).run([mark(Mark.X)])
     for a, b in robot.moves:
+        if robot.HOME in (a, b):          # joint moves out of / back to home may turn
+            continue
         if any(abs(p - q) > 0.05 for p, q in zip(a[3:], b[3:])):     # angle changes
             assert a[2] >= SAFE_Z - 0.1 and b[2] >= SAFE_Z - 0.1
         if math.dist(b[:3], PEN) < 1 or math.dist(a[:3], PEN) < 1:   # into / out of the holder
@@ -327,3 +335,12 @@ def test_virtual_touch_draws_without_a_sheet():
     robot.get_tool_force = lambda: [0.0] * 6         # emulator: no contact force
     marks, tip, ok = make(robot, virtual_touch=True).run([mark(Mark.O)])
     assert ok and marks[0].drawn == Mark.OK and tip == 55.0
+
+
+def test_empty_hand_stays_low_at_the_holder():
+    robot = FakeRobot()
+    make(robot).run([mark(Mark.O)])
+    from seat_motion.marking import SETTINGS as S
+    clear = S['free_z']
+    first, last = robot.moves[0][1], robot.moves[-2][1]          # out of home / before home
+    assert abs(first[2] - clear) < 0.1 and abs(last[2] - clear) < 0.1

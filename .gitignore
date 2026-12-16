@@ -236,3 +236,6 @@ log/
 
 # LibreOffice lock files
 .~lock.*#
+
+# Marking experiment records are kept for troubleshooting
+!ws_cobot1/src/seat_motion/experiment/marking_result/*.log

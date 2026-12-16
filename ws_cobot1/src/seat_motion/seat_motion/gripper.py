@@ -75,13 +75,15 @@ def virtual_command(width_mm):
 class Gripper:
     """Open or close the RG2 to a width in mm. Force is fixed at 40 N."""
 
-    def __init__(self, node, *, virtual=False, timeout_s=3.0, settle_s=1.0,
+    def __init__(self, node, *, virtual=False, timeout_s=3.0, settle_s=1.0, stall_s=0.3,
                  service='/onrobot/sendCommand', status_topic='/onrobot_joint_states',
                  callback_group=None):
         self._node = node
         self._virtual = virtual
         self._timeout_s = timeout_s
         self._settle_s = settle_s     # wait this long if no status arrives
+        self._stall_s = stall_s       # fingers still this long = stopped on an object
+        self._moved_t = 0.0           # last time the measured width changed
         self._cli = node.create_client(SetCommand, service, callback_group=callback_group)
         self._busy = None             # None until the first status message
         self._width = None            # measured width in mm (real driver only)
@@ -130,9 +132,13 @@ class Gripper:
     def _on_status(self, msg):
         with self._lock:
             self._busy = any(abs(e) > 1e-6 for e in msg.effort)
+            now = time.monotonic()
             if msg.position:
-                self._width = joint_to_width_mm(msg.position[0])
-            self._status_t = time.monotonic()
+                w = joint_to_width_mm(msg.position[0])
+                if self._width is None or abs(w - self._width) > 0.2:
+                    self._moved_t = now
+                self._width = w
+            self._status_t = now
 
     def _wait_stopped(self, sent):
         """Wait until the driver reports the fingers are no longer moving."""
@@ -143,11 +149,16 @@ class Gripper:
         while time.monotonic() < deadline:
             time.sleep(0.02)
             with self._lock:
-                busy, t = self._busy, self._status_t
+                busy, t, moved = self._busy, self._status_t, self._moved_t
+            now = time.monotonic()
             if busy is None or t < sent:
-                if time.monotonic() - sent > self._settle_s and busy is None:
+                if now - sent > self._settle_s and busy is None:
                     return            # no status topic: fixed wait only
                 continue
-            if not busy and time.monotonic() >= min_t:
+            if now < min_t:
+                continue
+            # Holding an object (the pen) the RG2 stays "busy" short of the
+            # target width, so fingers that stopped moving also count.
+            if not busy or now - max(moved, sent) >= self._stall_s + 0.3:
                 return
         raise GripperError('그리퍼가 시간 안에 멈추지 않음')
