@@ -12,7 +12,6 @@ from seat_interfaces.action import Unload
 from seat_interfaces.msg import CellState, InspectionResult
 from std_srvs.srv import Trigger
 
-from ..gripper import Gripper
 from ..motion_server_VR19 import HOME_JOINTS, RG2, check_joint_step, pose_error
 from .path import POINTS, pass_plan
 
@@ -62,7 +61,7 @@ def validate(node):
 
 
 class DirectGripper:
-    """Standalone RG2 control using the VR19 connection and status checks."""
+    """Direct RG2 control using the VR19 connection and status checks."""
 
     def __init__(self, node):
         self.node = node
@@ -85,18 +84,11 @@ class UnloadServer:
     def __init__(self, node):
         self.node = node
         self.cell = None
-        self.enabled = node.declare_parameter('enable_unload', False).value
         group = ReentrantCallbackGroup()
         node.create_service(Trigger, '~/check_unload', self.check, callback_group=group)
-        self.standalone = node.declare_parameter('standalone_unload', False).value
-        if self.standalone and self.enabled:
-            raise ValueError('단독 배출과 통합 배출을 동시에 활성화할 수 없습니다.')
-        if self.standalone:
-            node.create_service(Trigger, '~/unload_pass', self.unload_pass, callback_group=group)
         node.create_subscription(CellState, '/cell/state', self.update, qos_profile_sensor_data,
                                  callback_group=group)
-        self.gripper = (DirectGripper(node) if self.standalone else
-                        Gripper(node, callback_group=group))
+        self.gripper = DirectGripper(node)
         self.action = ActionServer(
             node, Unload, '/motion/unload', self.execute, callback_group=group,
             goal_callback=self.goal, cancel_callback=lambda _: CancelResponse.ACCEPT)
@@ -105,9 +97,9 @@ class UnloadServer:
         self.cell = (monotonic(), msg)
 
     def goal(self, request):
-        if (not self.enabled or self.node.uncertain or self.node.busy.locked()
+        if (self.node.uncertain or self.node.busy.locked()
                 or request.grade != InspectionResult.PASS):
-            self.node.get_logger().warning('배출 거부: enable_unload, PASS, 로봇 상태 확인')
+            self.node.get_logger().warning('배출 거부: PASS, 로봇 상태 확인')
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
 
@@ -125,17 +117,8 @@ class UnloadServer:
             self.node.busy.release()
         return response
 
-    def unload_pass(self, _, response):
-        return self.execute(None, response)
-
     def running(self, handle):
         self.node.check_cancel()
-        if handle is None:
-            if not self.standalone or self.enabled:
-                raise RuntimeError('단독 배출 비활성화')
-            if self.cell is not None or self.node.count_publishers('/cell/state'):
-                raise RuntimeError('통합 공정 감지. 단독 배출 중단')
-            return 0.75
         if handle.is_cancel_requested:
             raise RuntimeError('배출 취소 요청')
         if not self.cell or monotonic() - self.cell[0] > 2.:
@@ -146,18 +129,15 @@ class UnloadServer:
             raise RuntimeError('배출 작업 번호, 운전 상태 또는 속도 불일치')
         return msg.speed_pct / 100.
 
-    def execute(self, handle, response=None):
+    def execute(self, handle):
         n = self.node
         result = Unload.Result()
         if not n.busy.acquire(False):
-            if handle is None:
-                response.message = '작업 중'
-                return response
             handle.abort()
             return result
         started = False
         try:
-            if n.uncertain or (handle is not None and handle.request.grade != InspectionResult.PASS):
+            if n.uncertain or handle.request.grade != InspectionResult.PASS:
                 raise RuntimeError('배출 불가')
             with n.cycle_lock:
                 n.cancel_requested.clear()
@@ -165,8 +145,6 @@ class UnloadServer:
             scale = self.running(handle)
             solutions = validate(n)
             n.verify_home()
-            if handle is not None and not self.gripper.ready(3.):
-                raise RuntimeError('OnRobot 드라이버 필요')
             stage = None
             for step in pass_plan():
                 if n.call_driver(n.state, GetRobotState.Request()).robot_state != 1:
@@ -175,15 +153,10 @@ class UnloadServer:
                 if stage != step.stage:
                     stage = step.stage
                     n.get_logger().info(f'정상 배출 {stage}')
-                    if handle is not None:
-                        handle.publish_feedback(Unload.Feedback(stage=stage))
+                    handle.publish_feedback(Unload.Feedback(stage=stage))
                 started = True
                 self.perform(step, solutions, scale)
             self.running(handle)
-            if handle is None:
-                response.success = True
-                response.message = '정상 통 배출 및 홈 복귀 완료'
-                return response
             handle.succeed()
             result.ok = True
             result.sort_slot = 1
@@ -191,9 +164,6 @@ class UnloadServer:
             if started:
                 n.uncertain = True
             n.get_logger().error(f'정상 배출 중단: {exc}')
-            if handle is None:
-                response.message = str(exc)
-                return response
             if handle.is_cancel_requested:
                 handle.canceled()
             else:
@@ -207,10 +177,11 @@ class UnloadServer:
 
     def perform(self, step, solutions, scale):
         n = self.node
-        accel = 0.25 if self.standalone else scale
+        accel = 0.25 * scale
+        scale *= 0.75
         target = step.target
         if step.command == 'width':
-            if self.standalone and step.stage == 'push':
+            if step.stage == 'push':
                 self.gripper.move(target, initial=True)
             else:
                 self.gripper.move(target)

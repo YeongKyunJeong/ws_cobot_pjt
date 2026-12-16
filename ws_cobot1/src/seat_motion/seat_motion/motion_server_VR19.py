@@ -1,6 +1,5 @@
-"""VR19: M0609 multi-cushion handling and virtual scan preview."""
+"""VR19 motion primitives and read-only diagnostics for the UI actions."""
 
-from contextlib import nullcontext
 import math
 import socket
 import struct
@@ -12,9 +11,7 @@ from dsr_msgs2.srv import (
     Fkin, GetSolutionSpace, GetRobotState, GetRobotSystem, Ikin, MoveHome, MoveJoint,
     MoveJointx, MoveLine, MoveSplineTask,
 )
-import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import Trigger
@@ -335,42 +332,6 @@ class RG2:
         )
 
 
-def cushion_path(settings, pick_xy):
-    """Generate BASE poses in mm for a 300 x 300 x 50 mm cushion."""
-    from seat_inspection.scan import measurement_points
-    points = measurement_points(settings)
-    x, y, surface, *angles = settings['start_pose']
-    x += (settings['count_x'] - 1) * settings['spacing_x_mm'] / 2
-    y += (settings['count_y'] - 1) * settings['spacing_y_mm'] / 2
-    high = settings['transfer_z_mm']
-    side = surface - 25.0
-
-    yield '파지 접근', [*pick_xy, high, *angles]
-    yield '파지 모사', [*pick_xy, surface, *angles]
-    yield '들기', [*pick_xy, high, *angles]
-    yield '이송', [x, y, high, *angles]
-    yield '해제 모사', [x, y, surface, *angles]
-    yield '상승', [x, y, high, *angles]
-
-    for label, direction in [('왼쪽', 1), ('오른쪽', -1)]:
-        edge = y + direction * 150.0
-        outside = edge + direction * 30.0
-        yield label + ' 접근', [x, outside, high, *angles]
-        yield label + ' 하강', [x, outside, side, *angles]
-        yield label + ' 밀기', [x, edge, side, *angles]
-        yield label + ' 후퇴', [x, outside, side, *angles]
-        yield label + ' 상승', [x, outside, high, *angles]
-
-    for index, point in enumerate(points, start=1):
-        pose = point['target_pose']
-        hover = pose.copy()
-        hover[2] += 15.0
-        yield '측정 접근', hover
-        yield f'측정 모사 {index}/{len(points)}', pose
-        yield '측정 후 상승', hover
-    yield '종료', [*pose[:2], high, *angles]
-
-
 class MotionServer(Node):
     def __init__(self):
         super().__init__('motion_server')
@@ -380,17 +341,11 @@ class MotionServer(Node):
         self.cancel_requested = Event()
         self.create_service(Trigger, '~/cancel', self.cancel_cycle,
                             callback_group=ReentrantCallbackGroup())
-        self.plate_lock = Lock()
-        self.plate_ready = Event()
-        self.waiting_for_plate = False
         self.offsets = tuple(self.declare_parameter('pick_offsets_mm', list(PICK_OFFSETS_MM)).value)
         if (not self.offsets or not all(map(math.isfinite, self.offsets))
                 or len(set(self.offsets)) != len(self.offsets)):
             raise ValueError('pick_offsets_mm에 중복 없는 유한한 X 오프셋을 입력하세요.')
         self.uncertain = False
-        self.pick = self.declare_parameter('pick_xy', [350.0, -310.0]).value
-        if len(self.pick) != 2:
-            raise ValueError('pick_xy requires two coordinates in mm')
         prefix = '/dsr01/dsr_controller2/'
         self.system = self.create_client(GetRobotSystem, prefix + 'system/get_robot_system')
         self.joint = self.create_client(MoveJointx, prefix + 'motion/move_jointx')
@@ -411,11 +366,6 @@ class MotionServer(Node):
         self.spline = self.create_client(MoveSplineTask, prefix + 'motion/move_spline_task')
         self.line = self.create_client(MoveLine, prefix + 'motion/move_line')
         if self.real:
-            for name, callback in [('vr19_start', self.pick_align), ('vr19_waiting', self.plate_status)]:
-                self.create_service(Trigger, '~/' + name, callback,
-                                    callback_group=ReentrantCallbackGroup())
-            self.create_service(Trigger, '~/plate_clear', self.plate_clear,
-                                callback_group=ReentrantCallbackGroup())
             self.declare_parameter('taught_tcp', 'GripperDA_v1')
             self.create_service(Trigger, '~/check_path', self.check_path,
                                 callback_group=ReentrantCallbackGroup())
@@ -427,21 +377,13 @@ class MotionServer(Node):
         else:
             self.home = self.create_client(MoveJoint, prefix + 'motion/move_joint')
         self.joints = self.create_client(GetCurrentPosj, prefix + 'aux_control/get_current_posj')
-        self.create_service(Trigger, '~/run', self.run, callback_group=ReentrantCallbackGroup())
         self.create_service(Trigger, '~/grip_status', self.grip_status,
                             callback_group=ReentrantCallbackGroup())
-        self.create_service(Trigger, '~/open_grip', self.open_grip,
-                            callback_group=ReentrantCallbackGroup())
-        self.create_service(Trigger, '~/test_grip', self.test_grip,
-                            callback_group=ReentrantCallbackGroup())
-        self.create_service(Trigger, '~/pick_align', self.pick_align,
-                            callback_group=ReentrantCallbackGroup())
-        self.get_logger().info(f'VR19 /motion_server/pick_align 대기 중 (real={self.real}, X={self.offsets}, 파지={CLOSE}mm/{self.grip_force}N)')
 
     def cancel_cycle(self, request, response):
         with self.cycle_lock:
             if not self.cycle_active:
-                response.message = '실행 중인 픽업 사이클이 없습니다.'
+                response.message = '실행 중인 모션이 없습니다.'
                 return response
             self.cancel_requested.set()
         response.success = True
@@ -494,7 +436,7 @@ class MotionServer(Node):
         result = self.call_driver(self.fk, Fkin.Request(pos=list(joints), ref=0))
         return result.conv_posx
 
-    def checked_path(self, taught_tcp):
+    def checked_path(self, taught_tcp, *, offsets=None):
         self.verify_task_tcp(taught_tcp)
         # Confirm both reference poses before applying a tool offset to the path.
         for label, joints, flange in (('홈', HOME_JOINTS, HOME_FLANGE),
@@ -502,7 +444,7 @@ class MotionServer(Node):
             distance, angle = pose_error(self.forward_pose(joints), gripper_tcp(flange))
             if distance > 3.0 or angle > 3.0:
                 raise RuntimeError(f'{label} 공구 보정 불일치: {distance:.1f} mm, {angle:.1f}도')
-        return [self.checked_steps(offset) for offset in self.offsets]
+        return [self.checked_steps(offset) for offset in (self.offsets if offsets is None else offsets)]
 
     def checked_steps(self, offset):
         steps = []
@@ -575,7 +517,7 @@ class MotionServer(Node):
             self.busy.release()
         return response
 
-    def execute_cycle(self, gripper, steps, taught_tcp):
+    def execute_cycle(self, gripper, steps, taught_tcp, *, scale=1., progress=None):
         if self.real:
             self.verify_task_tcp(taught_tcp)
 
@@ -584,6 +526,8 @@ class MotionServer(Node):
         tilt_points = []
         for index, (label, target, speed) in enumerate(steps):
             self.check_cancel()
+            if progress:
+                progress(label)
             if label.startswith(TILT_PREFIX):
                 tilt_points.append(Float64MultiArray(data=list(target)))
                 if index+1 < len(steps) and steps[index+1][0].startswith(TILT_PREFIX):
@@ -619,7 +563,7 @@ class MotionServer(Node):
                 self.get_logger().info(f'연속 기울임 MoveSX {len(tilt_points)}점')
                 self.call_driver(self.spline, MoveSplineTask.Request(
                     pos=tilt_points, pos_cnt=len(tilt_points), ref=0, mode=0,
-                    vel=[float(speed), 10.0], acc=[30.0, 20.0], opt=0, sync_type=0))
+                    vel=[float(speed)*scale, 10.0*scale], acc=[30.0*scale, 20.0*scale], opt=0, sync_type=0))
                 tilt_points = []
             elif label in JOINT_STEPS:
                 expected, goal = self.transitions[label]
@@ -627,7 +571,7 @@ class MotionServer(Node):
                 check_joint_step(label, current, goal)
                 if max(abs(a-b) for a,b in zip(current, expected)) > 3.:
                     raise RuntimeError(f'{label} 시작 관절각 또는 회전 방향 불일치')
-                velocity, acceleration = JOINT_PROFILE[label]
+                velocity, acceleration = (x*scale for x in JOINT_PROFILE[label])
                 self.get_logger().info(
                     f'{label} MoveJ {velocity:g} deg/s, {acceleration:g} deg/s², '
                     f'J5={goal[4]:.3f}도')
@@ -635,10 +579,10 @@ class MotionServer(Node):
                     pos=list(goal), mode=0, vel=velocity, acc=acceleration, radius=0., sync_type=0))
             elif label in ('픽 상공', SHIFT_STEP):
                 self.call_driver(self.joint, MoveJointx.Request(
-                    pos=list(target), sol=SOLUTION, ref=0, vel=float(speed), acc=10.))
+                    pos=list(target), sol=SOLUTION, ref=0, vel=float(speed)*scale, acc=10.*scale))
             else:
                 self.call_driver(self.line, MoveLine.Request(
-                    pos=list(target), ref=0, vel=[float(speed), 10.0], acc=[30.0, 20.0]))
+                    pos=list(target), ref=0, vel=[float(speed)*scale, 10.0*scale], acc=[30.0*scale, 20.0*scale]))
             self.verify_pose(label, target)
             if label in (*JOINT_STEPS, CARRY):
                 actual = self.call_driver(self.joints, GetCurrentPosj.Request()).pos
@@ -699,39 +643,19 @@ class MotionServer(Node):
                 pos=list(HOME_JOINTS), vel=10.0, acc=20.0))
         self.verify_home()
 
-    def test_grip(self, request, response):
-        """Close an open RG2 at its current location without moving the arm."""
-        return self.gripper_request(response, CLOSE)
-
     def grip_status(self, request, response):
-        return self.gripper_request(response, None)
-
-    def open_grip(self, request, response):
-        return self.gripper_request(response, OPEN)
-
-    def gripper_request(self, response, target):
         if not self.busy.acquire(blocking=False):
             return Trigger.Response(success=False, message='이미 실행 중입니다.')
         try:
-            if not self.real or (target is not None and self.uncertain):
+            if not self.real:
                 raise RuntimeError('실물 모드 및 장치 상태 확인 필요')
             self.check_mode()
-            if target is not None:
-                if self.call_driver(self.state, GetRobotState.Request()).robot_state != 1:
-                    raise RuntimeError('로봇 대기 상태 확인 필요')
             with socket.create_connection((self.rg_ip, 502), timeout=2) as stream:
                 gripper = RG2(stream, self.unit)
-                if target is None:
-                    flags, width = gripper.status()
-                    response.message = (
-                        f'폭 {width:.1f} mm, 동작 중={bool(flags & 1)}, '
-                        f'파지 감지={bool(flags & 2)}, 파지 설정 {self.grip_force} N')
-                elif target == OPEN:
-                    width = gripper.set_width(OPEN)
-                    response.message = f'개방 완료: {width:.1f} mm'
-                else:
-                    width = gripper.set_width(CLOSE, grip_force_n=self.grip_force)
-                    response.message = f'닫힘 완료(물체 유무 미확인): 설정 {self.grip_force} N, 측정 {width:.1f} mm'
+                flags, width = gripper.status()
+                response.message = (
+                    f'폭 {width:.1f} mm, 동작 중={bool(flags & 1)}, '
+                    f'파지 감지={bool(flags & 2)}, 파지 설정 {self.grip_force} N')
             response.success = True
         except (RuntimeError, OSError, ValueError) as error:
             response.message = str(error)
@@ -739,151 +663,3 @@ class MotionServer(Node):
         finally:
             self.busy.release()
         return response
-
-    def plate_status(self, request, response):
-        with self.plate_lock:
-            response.success = self.waiting_for_plate and not self.plate_ready.is_set()
-        return response
-
-    def plate_clear(self, request, response):
-        """Accept one operator confirmation only while stopped between cushions."""
-        with self.plate_lock:
-            if not self.waiting_for_plate or self.plate_ready.is_set():
-                response.message = '현재 배치판 확인 대기 중이 아닙니다.'
-                return response
-            self.plate_ready.set()
-        response.success = True
-        response.message = '배치판 비움 확인 접수'
-        return response
-
-    def wait_for_plate(self):
-        with self.plate_lock:
-            self.plate_ready.clear()
-            self.waiting_for_plate = True
-        try:
-            self.get_logger().info('홈 대기: 판을 비우고 작업 영역에서 나온 후 /motion_server/plate_clear 호출')
-            deadline = monotonic() + 300.0
-            while not self.plate_ready.wait(0.25):
-                self.check_cancel()
-                if not rclpy.ok() or monotonic() >= deadline:
-                    raise RuntimeError('배치판 확인 대기 종료. 다음 쿠션 작업 중단')
-        finally:
-            with self.plate_lock:
-                self.waiting_for_plate = False
-        self.check_mode()
-        if self.call_driver(self.state, GetRobotState.Request()).robot_state != 1:
-            raise RuntimeError('다음 픽업 전 로봇 대기 상태 확인 필요')
-        self.verify_home()
-
-    def pick_align(self, request, response):
-        if not self.busy.acquire(blocking=False):
-            return Trigger.Response(success=False, message='이미 실행 중입니다.')
-        with self.cycle_lock:
-            self.cancel_requested.clear()
-            self.cycle_active = True
-        cycle_started = False
-        try:
-            if self.uncertain:
-                raise RuntimeError('로봇 상태 확인 후 서버를 재시작하세요.')
-            clients = [self.system, self.line, self.position, self.home, self.joints, self.joint,
-                       self.fk, self.ik, self.solution, self.axes, self.spline]
-            if self.real:
-                clients.extend([self.flange, self.tcp_name, self.state])
-            deadline = monotonic() + 20.0
-            for client in clients:
-                self.check_cancel()
-                if not client.wait_for_service(timeout_sec=max(0.0, deadline - monotonic())):
-                    raise RuntimeError(f'서비스 연결 실패: {client.srv_name}')
-            self.check_mode()
-            taught_tcp = self.get_parameter('taught_tcp').value.strip() if self.real else None
-            paths = (self.checked_path(taught_tcp) if self.real else
-                     [self.checked_steps(offset) for offset in self.offsets])
-            if self.real:
-                if self.call_driver(self.state, GetRobotState.Request()).robot_state != 1:
-                    raise RuntimeError('로봇 대기 상태 확인 필요')
-            for index, steps in enumerate(paths, start=1):
-                self.check_cancel()
-                if index > 1 and self.real:
-                    self.wait_for_plate()
-                    self.check_cancel()
-                connection = (socket.create_connection((self.rg_ip, 502), timeout=2)
-                              if self.real else nullcontext())
-                with connection as stream:
-                    gripper = RG2(stream, self.unit) if self.real else None
-                    if gripper:
-                        gripper.before_write = self.check_cancel
-                        flags, width = gripper.status()
-                        if flags & 3 or width < OPEN - 2:
-                            raise RuntimeError(f'픽업 전 RG2 개방 필요: {width:.1f} mm, 상태=0x{flags:04x}')
-                    cycle_started = True
-                    if index == 1:
-                        self.move_home()
-                    self.get_logger().info(f'쿠션 {index}/{len(paths)} 처리 시작')
-                    self.execute_cycle(gripper, steps, taught_tcp)
-                self.check_cancel()
-                self.move_home()
-            with self.cycle_lock:
-                self.check_cancel()
-                self.cycle_active = False
-            response.success = True
-            response.message = f'쿠션 {len(paths)}개 정렬 및 홈 복귀 완료'
-        except (RuntimeError, OSError, ValueError) as error:
-            self.uncertain = self.uncertain or (cycle_started and self.real)
-            response.message = str(error)
-            self.get_logger().error(response.message)
-        finally:
-            with self.cycle_lock:
-                self.cycle_active = False
-                self.cancel_requested.clear()
-            self.busy.release()
-        return response
-
-    def run(self, request, response):
-        if not self.busy.acquire(blocking=False):
-            return Trigger.Response(success=False, message='이미 실행 중입니다.')
-        try:
-            if self.uncertain:
-                raise RuntimeError('응답 시간 초과 후 재시작이 필요합니다.')
-            if self.real:
-                raise RuntimeError('가상 컨트롤러에서만 실행 가능합니다.')
-            try:
-                from seat_inspection.settings import DEFAULTS
-                preview = cushion_path(DEFAULTS, self.pick)
-            except ImportError as exc:
-                raise RuntimeError(f"가상 검사 미리보기에는 seat_inspection이 필요합니다: {exc}") from exc
-            self.move_home()
-            for index, (label, pose) in enumerate(preview):
-                mode = self.call_driver(self.system, GetRobotSystem.Request())
-                if mode.robot_system != 1:
-                    raise RuntimeError('가상 컨트롤러에서만 실행 가능합니다.')
-                self.get_logger().info(f'{label} {pose[:3]}')
-                if index == 0:
-                    self.call_driver(self.joint, MoveJointx.Request(
-                        pos=pose, sol=2, vel=30.0, acc=50.0))
-                else:
-                    self.call_driver(self.line, MoveLine.Request(
-                        pos=pose, vel=[100.0, 30.0], acc=[200.0, 60.0]))
-            self.move_home()
-            response.success = True
-            response.message = '측정 경로 모사 및 사용자 홈 복귀 완료'
-        except RuntimeError as error:
-            response.message = str(error)
-            self.get_logger().error(response.message)
-        finally:
-            self.busy.release()
-        return response
-
-
-def main(args=None):
-    rclpy.init(args=args)
-    node = MotionServer()
-    executor = MultiThreadedExecutor(num_threads=3)
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        rclpy.try_shutdown()

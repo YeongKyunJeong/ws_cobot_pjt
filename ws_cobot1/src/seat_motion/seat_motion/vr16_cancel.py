@@ -1,4 +1,4 @@
-"""Cancel a pick_align cycle, including one started from a ROS service call."""
+"""Request cancellation of the active motion action."""
 import tkinter as tk
 
 import rclpy

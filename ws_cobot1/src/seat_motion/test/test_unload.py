@@ -27,8 +27,6 @@ def server():
     s.node.busy.locked.return_value = False
     s.node.call_driver.return_value.robot_state = 1
     s.node.call_driver.return_value.pos = HOME_JOINTS
-    s.standalone = False
-    s.enabled = True
     s.gripper = MagicMock()
     s.cell = (monotonic(), CellState(state=CellState.RUNNING, item_id=1, speed_pct=50))
     return s
@@ -39,7 +37,7 @@ def test_grades(server):
         assert server.goal(Unload.Goal(grade=grade)) == GoalResponse.REJECT
     goal = Unload.Goal(grade=InspectionResult.PASS)
     assert server.goal(goal) == GoalResponse.ACCEPT
-    server.enabled = False
+    server.node.uncertain = True
     assert server.goal(goal) == GoalResponse.REJECT
 
 
@@ -81,21 +79,6 @@ def test_large_turn_still_rejected():
         check_joint_step('push', HOME_JOINTS, q)
 
 
-@pytest.mark.parametrize('publishers', [0, 1])
-def test_standalone(server, publishers):
-    from std_srvs.srv import Trigger
-    server.enabled = False
-    server.standalone = True
-    server.cell = None
-    server.node.count_publishers.return_value = publishers
-    with patch('seat_motion.unload.server.validate',
-               return_value={s: (2, HOME_JOINTS, HOME_JOINTS) for s in pass_plan()}):
-        res = server.unload_pass(None, Trigger.Response())
-    assert res.success == (publishers == 0)
-    assert server.node.move_home.call_count == (1 if publishers == 0 else 0)
-    assert server.gripper.move.call_count == (3 if publishers == 0 else 0)
-
-
 @patch('seat_motion.unload.server.socket.create_connection')
 @patch('seat_motion.unload.server.RG2')
 def test_direct_gripper(rg, connect):
@@ -112,14 +95,12 @@ def test_direct_gripper(rg, connect):
     assert rg.return_value.set_width.call_count == 1
 
 
-def test_standalone_push_speed(server):
-    server.standalone = True
-    server.enabled = False
-    server.cell = None
-    server.node.count_publishers.return_value = 0
+def test_ui_push_speed(server):
+    handle = MagicMock(request=Unload.Goal(item_id=1), is_cancel_requested=False)
+    server.cell[1].speed_pct = 100
     step = pass_plan()[3]
     assert step.target == (442.47, 88.04, 90.05, 125.39, -178.47, -58.34)
-    server.perform(step, {step: (2, HOME_JOINTS, HOME_JOINTS)}, server.running(None))
+    server.perform(step, {step: (2, HOME_JOINTS, HOME_JOINTS)}, server.running(handle))
     req = server.node.call_driver.call_args_list[1].args[1]
     assert req.vel[0] == 22.5
     assert req.acc[0] == 7.5

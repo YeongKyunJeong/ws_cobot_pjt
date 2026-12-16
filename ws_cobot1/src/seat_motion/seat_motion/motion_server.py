@@ -11,8 +11,13 @@ class MotionServer(VR19):
     def __init__(self):
         super().__init__()
         if self.real:
+            from .load_action import LoadServer
             from .unload.server import UnloadServer
             self.unload = UnloadServer(self)
+            self.load = LoadServer(self)
+            self.get_logger().info('UI 통합 모드 /motion/load, /motion/unload 대기 중')
+        else:
+            self.get_logger().info('real=False 로봇 동작 액션 비활성화')
 
 
 def main(args=None):
