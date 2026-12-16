@@ -227,10 +227,6 @@ install/
 log/
 # (build/ is already ignored above)
 
-# ===== Frontend (React) =====
-node_modules/
-**/web/dist/
-
 # ===== Runtime data =====
 *.sqlite
 *.sqlite3

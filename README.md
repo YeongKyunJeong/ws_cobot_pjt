@@ -16,7 +16,7 @@ ws_cobot_pjt/
 │       ├── seat_motion      motion_server: Action 4개, 정밀 누름  (ROS2 로봇 제어)
 │       ├── seat_inspection  csct_main: 탄성 검사, inspection_node: 판정·다음 측정 지시
 │       ├── seat_test        fake_evaluate, fake_publisher (검사 / 백·프)
-│       └── seat_ui          ui_bridge: PyQt HMI + rclpy (이력은 필요하면 SQLite)  (백·프)
+│       └── seat_ui          hmi: PyQt5 화면, recorder: SQLite 이력 저장  (백엔드·프론트엔드)
 ├── ws_dsr/                  두산 M0609 + RG2 실행 환경
 │   └── src/                 (submodule: cobot_rg2)
 └── archive/                 프로젝트와 무관한 실습 코드 보관 (빌드 제외, COLCON_IGNORE)
@@ -32,6 +32,18 @@ cd ../ws_cobot1 && colcon build && source install/setup.bash
 ```
 
 `build/`, `install/`, `log/`는 git에 올리지 않는다. 각자 클론 후 직접 빌드한다.
+
+## 화면 실행
+
+두 프로세스를 따로 띄운다. 화면(`hmi`)을 닫아도 `recorder`가 이력을 계속 저장한다.
+
+```bash
+ros2 run seat_ui recorder   # 결과·알람·히트맵 → ~/.ros/seat_ui/
+ros2 run seat_ui hmi        # PyQt5 화면 (운전·이력·상세)
+```
+
+저장 위치를 바꾸려면 두 명령에 같은 `--ros-args -p data_dir:=<폴더>`를 붙인다.
+화면 배치는 `ws_cobot1/src/seat_ui/ui/main_window.ui`를 Qt Designer(`designer`)로 고친다.
 
 ## 탄성 검사 좌표 미리보기
 
