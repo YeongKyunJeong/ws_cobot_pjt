@@ -1,0 +1,95 @@
+"""Resume and reset must re-check the state after waiting for the worker."""
+import threading
+
+from seat_interfaces.msg import CellState
+from seat_task.task_manager import TaskManager
+from std_srvs.srv import Trigger
+
+
+class Cell:
+    """Just the parts of TaskManager the button handlers touch."""
+
+    def __init__(self, state=CellState.PAUSED):
+        self._lock = threading.Lock()
+        self._state = state
+        self._speed_set = 50
+        self._speed = 50
+        self._homing = False
+        self._interrupt = 'pause'
+        self._wake = threading.Event()
+        self._worker_idle = threading.Event()
+        self.during_wait = None              # runs while resume/reset waits
+
+        idle, cell = self._worker_idle, self
+
+        class Idle:
+            def wait(self, timeout):
+                if cell.during_wait:
+                    cell.during_wait()
+                return idle.is_set()
+
+        self._worker_idle = Idle()
+        idle.set()
+
+    def _set_state(self, s):
+        self._state = s
+
+    def _set_step(self, n):
+        pass
+
+    def _detail(self, text):
+        pass
+
+    def _cancel_goals(self):
+        pass
+
+    def _answer(self, res, ok, msg):
+        res.success, res.message = ok, msg
+        return res
+
+
+def press(fn, cell):
+    return fn(cell, Trigger.Request(), Trigger.Response())
+
+
+def test_resume_refused_while_homing():
+    cell = Cell()
+    cell._homing = True
+    assert not press(TaskManager._on_resume, cell).success
+    assert cell._state == CellState.PAUSED
+
+
+def test_resume_after_reset_finished_does_not_start():
+    cell = Cell()
+
+    def home_done():                         # reset's homing ends during the wait
+        cell._state = CellState.READY
+    cell.during_wait = home_done
+    assert not press(TaskManager._on_resume, cell).success
+    assert cell._state == CellState.READY
+
+
+def test_estop_during_resume_wait_is_kept():
+    cell = Cell()
+
+    def estop():
+        cell._interrupt = 'estop'
+        cell._state = CellState.ESTOP
+    cell.during_wait = estop
+    assert not press(TaskManager._on_resume, cell).success
+    assert cell._state == CellState.ESTOP
+
+
+def test_resume_normal():
+    cell = Cell()
+    assert press(TaskManager._on_resume, cell).success
+    assert cell._state == CellState.RUNNING and cell._interrupt is None
+
+
+def test_reset_rechecks_after_wait():
+    cell = Cell()
+
+    def other_reset():                       # a second reset got there first
+        cell._homing = True
+    cell.during_wait = other_reset
+    assert not press(TaskManager._on_reset, cell).success

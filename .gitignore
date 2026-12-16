@@ -227,10 +227,6 @@ install/
 log/
 # (build/ is already ignored above)
 
-# ===== Frontend (React) =====
-node_modules/
-**/web/dist/
-
 # ===== Runtime data =====
 *.sqlite
 *.sqlite3
@@ -240,3 +236,7 @@ node_modules/
 
 # LibreOffice lock files
 .~lock.*#
+
+# Marking experiment records stay local only (not in git)
+ws_cobot1/src/seat_motion/experiment/marking_result/*
+!ws_cobot1/src/seat_motion/experiment/marking_result/.gitkeep

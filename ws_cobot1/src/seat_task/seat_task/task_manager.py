@@ -1,9 +1,9 @@
 """
 task_manager: runs the 11-step cell, handles the 5 buttons, publishes state.
 
-Speed: /cell/set_speed (0-100 %, READY or PAUSED only) is stored and applied
-at the next start / resume, then published as CellState.speed_pct. Each node
-reads it when an Action starts. Start / resume are refused at 0 %.
+Speed: /cell/set_speed (1-100 %, READY or PAUSED only; 0 % is refused) is
+stored and applied at the next start / resume, then published as
+CellState.speed_pct. Each node reads it when an Action starts.
 
 Threads
 - The rclpy executor thread serves the 5 button services, the 5 Hz state timer,
@@ -115,6 +115,8 @@ class TaskManager(Node):
         self.pub_state = self.create_publisher(CellState, '/cell/state', best_effort)
         self.pub_alarm = self.create_publisher(Alarm, '/cell/alarm', reliable)
         self.pub_result = self.create_publisher(InspectionResult, '/inspection/result', reliable)
+        # Same message as soon as inspect is judged (before mark / unload), for the screen.
+        self.pub_judged = self.create_publisher(InspectionResult, '/inspection/judged', reliable)
 
         self.ac_load = ActionClient(self, Load, '/motion/load', callback_group=cb)
         self.ac_mark = ActionClient(self, MarkAction, '/motion/mark', callback_group=cb)
@@ -160,11 +162,17 @@ class TaskManager(Node):
         with self._lock:
             if self._state != CellState.PAUSED:
                 return self._answer(res, False, 'resume: PAUSED에서만')
+            if self._homing:
+                return self._answer(res, False, 'resume: 리셋 중 (홈으로 가는 중)')
             if self._speed_set == 0:
                 return self._answer(res, False, 'resume: 속도 0%')
         if not self._worker_idle.wait(3.0):
             return self._answer(res, False, '아직 멈추는 중, 잠시 후 다시')
         with self._lock:
+            # A reset or emergency stop may have come in while waiting: do not
+            # overwrite it (a finished reset would otherwise start a new sheet).
+            if self._state != CellState.PAUSED or self._homing:
+                return self._answer(res, False, 'resume: 기다리는 동안 상태가 바뀜, 재개 안 함')
             self._speed = self._speed_set
             self._interrupt = None
             self._set_state(CellState.RUNNING)
@@ -182,6 +190,9 @@ class TaskManager(Node):
         if not self._worker_idle.wait(3.0):
             return self._answer(res, False, '아직 멈추는 중, 잠시 후 다시')
         with self._lock:
+            if (self._state not in (CellState.PAUSED, CellState.ERROR, CellState.ESTOP)
+                    or self._homing):
+                return self._answer(res, False, 'reset: 기다리는 동안 상태가 바뀜, 리셋 안 함')
             self._interrupt = None
             self._homing = True
             self._set_step(0)
@@ -201,8 +212,8 @@ class TaskManager(Node):
         with self._lock:
             if self._state not in (CellState.READY, CellState.PAUSED):
                 return self._answer(res, False, 'set_speed: READY · PAUSED에서만')
-            if req.speed_pct > 100:
-                return self._answer(res, False, 'set_speed: 0~100%')
+            if not 1 <= req.speed_pct <= 100:
+                return self._answer(res, False, 'set_speed: 1~100%')
             self._speed_set = req.speed_pct
         return self._answer(res, True, f'{req.speed_pct}% 저장 (다음 start · resume 때 적용)')
 
@@ -478,6 +489,7 @@ class TaskManager(Node):
         s.final = r
         s.grade = r.grade
         s.marks = list(r.marks)
+        self.pub_judged.publish(self._result_msg(s))
         s.phase = 'mark' if s.marks else 'unload'
 
     # mark (steps 7-9)
@@ -538,6 +550,16 @@ class TaskManager(Node):
         with self._lock:
             self._close_step_time()
             self._step_t = None   # the next sheet must not inherit this step's time
+        m = self._result_msg(s)
+        self.pub_result.publish(m)
+        with self._lock:
+            self._counts[s.grade] = self._counts.get(s.grade, 0) + 1
+        self.get_logger().info(
+            f'item {s.item_id}: grade {s.grade} → 칸 {s.sort_slot}, {m.cycle_time_s:.1f}s')
+        s.phase = 'done'
+
+    def _result_msg(self, s):
+        """Build the sheet's InspectionResult so far (on /inspection/judged: marks PENDING)."""
         m = InspectionResult()
         m.stamp = self.get_clock().now().to_msg()
         m.item_id = s.item_id
@@ -560,12 +582,7 @@ class TaskManager(Node):
         m.step_times = [float(t) for t in s.step_times]
         m.cycle_time_s = float(time.monotonic() - s.t0)
         m.note = s.note or m.note
-        self.pub_result.publish(m)
-        with self._lock:
-            self._counts[s.grade] = self._counts.get(s.grade, 0) + 1
-        self.get_logger().info(
-            f'item {s.item_id}: grade {s.grade} → 칸 {s.sort_slot}, {m.cycle_time_s:.1f}s')
-        s.phase = 'done'
+        return m
 
 
 def main(args=None):

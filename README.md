@@ -16,7 +16,7 @@ ws_cobot_pjt/
 │       ├── seat_motion      motion_server: Action 4개, 정밀 누름  (ROS2 로봇 제어)
 │       ├── seat_inspection  csct_main: 탄성 검사, inspection_node: 판정·다음 측정 지시
 │       ├── seat_test        fake_evaluate, fake_publisher (검사 / 백·프)
-│       └── seat_ui          ui_bridge: PyQt HMI + rclpy (이력은 필요하면 SQLite)  (백·프)
+│       └── seat_ui          ui_bridge: PyQt5 화면 + rclpy 노드, SQLite 이력 (백엔드·프론트엔드)
 ├── ws_dsr/                  두산 M0609 + RG2 실행 환경
 │   └── src/                 (submodule: cobot_rg2)
 └── archive/                 프로젝트와 무관한 실습 코드 보관 (빌드 제외, COLCON_IGNORE)
@@ -32,6 +32,18 @@ cd ../ws_cobot1 && colcon build && source install/setup.bash
 ```
 
 `build/`, `install/`, `log/`는 git에 올리지 않는다. 각자 클론 후 직접 빌드한다.
+
+## 화면 실행
+
+화면과 ROS 노드가 한 프로세스(`ui_bridge`)에서 돈다. 이력은 같은 프로세스가 SQLite에 저장한다.
+
+```bash
+ros2 run seat_ui ui_bridge        # 실제 셀 (로그인 admin / 0000)
+ros2 run seat_ui ui_bridge_demo   # 로봇 · ROS 없이 데모
+```
+
+이력은 `~/.seat_hmi/history.db`, 히트맵 PNG는 `~/.seat_hmi/heatmaps/`에 쌓인다. 위치는 환경 변수 `SEAT_HMI_DIR`로 바꾼다.
+토픽 · 서비스 이름과 화면 구성은 [`ws_cobot1/src/seat_ui/README.md`](ws_cobot1/src/seat_ui/README.md) 참고.
 
 ## 탄성 검사 좌표 미리보기
 

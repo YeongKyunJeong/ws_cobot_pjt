@@ -9,7 +9,8 @@ in this file. It moves the robot with DSR_ROBOT2 (Launch + DR_init style):
 
     dsr = init_dsr(dsr_node)                  # once per process
     marking = Marking(dsr, dsr_node, Gripper(other_node), logger=MarkingLog())
-    marks, tip_mm, ok = marking.run(goal.marks, feedback=fb, should_stop=check)
+    marks, tip_mm, ok = marking.run(goal.marks, feedback=fb, should_stop=check,
+                                    speed_pct=cell_state.speed_pct)
 
 Rules (see the integration notes):
 - dsr_node is only for DSR_ROBOT2: never add it to an executor. DSR_ROBOT2
@@ -31,6 +32,11 @@ home it also turns to the home angle in the air before the joint move.
 Pen check: the gripper width is read after the pick and after every stroke.
 Below pen_min_width_mm the pen was missed or dropped (EX-08): the remaining
 marks are SKIPPED and the robot goes home.
+
+Speed: run(speed_pct=...) takes CellState.speed_pct (read when the Mark
+Action starts). Every move and the pen drawing are scaled by speed_pct / 100
+(vel and acc, never below min_speed_scale); the probe that finds the sheet is
+not scaled, so the touch force stays the same at any speed.
 
 Per stroke: probe down until the pen touches, then draw under force control
 (soft in Z, pressing down with draw_force_n) so the pressure stays even on
@@ -59,7 +65,11 @@ SETTINGS = {
     'pen_pick_pose': [296.860, 255.180, 111.520, 95.65, 155.55, -80.76],
     'pen_open_mm': 50.0,            # gripper width to release the pen
     'pen_grip_mm': 2.0,             # gripper width to hold the pen
-    'pen_abc': [95.65, 155.55, -80.76],   # tool orientation while drawing (tilted)
+    # Drawing: the pick angle turned -90 deg about the vertical (the pen stays
+    # vertical). The pick angle itself cannot reach the far row at drawing height.
+    'pen_abc': [5.65, 155.55, -80.76],
+    'leave_sol': 2,                 # solution space of the joint move out of home
+    'joint_vel': 30.0, 'joint_acc': 60.0,       # deg/s for leaving home
     'pen_tip_mm': (50.0, 60.0),     # (min, max) pen tip below the gripper tip
     'pen_min_width_mm': 15.0,       # gripper narrower than this = no pen (pen is 15-20 mm)
 
@@ -84,9 +94,15 @@ SETTINGS = {
     'probe_vel': 10.0, 'probe_acc': 50.0,
     'draw_vel': 30.0, 'draw_acc': 100.0,
     'turn_vel': 60.0, 'turn_acc': 120.0,        # deg/s for turning in the air
+    'free_z': 240.0,                # empty hand: move at this TCP z (base), not safe_z
+    'pen_insert_mm': 30.0,          # last part of the pen return, under compliance
+    'pen_insert_stiffness': [300, 300, 3000, 100, 100, 100],  # soft XY to find the hole
 
+    'min_speed_scale': 0.1,         # speed_pct below 10 % still moves at 10 %
     'retries': 2,                   # extra tries after a failure
-    'motion_timeout_s': 30.0,       # one move longer than this = failure
+    'motion_timeout_s': 30.0,       # one move longer than this (at 100 %) = failure
+    'start_wait_s': 0.5,            # idle right after a move command = not started yet
+    'virtual_touch': False,         # emulator (no sheet): touch = expected pen tip height
 }
 
 
@@ -147,13 +163,27 @@ def stroke_start(stroke):
 
 # ------------------------------------------------------------------ robot
 
-def init_dsr(dsr_node, robot_id='dsr01', model='m0609'):
-    """Point DR_init at dsr_node and import DSR_ROBOT2 (once per process)."""
+def init_dsr(dsr_node, robot_id='dsr01', model='m0609', timeout_s=10.0):
+    """
+    Point DR_init at dsr_node and import DSR_ROBOT2 (once per process).
+
+    DSR_ROBOT2 calls its services without waiting for them and with no
+    timeout. A request sent before the client has found the server can be
+    lost, and the call then hangs. So wait here until the services are found.
+    """
     import DR_init
     DR_init.__dsr__id = robot_id
     DR_init.__dsr__model = model
     DR_init.__dsr__node = dsr_node
     import DSR_ROBOT2
+    from rclpy.client import Client
+    deadline = time.monotonic() + timeout_s
+    for name in ('_ros2_get_current_tool', '_ros2_get_current_tcp', '_ros2_check_motion',
+                 '_ros2_get_current_posx', '_ros2_movel', '_ros2_get_tool_force'):
+        cli = getattr(DSR_ROBOT2, name, None)
+        if isinstance(cli, Client) and not cli.wait_for_service(
+                timeout_sec=max(0.1, deadline - time.monotonic())):
+            raise MarkingError(f'두산 서비스 없음: {cli.srv_name} (드라이버가 켜져 있나?)')
     return DSR_ROBOT2
 
 
@@ -175,6 +205,8 @@ class Marking:
         self._index = 0
         self._f0 = 0.0
         self._fmax = 0.0
+        self._at_home = False
+        self._scale = 1.0
         self._tip = None
         self._no_width_logged = False
 
@@ -212,10 +244,11 @@ class Marking:
         """Call on reset: a person has put the pen back in its holder."""
         self.holding_pen = False
 
-    def run(self, marks, feedback=None, should_stop=None, note=''):
+    def run(self, marks, feedback=None, should_stop=None, note='', speed_pct=100):
         """
         Draw every PENDING mark, return the pen, go home.
 
+        speed_pct is CellState.speed_pct (0-100); the probe is never scaled.
         Returns (marks, pen_tip_mm, ok). ok is False if any mark was SKIPPED.
         Raises Stopped on pause/estop and MarkingError if the robot is not
         ready or the pen could not be picked, returned, or the robot sent home.
@@ -223,8 +256,10 @@ class Marking:
         self._should_stop = should_stop or (lambda: None)
         self._feedback = feedback
         marks = list(marks)
+        self._scale = min(1.0, max(self.s['min_speed_scale'], float(speed_pct) / 100.0))
+        self._at_home = True                  # every Action starts at home
         if self.logger:
-            self.logger.start(self.s, note)
+            self.logger.start(dict(self.s, speed_pct=speed_pct), note)
         result, error = 'OK', ''
         self._tip = None
         try:
@@ -352,34 +387,48 @@ class Marking:
         self._move_z(self.s['safe_z'])        # straight up with the pen
 
     def _return_pen(self):
+        """Down to just above the holder, then the last pen_insert_mm under compliance."""
+        from DR_common2 import posx
         p = list(self.s['pen_pick_pose'])
-        self._travel(p)
-        self._grip(self.s['pen_open_mm'])
+        above = p[:2] + [p[2] + self.s['pen_insert_mm']] + p[3:]
+        self._travel(above)
+        self._call(self.dr.task_compliance_ctrl(stx=list(self.s['pen_insert_stiffness'])),
+                   'task_compliance_ctrl')
+        try:
+            vel, acc = self._va('probe')
+            self._call(self.dr.amovel(posx(p), vel=vel, acc=acc), 'amovel')
+            self._wait()
+            self._grip(self.s['pen_open_mm'])
+        finally:
+            self._safe(self._release)
         self.holding_pen = False
-        self._move_z(self.s['safe_z'])
+        self._move_z(self._clear_z())         # empty hand: no need to go up to safe_z
+
+    def _clear_z(self):
+        return self.s['free_z']
 
     def _go_home(self):
-        """Up, across to above home, turn to the home angle in the air, joint move."""
-        self._move_z(self.s['safe_z'])
+        """
+        Up (to safe_z only with the pen in hand), then a joint move to home.
+
+        Home has the tool straight down, which cannot reach safe_z, so there is
+        no turn in the air here.
+        """
+        if self._at_home:
+            return
+        if self.holding_pen:
+            self._move_z(self.s['safe_z'])
         home = self.s['home']
         if home == 'user':
             self._call(self.dr.move_home(self.dr.DR_HOME_TARGET_USER), 'move_home')
             self._wait()
+            self._at_home = True
             return
         from DR_common2 import posj
-        hp = self.dr.fkin(posj(list(home)), self.dr.DR_BASE)
-        if isinstance(hp, (int, type(None))) or len(hp) < 6:
-            self.log('홈 좌표 계산(fkin) 실패: 관절 이동만 함')
-        else:
-            hp = [float(v) for v in hp]
-            here = self._now()
-            z = max(self.s['safe_z'], hp[2])
-            self._move_z(z)
-            self._move([hp[0], hp[1], z] + here[3:], 'travel')
-            self._move([hp[0], hp[1], z] + hp[3:], 'turn')
-        self._call(self.dr.amovej(posj(list(home)), vel=self.s['home_vel'],
-                                  acc=self.s['home_acc']), 'amovej')
+        vel, acc = self._va('home')
+        self._call(self.dr.amovej(posj(list(home)), vel=vel, acc=acc), 'amovej')
         self._wait()
+        self._at_home = True
 
     # ---------------------------------------------------------------- draw
 
@@ -427,23 +476,26 @@ class Marking:
         if z is None:
             raise StepError('시트에 펜이 안 닿음')
         self._tip = z - s['sheet_top_z']          # measured pen tip below the gripper
-        self._call(dr.task_compliance_ctrl(stx=[3000, 3000, s['draw_z_stiffness'],
-                                                200, 200, 200]), 'task_compliance_ctrl')
-        self._call(dr.set_desired_force(fd=[0, 0, -s['draw_force_n'], 0, 0, 0],
-                                        dir=[0, 0, 1, 0, 0, 0], mod=dr.DR_FC_MOD_REL),
-                   'set_desired_force')
+        if not s['virtual_touch']:            # emulator: no sheet to push on, so the
+            # force would drag the arm away; draw at the fixed height instead
+            self._call(dr.task_compliance_ctrl(stx=[3000, 3000, s['draw_z_stiffness'],
+                                                    200, 200, 200]), 'task_compliance_ctrl')
+            self._call(dr.set_desired_force(fd=[0, 0, -s['draw_force_n'], 0, 0, 0],
+                                            dir=[0, 0, 1, 0, 0, 0], mod=dr.DR_FC_MOD_REL),
+                       'set_desired_force')
+        draw_v, draw_a = self._va('draw')
         try:
             if stroke[0] == 'circle':
                 (cx, cy), r = stroke[1], stroke[2]
                 p1 = (cx + r * math.cos(2.0944), cy + r * math.sin(2.0944))
                 p2 = (cx + r * math.cos(4.1888), cy + r * math.sin(4.1888))
                 self._call(dr.amovec(self._posx(*p1, z), self._posx(*p2, z),
-                                     vel=s['draw_vel'], acc=s['draw_acc'], angle=360), 'amovec')
+                                     vel=draw_v, acc=draw_a, angle=360), 'amovec')
                 self._wait()
             else:
                 for x, y in stroke[1][1:]:
-                    self._call(dr.amovel(self._posx(x, y, z), vel=s['draw_vel'],
-                                         acc=s['draw_acc']), 'amovel')
+                    self._call(dr.amovel(self._posx(x, y, z), vel=draw_v, acc=draw_a),
+                               'amovel')
                     self._wait()
         finally:
             self._safe(self._release)
@@ -451,6 +503,11 @@ class Marking:
         return z
 
     # ---------------------------------------------------------------- motion
+
+    def _va(self, kind):
+        """vel, acc for a move kind, scaled by the speed setting (probe: never)."""
+        k = 1.0 if kind == 'probe' else self._scale
+        return self.s[kind + '_vel'] * k, self.s[kind + '_acc'] * k
 
     @staticmethod
     def _call(ret, name):
@@ -475,9 +532,20 @@ class Marking:
         raise StepError('현재 위치 읽기 실패')
 
     def _move(self, pose, speed):
+        """
+        Linear move, but a joint move for travel high over the sheet.
+
+        High over the sheet means start and end at or above the sponge top.
+        Straight lines there pass close to the elbow singularity near the far
+        edge. Probing and drawing stay linear.
+        """
         from DR_common2 import posx
-        self._call(self.dr.amovel(posx(list(pose)), vel=self.s[speed + '_vel'],
-                                  acc=self.s[speed + '_acc']), 'amovel')
+        top = self.s['sheet_top_z']
+        if speed == 'travel' and pose[2] >= top and self._now()[2] >= top:
+            self._joint_move(pose)
+            return
+        vel, acc = self._va(speed)
+        self._call(self.dr.amovel(posx(list(pose)), vel=vel, acc=acc), 'amovel')
         self._wait()
 
     def _move_z(self, z):
@@ -488,14 +556,31 @@ class Marking:
         self._move(p, 'travel')
 
     def _travel(self, pose):
-        """Up to safe_z, across (same angle), turn in the air, straight down."""
+        """Up to safe_z, joint move across (turning in the air), straight down."""
         sz = self.s['safe_z']
+        if self._at_home:                     # leaving home: joint move to above the target,
+            self._at_home = False             # at free_z with an empty hand
+            hz = sz if self.holding_pen else self._clear_z()
+            self._joint_move([pose[0], pose[1], hz] + list(pose[3:]), sol=self.s['leave_sol'])
+            self._move(list(pose), 'travel')
+            return
         self._move_z(sz)
-        here = self._now()
-        self._move([pose[0], pose[1], sz] + here[3:], 'travel')
-        if any(abs(a - b) > 0.05 for a, b in zip(here[3:], pose[3:])):
-            self._move([pose[0], pose[1], sz] + list(pose[3:]), 'turn')
+        # Across and turn in one joint move at safe_z: a straight line up here
+        # passes near the singularity, where the wrist whips round even at low
+        # speed. Keep the current solution space so the arm does not flip.
+        self._joint_move([pose[0], pose[1], sz] + list(pose[3:]))
         self._move(list(pose), 'travel')
+
+    def _joint_move(self, pose, sol=None):
+        from DR_common2 import posx
+        if sol is None:
+            sol = self.dr.get_current_solution_space()
+            if not isinstance(sol, int) or sol < 0:
+                sol = self.s['leave_sol']
+        k = self._scale
+        self._call(self.dr.amovejx(posx(list(pose)), vel=self.s['joint_vel'] * k,
+                                   acc=self.s['joint_acc'] * k, sol=sol), 'amovejx')
+        self._wait()
 
     def _fz(self):
         f = self.dr.get_tool_force()
@@ -505,6 +590,11 @@ class Marking:
         """Go down from z_from toward z_to; return the TCP z at touch or None."""
         s = self.s
         self._move(self._pose(x, y, z_from), 'travel')
+        if s['virtual_touch']:                # no sheet in the emulator: assume the touch
+            lo, hi = s['pen_tip_mm']
+            z = s['sheet_top_z'] + (lo + hi) / 2
+            self._move(self._pose(x, y, z), 'probe')
+            return z
         time.sleep(0.2)
         self._f0 = self._fz()
         self._call(self.dr.amovel(self._posx(x, y, z_to), vel=s['probe_vel'],
@@ -516,10 +606,16 @@ class Marking:
         """Poll the running move. touch=True: stop at contact, return True."""
         t0 = time.monotonic()
         fails = 0
+        started = False
         while True:
             st = self.dr.check_motion()
             if st == 0:                               # idle
-                return False
+                # Right after amovel the controller can still report idle:
+                # only trust it once the move has started or start_wait_s passed.
+                if started or time.monotonic() - t0 >= self.s['start_wait_s']:
+                    return False
+                time.sleep(0.02)
+                continue
             if st is None or st < 0:                  # the status call failed
                 fails += 1
                 if fails >= 5:
@@ -527,11 +623,12 @@ class Marking:
                 time.sleep(0.05)
                 continue
             fails = 0
+            started = True
             kind = self._should_stop()
             if kind:
                 self._halt(kind)
                 raise Stopped(kind)
-            if time.monotonic() - t0 > self.s['motion_timeout_s']:
+            if time.monotonic() - t0 > self.s['motion_timeout_s'] / self._scale:
                 self._safe(lambda: self._stop(self.dr.DR_SSTOP))
                 raise StepError('동작 시간 초과')
             fz = abs(self._fz() - self._f0)
@@ -566,8 +663,8 @@ class Marking:
         p = self._now()
         p[2] += 30.0                               # pause: lift the pen straight up, keep it
         from DR_common2 import posx
-        self._safe(lambda: self.dr.movel(posx(p), vel=self.s['travel_vel'],
-                                         acc=self.s['travel_acc']))
+        vel, acc = self._va('travel')
+        self._safe(lambda: self.dr.movel(posx(p), vel=vel, acc=acc))
 
 
 # ------------------------------------------------------------------ test run
@@ -582,7 +679,9 @@ def main():
     ros2 run seat_motion marking O 455 -1.5 30                    # draw once
     ros2 run seat_motion marking O 455 -1.5 30 --repeat 5         # 5 runs
     ros2 run seat_motion marking O 455 -1.5 30 --note "힘 1.5N"    # memo in the log
-    ros2 run seat_motion marking O 455 -1.5 30 --virtual          # virtual gripper
+    ros2 run seat_motion marking O 455 -1.5 30 --speed 30         # 30 % speed
+    ros2 run seat_motion marking O 455 -1.5 30 --virtual          # sodvir: virtual gripper,
+                                                                  # touch assumed (no sheet)
     Symbol is X, TRI or O; then robot base x, y (mm) and size (mm).
     """
     import sys
@@ -590,7 +689,7 @@ def main():
     if '--ros-args' in argv:
         argv = argv[:argv.index('--ros-args')]
     opts = {'--dry-run': False, '--virtual': False}
-    repeat, note, args = 1, '', []
+    repeat, note, speed, args = 1, '', 100, []
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -598,6 +697,9 @@ def main():
             opts[a] = True
         elif a == '--repeat':
             repeat = int(argv[i + 1])
+            i += 1
+        elif a == '--speed':
+            speed = int(argv[i + 1])
             i += 1
         elif a == '--note':
             note = argv[i + 1]
@@ -633,12 +735,13 @@ def main():
     logger = MarkingLog()
     print('기록 폴더:', logger.dir)
     marking = Marking(dr, dsr_node, Gripper(grip_node, virtual=opts['--virtual']),
-                      logger=logger)
+                      settings={'virtual_touch': opts['--virtual']}, logger=logger)
     try:
         for n in range(repeat):
             m = Mark(symbol=sym, x_mm=x, y_mm=y, size_mm=size, drawn=Mark.PENDING)
             try:
-                marks, tip, ok = marking.run([m], note=f'{note} ({n + 1}/{repeat})'.strip())
+                marks, tip, ok = marking.run([m], note=f'{note} ({n + 1}/{repeat})'.strip(),
+                                             speed_pct=speed)
                 print(f'[{n + 1}/{repeat}] drawn={marks[0].drawn} ok={ok}')
             except MarkingError as e:
                 print(f'[{n + 1}/{repeat}] 실패: {e}')
@@ -646,6 +749,7 @@ def main():
                 print('멈춤:', e)
                 break
     finally:
+        ex.shutdown()
         rclpy.shutdown()
 
 

@@ -1,0 +1,1402 @@
+"""검사 화면: 상단 바, 시트별 보기, 점 상세 · 알람 이력, 로그 서랍, 팝업 창, 속도, 하단 버튼."""
+
+from functools import partial
+import math
+import time
+
+from PyQt5.QtCore import pyqtSignal, QElapsedTimer, Qt, QTimer
+from PyQt5.QtGui import QColor
+from PyQt5.QtWidgets import (
+    QAbstractItemView, QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from .constants import (
+    AMBER, BAR_ERR, BAR_MUTED, BAR_TEXT, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL,
+    ERR, ERROR, ESTOP, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO,
+    JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED,
+    P_FAIL, P_MISS, P_NOW, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, POINTS,
+    POINTS_ROBOT, PRESS27, READY, RED, RED_SOFT, REWORK, RUNNING, SPEED_DEFAULT, STATE_COLOR_BAR,
+    STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG,
+    TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
+)
+from .convert import joint_order, joint_torques
+from .drawing import is_flagged, render_heatmap
+from .widgets import (
+    dot_icon, GradeTile, label, Lamp, panel, ResultView, SheetCanvas, StageBar, StepBar,
+)
+
+
+def new_record(item):
+    """시트 한 장의 화면 기록."""
+    return {'item': item, 'slot': 0, 'measured': {}, 'extras': [], 'result': None,
+            'final': False,
+            'heatmaps': {}, 'live_img': None,       # heatmaps = 최종 그림, live_img = 측정 중 그림
+            'done': False, 'grade': None, 'finished': None,
+            'step_times': {}, 'robot_times': {},   # 단계 → 초 (HMI 측정 / InspectionResult.step_times)
+            'speeds': []}                        # 이 시트를 작업한 속도 % (바뀐 순서대로)
+
+
+HELP_TEXT = [
+    ('작업 시작', '대기 상태에서 다음 칸의 시트부터 검사를 시작해요. 새 작업을 시작하면 화면의 '
+              '시트 이력, 로그, 알람 이력이 비워져요 (기록은 DB에 남아요).'),
+    ('동작 속도', '0~100 % 슬라이더예요. 대기나 일시정지에서만 바꾸고, 작업 시작 · 재개를 누를 때 '
+              '적용돼요. 0 %에서는 시작 · 재개할 수 없어요. 누르며 재는 속도는 바뀌지 않아요 '
+              '(측정값이 흔들리지 않게). 사이클 목표 시간은 속도 100 % 기준이에요.'),
+    ('일시정지 / 재개', '동작을 멈추고 손을 위로 빼요. 재개하면 멈춘 단계부터 이어서 해요 '
+                  '(측정 중이면 이어갈지 처음부터 할지 검사 노드가 정해요).'),
+    ('리셋', '일시정지 · 오류 · 비상정지에서만 눌러요. 누르기 전에 시트를 투입대 그 칸에, 펜과 압자를 '
+           '거치대에 다시 놓아요. 알람을 지우고 홈으로 간 뒤 대기하고, 시작하면 그 시트를 1단계부터 '
+           '다시 검사해요.'),
+    ('비상정지', '로봇을 즉시 멈춰요. 언제든 누를 수 있어요. 위험할 때는 컨트롤러의 실물 '
+             '비상정지 버튼을 누르세요.'),
+]
+SCROLL_BG = f'QScrollArea, QScrollArea > QWidget > QWidget {{background:{PANEL};}}'
+LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
+POINT_COLUMNS = ['번호', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
+
+
+class MainPage(QWidget):
+
+    logout = pyqtSignal()
+
+    def __init__(self, backend, db):
+        super().__init__()
+        self.backend, self.db = backend, db
+        self.user = 'admin'
+        self.cell = backend.snapshot()
+        self.prev_counts = self._counts(self.cell)
+        self.records = {}                     # item_id → 시트 기록 (이번 작업)
+        self.live_item, self.view_item, self.follow = 0, 0, True
+        self.run_open = False
+        self.run_started = False          # 새 작업을 연 뒤 RUNNING을 한 번이라도 받았는지
+        self.alarms, self.logs, self.log_level = [], [], None
+        self.current_pos, self.current_msg = None, None
+        self.view, self.kind = 0, STIFFNESS
+        self.accum_ms = 0
+        self.clock = QElapsedTimer()
+        self.last_rx, self.latency, self.link_ok = time.monotonic(), None, True
+        self.cur_step = None                  # (item, step, 작동 구간 시작 시각 또는 None) 지금 단계
+        self.resetting = False                # 리셋을 받아 홈으로 가는 중 (READY가 될 때까지)
+        db.on_error = lambda text: self.log(WARN, '기록', text)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._top_bar())
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self._body())
+        root.addWidget(scroll, 1)
+        root.addWidget(self._log_drawer())
+        root.addWidget(self._bottom_bar())
+        self._help_popup()
+        self._points_popup()
+        self._times_popup()
+        self._robot_popup()
+        self.popups = (self.help, self.points, self.times, self.robot_win)
+        self.joint_msg, self.joint_rx, self.joint_moving = None, 0.0, False
+        self.grip_msg, self.grip_rx = None, 0.0
+        self.speed_synced = False             # 첫 /cell/state를 받으면 슬라이더를 적용 중인 값에 맞춤
+
+        backend.state.connect(self.on_state)
+        backend.point.connect(self.on_point)
+        backend.judged.connect(self.on_judged)
+        backend.result.connect(self.on_result)
+        backend.joints.connect(self.on_joints)
+        backend.gripper.connect(self.on_gripper)
+        backend.alarm.connect(self.on_alarm)
+        backend.sheet_cleared.connect(self.on_sheet_cleared)
+        self.tick = QTimer(self)
+        self.tick.timeout.connect(self._on_tick)
+        self.tick.start(250)
+        self.on_state(self.cell)
+        self._rebuild_chips()
+        self._refresh_alarms()
+        self._refresh_view()
+
+    # ================================================================ 구성
+    def _top_bar(self):
+        bar = panel('topbar')
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(16, 10, 16, 10)
+        lay.setSpacing(14)
+        self.lamp = Lamp()
+        self.state_text = label('', 15, BAR_TEXT, True)
+        self.state_text.setMinimumWidth(70)
+        self.stages = StageBar()
+        self.count = label('', 15, BAR_TEXT)
+        self.link = QLabel()
+        self.link.setToolTip(f'/cell/state 수신 상태. {LINK_TIMEOUT:.0f}초 동안 안 오면 연결 끊김')
+        self.elapsed = label('', 15, BAR_TEXT)
+        self.elapsed.setToolTip('작업 경과 시간 (일시정지 중에는 멈춤)')
+        self.logout_btn = QPushButton('로그아웃')
+        self.logout_btn.setMinimumHeight(36)
+        self.logout_btn.clicked.connect(self._logout)
+        for w in (self.lamp, self.state_text):
+            lay.addWidget(w)
+        lay.addWidget(self.stages, 1)
+        for w in (self.count, self.link, self.elapsed, self.logout_btn):
+            lay.addWidget(w)
+        return bar
+
+    def _segmented(self, names, slot, checked=0):
+        group = QButtonGroup(self)
+        buttons = []
+        for i, name in enumerate(names):
+            b = QPushButton(name)
+            b.setObjectName('seg')
+            b.setCheckable(True)
+            b.setChecked(i == checked)
+            group.addButton(b, i)
+            buttons.append(b)
+        group.buttonClicked[int].connect(slot)
+        return group, buttons
+
+    def _body(self):
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(10)
+
+        strip = panel()
+        s = QHBoxLayout(strip)
+        s.setContentsMargins(14, 8, 14, 8)
+        self.item_text = label('', 14, MUTED)
+        self.detail_text = label('', 15, TEXT, True)
+        self.detail_text.setWordWrap(True)
+        s.addWidget(self.item_text)
+        s.addWidget(self.detail_text, 1)
+        lay.addWidget(strip)
+
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        sheet_panel = panel()
+        sp = QVBoxLayout(sheet_panel)
+        sp.setContentsMargins(14, 10, 14, 12)
+        sp.setSpacing(8)
+
+        chips_row = QHBoxLayout()
+        chips_row.setSpacing(8)
+        chips_row.addWidget(label('시트', 14, MUTED))
+        self.chip_area = QScrollArea()
+        self.chip_area.setWidgetResizable(True)
+        self.chip_area.setFixedHeight(38)
+        self.chip_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.chip_area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.chip_area.setStyleSheet(SCROLL_BG)
+        holder = QWidget()
+        self.chip_lay = QHBoxLayout(holder)
+        self.chip_lay.setContentsMargins(0, 0, 0, 0)
+        self.chip_lay.setSpacing(6)
+        self.chip_area.setWidget(holder)
+        chips_row.addWidget(self.chip_area, 1)
+        sp.addLayout(chips_row)
+
+        self.banner = QFrame()
+        self.banner.setObjectName('banner')
+        bl = QHBoxLayout(self.banner)
+        bl.setContentsMargins(12, 5, 8, 5)
+        self.banner_text = label('', 13, TEXT, True)
+        back = QPushButton('현재 작업으로')
+        back.setObjectName('small')
+        back.clicked.connect(lambda: self._view_sheet(self.live_item))
+        bl.addWidget(self.banner_text, 1)
+        bl.addWidget(back)
+        sp.addWidget(self.banner)
+
+        head = QHBoxLayout()
+        self.view_group, view_buttons = self._segmented(['누름 시트', '히트맵', '판정 결과'], self._set_view)
+        for b in view_buttons:
+            head.addWidget(b)
+        head.addStretch(1)
+        self.kind_group, self.kind_buttons = self._segmented(['강성 (%)', '두께 (mm)'], self._set_kind)
+        for b in self.kind_buttons:
+            head.addWidget(b)
+        sp.addLayout(head)
+
+        self.stack = QStackedWidget()
+        self.stack.setStyleSheet('QStackedWidget, SheetCanvas, ResultView, ResultView > QWidget '
+                                 f'{{background:{PANEL};}}')
+        self.canvas = SheetCanvas()
+        self.canvas.point_clicked.connect(self._select)
+        self.result_view = ResultView()
+        self.stack.addWidget(self.canvas)
+        self.stack.addWidget(self.result_view)
+        sp.addWidget(self.stack, 1)
+        row.addWidget(sheet_panel, 3)
+
+        right = QVBoxLayout()
+        right.setSpacing(12)
+        tiles = QGridLayout()
+        tiles.setSpacing(10)
+        self.tiles = {g: GradeTile(GRADE_TEXT[g], GRADE_COLOR[g])
+                      for g in (PASS, REWORK, FAIL, MANUAL)}
+        for n, t in enumerate(self.tiles.values()):
+            tiles.addWidget(t, n // 2, n % 2)
+        right.addLayout(tiles)
+
+        side = panel()
+        side.setMinimumWidth(320)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(14, 10, 14, 12)
+        sl.setSpacing(8)
+        tabs = QHBoxLayout()
+        self.tab_group, self.tab_buttons = self._segmented(['점 상세', '알람 이력'], self._set_tab)
+        for b in self.tab_buttons:
+            tabs.addWidget(b)
+        tabs.addStretch(1)
+        sl.addLayout(tabs)
+        self.side_stack = QStackedWidget()
+        self.side_text = QLabel()
+        self.side_text.setWordWrap(True)
+        self.side_text.setTextFormat(Qt.RichText)
+        self.side_text.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.alarm_list = QLabel()
+        self.alarm_list.setWordWrap(True)
+        self.alarm_list.setTextFormat(Qt.RichText)
+        self.alarm_list.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        alarm_scroll = QScrollArea()
+        alarm_scroll.setWidgetResizable(True)
+        alarm_scroll.setWidget(self.alarm_list)
+        alarm_scroll.setStyleSheet(SCROLL_BG)
+        side_scroll = QScrollArea()
+        side_scroll.setWidgetResizable(True)
+        side_scroll.setWidget(self.side_text)
+        side_scroll.setStyleSheet(SCROLL_BG)
+        self.side_stack.addWidget(side_scroll)
+        self.side_stack.addWidget(alarm_scroll)
+        self.side_stack.setStyleSheet(f'QStackedWidget {{background:{PANEL};}}')
+        sl.addWidget(self.side_stack, 1)
+        right.addWidget(side, 1)
+        row.addLayout(right, 2)
+        lay.addLayout(row, 1)
+        self._set_view(0)
+        return body
+
+    def _log_drawer(self):
+        box = panel('drawer')
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(16, 6, 16, 6)
+        lay.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        self.log_toggle = QPushButton('▸ 로그')
+        self.log_toggle.setObjectName('small')
+        self.log_toggle.clicked.connect(self._toggle_log)
+        head.addWidget(self.log_toggle)
+        self.filter_group, self.filter_buttons = self._segmented(['전체', 'INFO', 'WARN', 'ERROR'],
+                                                                 self._set_filter)
+        for b in self.filter_buttons:
+            b.setObjectName('chip')
+            head.addWidget(b)
+        self.log_last = label('', 12, MUTED)
+        self.log_last.setMinimumWidth(10)
+        self.log_last.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        head.addWidget(self.log_last, 1)
+        self.points_btn = QPushButton('점 측정')
+        self.points_btn.setObjectName('small')
+        self.points_btn.clicked.connect(self._toggle_points)
+        head.addWidget(self.points_btn)
+        self.times_btn = QPushButton('소요시간')
+        self.times_btn.setObjectName('small')
+        self.times_btn.clicked.connect(self._toggle_times)
+        head.addWidget(self.times_btn)
+        self.robot_btn = QPushButton('로봇 상태')
+        self.robot_btn.setObjectName('small')
+        self.robot_btn.clicked.connect(self._toggle_robot)
+        head.addWidget(self.robot_btn)
+        lay.addLayout(head)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(LOG_LINES)
+        self.log_view.setFixedHeight(140)
+        self.log_view.hide()
+        lay.addWidget(self.log_view)
+        return box
+
+    def _bottom_bar(self):
+        bar = panel('bottombar')
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(16, 10, 16, 6)
+        lay.setSpacing(4)
+        foot = QHBoxLayout()
+        foot.setSpacing(10)
+        foot.addWidget(label('동작 속도', 13, BAR_MUTED))
+        self.speed_slider = QSlider(Qt.Horizontal)
+        self.speed_slider.setRange(0, 100)
+        self.speed_slider.setSingleStep(1)
+        self.speed_slider.setPageStep(10)
+        self.speed_slider.setTickPosition(QSlider.TicksBelow)
+        self.speed_slider.setTickInterval(10)
+        applied = self.cell.get('speed_pct')
+        self.speed_slider.setValue(SPEED_DEFAULT if applied is None else applied)
+        self.speed_slider.setFixedWidth(280)
+        self.speed_slider.setMinimumHeight(30)
+        self.speed_slider.valueChanged.connect(self._speed_changed)
+        self.speed_value = label('', 16, BAR_TEXT, True)
+        self.speed_value.setMinimumWidth(48)
+        self.speed_note = label('', 12, BAR_MUTED)
+        self.speed_note.setMinimumWidth(190)
+        foot.addWidget(self.speed_slider)
+        foot.addWidget(self.speed_value)
+        foot.addWidget(self.speed_note)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        self.start_btn = QPushButton('작업 시작')
+        self.start_btn.setObjectName('start')
+        self.pause_btn = QPushButton('일시정지')
+        self.pause_btn.setObjectName('pause')
+        self.reset_btn = QPushButton('리셋')
+        self.reset_btn.setObjectName('reset')
+        self.estop_btn = QPushButton('비상정지')
+        self.estop_btn.setObjectName('estop')
+        for col, b in enumerate((self.start_btn, self.pause_btn, self.reset_btn, self.estop_btn)):
+            b.setMinimumHeight(58)
+            grid.addWidget(b, 0, col)
+            grid.setColumnStretch(col, 4 if b is self.estop_btn else 3)
+        self.start_btn.clicked.connect(self._start)
+        self.pause_btn.clicked.connect(self._pause_or_resume)
+        self.reset_btn.clicked.connect(self._reset)
+        self.estop_btn.clicked.connect(self._estop)
+        lay.addLayout(grid)
+        self.feedback = label('', 12, BAR_MUTED)
+        self.feedback.setMinimumWidth(10)
+        self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.help_btn = QPushButton('도움말')
+        self.help_btn.setObjectName('small')
+        self.help_btn.clicked.connect(self._toggle_help)
+        foot.addWidget(self.feedback, 1)
+        foot.addWidget(self.help_btn)
+        lay.addLayout(foot)
+        self._speed_changed(self.speed_slider.value())
+        return bar
+
+    def _popup_frame(self, title, width):
+        frame = QFrame(self)
+        frame.setObjectName('help')
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(16, 12, 16, 14)
+        lay.setSpacing(10)
+        head = QHBoxLayout()
+        title_label = label(title, 15, TEXT, True)
+        head.addWidget(title_label)
+        head.addStretch(1)
+        close = QPushButton('닫기')
+        close.setObjectName('small')
+        close.clicked.connect(frame.hide)
+        head.addWidget(close)
+        lay.addLayout(head)
+        frame.setFixedWidth(width)
+        frame.hide()
+        return frame, lay, title_label
+
+    def _help_popup(self):
+        self.help, lay, _t = self._popup_frame('버튼 도움말', 380)
+        for name, text in HELP_TEXT:
+            color = RED if name == '비상정지' else TEXT
+            w = QLabel(f'<b style="color:{color}">{name}</b><br>'
+                       f'<span style="color:{MUTED}">{text}</span>')
+            w.setWordWrap(True)
+            lay.addWidget(w)
+
+    def _points_popup(self):
+        self.points, lay, self.points_title = self._popup_frame('점 측정', 640)
+        self.table = QTableWidget(len(POINTS), len(POINT_COLUMNS))
+        self.table.setHorizontalHeaderLabels(POINT_COLUMNS)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.verticalHeader().setDefaultSectionSize(26)
+        self.table.setFixedHeight(26 * 12 + 30)
+        self.table.cellClicked.connect(lambda r, _c: self._select(r))
+        lay.addWidget(self.table)
+        self.points_note = label('', 12, MUTED)
+        self.points_note.setWordWrap(True)
+        lay.addWidget(self.points_note)
+
+    def _times_popup(self):
+        self.times, lay, self.times_title = self._popup_frame('단계별 소요시간', 540)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        self.time_rows = []
+        for k in range(1, 12):
+            number = label(str(k), 12, MUTED)
+            name = label(STEP_NAMES[k], 13, TEXT)
+            bar = StepBar()
+            value = label('', 13, TEXT)
+            value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            value.setMinimumWidth(56)
+            for col, w in enumerate((number, name, bar, value)):
+                grid.addWidget(w, k - 1, col)
+            self.time_rows.append((name, bar, value))
+        grid.setColumnStretch(2, 1)
+        lay.addLayout(grid)
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f'background:{LINE};')
+        lay.addWidget(line)
+        self.times_total = QLabel()
+        self.times_total.setWordWrap(True)
+        self.times_avg = QLabel()
+        self.times_avg.setWordWrap(True)
+        lay.addWidget(self.times_total)
+        lay.addWidget(self.times_avg)
+
+    def _robot_popup(self):
+        self.robot_win, lay, _t = self._popup_frame('로봇 상태', 500)
+        self.robot_age = label('', 12, MUTED)
+        lay.addWidget(self.robot_age)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(7)
+        for col, text in enumerate(('관절', '각도', '토크', '')):
+            grid.addWidget(label(text, 12, MUTED), 0, col)
+        self.robot_rows = []
+        for k, name in enumerate(JOINTS, start=1):
+            angle = label('-', 14, TEXT)
+            angle.setMinimumWidth(70)
+            torque = label('-', 14, TEXT)
+            torque.setMinimumWidth(80)
+            bar = StepBar()
+            grid.addWidget(label(name, 14, TEXT, True), k, 0)
+            for col, w in enumerate((angle, torque, bar), start=1):
+                grid.addWidget(w, k, col)
+            self.robot_rows.append((angle, torque, bar))
+        grid.setColumnStretch(3, 1)
+        lay.addLayout(grid)
+        self.torque_missing = label('', 12, AMBER)
+        self.torque_missing.setWordWrap(True)
+        self.torque_missing.hide()
+        lay.addWidget(self.torque_missing)
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f'background:{LINE};')
+        lay.addWidget(line)
+        self.robot_extra = QLabel()
+        self.robot_extra.setWordWrap(True)
+        lay.addWidget(self.robot_extra)
+        self.robot_note = label('토크 막대는 URDF 관절 토크 한계 대비예요 (J1 · J2 163, J3 96, '
+                                'J4~J6 50 N·m · 70 %부터 주황, 90 %부터 빨강).', 11, MUTED)
+        self.robot_note.setWordWrap(True)
+        lay.addWidget(self.robot_note)
+        self.robot_win.setToolTip('관절: /dsr01/joint_states (position rad → 도, effort N·m)\n'
+                                  '그리퍼: /onrobot_joint_states · 속도: /cell/state speed_pct')
+
+    # ================================================================ 팝업
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        for frame in self.popups:
+            if frame.isVisible():
+                self._place(frame)
+
+    def _place(self, frame):
+        frame.adjustSize()
+        drawer = self.findChild(QFrame, 'drawer')
+        y = drawer.y() - frame.height() - 8 if drawer else self.height() - frame.height()
+        frame.move(self.width() - frame.width() - 16, max(8, y))
+
+    def _toggle(self, frame):
+        for other in self.popups:
+            if other is not frame:
+                other.hide()
+        if frame.isVisible():
+            frame.hide()
+        else:
+            self._place(frame)
+            frame.show()
+            frame.raise_()
+
+    def _toggle_help(self):
+        self._toggle(self.help)
+
+    def _toggle_points(self):
+        self._refresh_points()
+        self._toggle(self.points)
+
+    def _toggle_times(self):
+        self._toggle(self.times)
+        self._refresh_times()
+
+    def _toggle_robot(self):
+        self._toggle(self.robot_win)
+        self._refresh_robot()
+
+    def _toggle_log(self):
+        show = not self.log_view.isVisible()
+        self.log_view.setVisible(show)
+        self.log_toggle.setText('▾ 로그' if show else '▸ 로그')
+        QTimer.singleShot(0, lambda: [self._place(f) for f in self.popups if f.isVisible()])
+
+    # ================================================================ 버튼
+    def _call(self, name, fn):
+        ok, message = fn()
+        self.feedback.setText(message)
+        self.feedback.setStyleSheet(f'color:{BAR_MUTED if ok else BAR_ERR};font-size:12px;')
+        self.log(INFO if ok else ERR, '명령', f'{name} → {"성공" if ok else "실패"}: {message}')
+        return ok
+
+    def _send_speed(self):
+        """
+        /cell/set_speed로 슬라이더 값을 보냅니다 (저장만, 적용은 시작 · 재개에서).
+
+        0 %면 보내지 않고 시작 · 재개를 막습니다. 서버도 0 %면 거절합니다.
+        """
+        v = self.speed_slider.value()
+        if v == 0:
+            what = '재개' if self.cell['state'] == PAUSED else '시작'
+            self.feedback.setText(f'속도가 0%입니다. 슬라이더를 올린 뒤 {what}하세요')
+            self.feedback.setStyleSheet(f'color:{BAR_ERR};font-size:12px;')
+            return False
+        ok, message = self.backend.set_speed(v)
+        if ok is None:                              # 속도 서비스가 아직 없는 셀: 건너뛰고 진행
+            self.log(WARN, '명령', f'속도 설정 건너뜀: {message}')
+            return True
+        return self._call('속도 설정', lambda: (ok, message))
+
+    def _start(self):
+        if not self._send_speed():
+            return
+        if not self.run_open and self.cell['state'] == READY:
+            self._new_run()
+        self._call('작업 시작', self.backend.start)
+
+    def _pause_or_resume(self):
+        if self.cell['state'] == PAUSED:
+            if self._send_speed():
+                self._call('재개', self.backend.resume)
+        else:
+            self._call('일시정지', self.backend.pause)
+
+    def _speed_changed(self, v):
+        self.speed_value.setText(f'{v}%')
+        self._refresh_speed_note()
+
+    def _refresh_speed_note(self):
+        st, applied = self.cell['state'], self.cell.get('speed_pct')
+        v = self.speed_slider.value()
+        now = f' (지금 {applied}%)' if applied is not None and v != applied else ''
+        if st == READY:
+            text = '시작할 때 적용' + now
+        elif st == PAUSED:
+            text = '재개할 때 적용' + now
+        else:
+            text = '동작 중 · 일시정지에서 변경'
+        self.speed_note.setText(text)
+        self.speed_slider.setToolTip(f'로봇 동작 속도 0~100 %. 대기 · 일시정지에서만 바꾸고 시작 · 재개할 때 적용해요 '
+                                     f'(지금 적용 중: {applied}%)' if applied is not None else '')
+
+    def _reset(self):
+        answer = QMessageBox.question(
+            self, '리셋', '리셋할까요?\n시트는 투입대 그 칸에, 펜과 압자는 거치대에 놓았는지 확인하세요.\n'
+            '알람을 지우고 홈으로 간 뒤 대기하고, 시작하면 그 시트를 1단계부터 다시 '
+            '검사합니다.')
+        if answer == QMessageBox.Yes and self._call('리셋', self.backend.reset):
+            # task_manager는 홈에 닿을 때까지 상태를 그대로 둡니다. 그동안 재개 · 리셋을 막습니다
+            self.resetting = self.cell['state'] in (PAUSED, ERROR, ESTOP)
+            self._apply_buttons()
+
+    def _estop(self):
+        self._call('비상정지', self.backend.emergency_stop)
+        self.resetting = False              # 홈 이동 중이었으면 그 자리에서 멈춤
+        self._apply_buttons()
+
+    def _logout(self):
+        if self.cell['state'] != READY:
+            self.feedback.setText('로봇 작동 중에는 로그아웃할 수 없습니다')
+            return
+        for frame in self.popups:
+            frame.hide()
+        self.log(INFO, '접속', f'{self.user} 로그아웃')
+        self.logout.emit()
+
+    def on_login(self, user):
+        self.user = user
+        self.log(INFO, '접속', f'{user} 로그인')
+
+    def _set_view(self, i):
+        self.view = i
+        for b in self.kind_buttons:
+            b.setVisible(i == 1)
+        self.stack.setCurrentIndex(1 if i == 2 else 0)
+        self.canvas.mode = 'image' if i == 1 else 'press'
+        self._refresh_canvas()
+
+    def _set_kind(self, i):
+        self.kind = i
+        self._refresh_canvas()
+
+    def _set_tab(self, i):
+        self.tab_buttons[i].setChecked(True)
+        self.side_stack.setCurrentIndex(i)
+
+    def _set_filter(self, i):
+        self.log_level = None if i == 0 else i - 1
+        self.log_view.clear()
+        shown = [e for e in self.logs if self.log_level is None or e[1] == self.log_level]
+        for e in shown[-LOG_LINES:]:
+            self.log_view.appendHtml(self._log_html(e))
+
+    def _select(self, idx):
+        self.canvas.selected = idx
+        self.canvas.update()
+        self._set_tab(0)
+        self._refresh_side()
+        self.table.selectRow(idx)
+
+    def _view_sheet(self, item):
+        if item not in self.records:
+            return
+        self.view_item = item
+        self.follow = item == self.live_item
+        self._rebuild_chips()
+        self._refresh_view()
+
+    # ================================================================ 작업 (run)
+    @staticmethod
+    def _counts(s):
+        return (s['count_pass'], s['count_rework'], s['count_fail'], s['count_manual'])
+
+    def _new_run(self, joined=False):
+        """
+        새 작업 시작: 화면의 시트 이력, 로그, 알람 이력을 비우고 DB에 새 작업을 엽니다.
+
+        joined = 이미 돌고 있는 셀에 HMI가 (다시) 붙은 경우 (EX-12).
+        """
+        self.records.clear()
+        self.alarms.clear()
+        self.logs.clear()
+        self.log_view.clear()
+        self.live_item = self.view_item = 0
+        self.follow = True
+        self.canvas.selected = None
+        self.current_pos = self.current_msg = None
+        self.cur_step = None
+        self.accum_ms = 0
+        self.clock.invalidate()
+        self.db.start_run(self.user)
+        self.run_open, self.run_started = True, joined
+        what = '돌고 있는 셀에 연결' if joined else '새 작업 시작'
+        self.log(INFO, '상태', f'{what} (작업 기록 #{self.db.run_id or "-"})')
+        self._rebuild_chips()
+        self._refresh_alarms()
+        self._refresh_view()
+
+    def _close_run(self):
+        done = sum(1 for r in self.records.values() if r['done'])
+        self.log(INFO, '상태', f'작업 종료 · 이번 작업 {done}장')
+        self.db.end_run(done)
+        self.run_open = False
+
+    def _rec(self, item):
+        if item not in self.records:
+            self.records[item] = new_record(item)
+            if self.follow or not self.view_item:
+                self.view_item = item
+            self._rebuild_chips()
+        return self.records[item]
+
+    def _finish(self, item, grade):
+        rec = self.records.get(item)
+        if rec is None:
+            return
+        rec['done'], rec['finished'] = True, time.time()
+        rec['grade'] = rec['result']['grade'] if rec['result'] else grade
+        self.db.sheet_finished(item, rec['grade'])
+        times = self._times(rec)
+        self.db.sheet_times(item, [round(times.get(k, -1.0), 2) for k in range(1, 12)],
+                            round(sum(times.values()), 2), rec['speeds'])
+        g = GRADE_TEXT.get(rec['grade'], '-')
+        self.log(INFO, '투입·배출', f'배출 완료 · 시트 #{item} · {g}')
+        self._rebuild_chips()
+        if item == self.view_item:
+            self._refresh_banner()
+            self._refresh_times()
+
+    # ================================================================ 백엔드 이벤트
+    def on_state(self, s):
+        self.last_rx = time.monotonic()
+        if 'stamp' in s:
+            ms = max(0.0, (time.time() - s['stamp']) * 1000)
+            self.latency = ms if self.latency is None else self.latency * 0.7 + ms * 0.3
+        prev, new = self.cell, s['state']
+        self._track_step(s)
+        if self.resetting and (new == READY or new != prev['state']):
+            self.resetting = False          # 홈 도착(READY), 또는 홈 이동 중 비상정지 · 실패
+
+        counts = self._counts(s)
+        if sum(counts) > sum(self.prev_counts):
+            grade = next((g for g in range(4) if counts[g] > self.prev_counts[g]), None)
+            self._finish(self.live_item, grade)
+        self.prev_counts = counts
+
+        if not self.run_open and new != READY and s['item_id']:
+            self._new_run(joined=True)          # HMI를 셀이 도는 중에 켰을 때 (EX-12)
+        if s['item_id'] and s['item_id'] != self.live_item and self.run_open:
+            self.live_item = s['item_id']
+            rec = self._rec(self.live_item)
+            rec['slot'] = s['slot']
+            self.db.sheet_started(self.live_item, s['slot'])
+            if self.follow:
+                self.view_item = self.live_item
+            self._rebuild_chips()
+            self._refresh_view()
+
+        if prev['state'] != new:
+            self.log(ERR if new in (ERROR, ESTOP) else INFO, '상태',
+                     f"{STATE_TEXT[prev['state']]} → {STATE_TEXT[new]}")
+        step_changed = s['step'] and (s['step'] != prev['step'] or s['item_id'] != prev['item_id'])
+        if step_changed:
+            self.log(INFO, '단계', f"{s['step']}. {s['step_name']} · 시트 #{s['item_id']}")
+            if s['step'] == 1:
+                self.log(INFO, '투입·배출', f"투입 시작 · {s['slot']}번 칸 · 시트 #{s['item_id']}")
+            elif s['step'] == 10:
+                self.log(INFO, '투입·배출', f"배출 시작 · 시트 #{s['item_id']}")
+
+        if prev['state'] == RUNNING and new != RUNNING and self.clock.isValid():
+            self.accum_ms += self.clock.elapsed()
+        if new == RUNNING and (prev['state'] != RUNNING or not self.clock.isValid()):
+            self.clock.restart()
+        applied, before = s.get('speed_pct'), prev.get('speed_pct')
+        if applied is not None and before is not None and applied != before:
+            self.log(INFO, '상태', f'적용 속도 {before}% → {applied}%')
+        self.cell = s
+        if applied is not None and (new not in (READY, PAUSED) or not self.speed_synced):
+            self.speed_synced = True                     # 작동 중에는 실제 적용 중인 속도를 보여줌
+            self.speed_slider.blockSignals(True)
+            self.speed_slider.setValue(applied)
+            self.speed_slider.blockSignals(False)
+            self.speed_value.setText(f'{applied}%')
+        rec = self.records.get(self.live_item)
+        if new == RUNNING and rec is not None and applied is not None \
+                and (not rec['speeds'] or rec['speeds'][-1] != applied):
+            rec['speeds'].append(applied)
+
+        if self.run_open and new == RUNNING:
+            self.run_started = True
+        # 시작 응답을 기다리는 동안 오는 READY에는 닫지 않습니다 (실제 셀은 응답이 늦게 옴)
+        if self.run_open and self.run_started and new == READY:
+            rec = self.records.get(self.live_item)
+            if rec is None or rec['done']:
+                self._close_run()
+
+        self.lamp.set_state(LAMP_COLOR[new], new in (ERROR, ESTOP))
+        self.state_text.setText(STATE_TEXT[new])
+        self.state_text.setStyleSheet(
+            f'color:{STATE_COLOR_BAR[new]};font-size:15px;font-weight:bold;')
+        self.stages.set_step(s['step'], new)
+        self.count.setText(f'작업 <b style="font-size:20px">{sum(counts)}</b>장')
+        for g, n in zip((PASS, REWORK, FAIL, MANUAL), counts):
+            self.tiles[g].set_count(n)
+        if s['step'] not in (4, 5, 6) and self.current_pos is not None:
+            self.current_pos = None
+            self._refresh_canvas()
+        self._refresh_strip()
+        self._apply_buttons()
+        self._update_clock()
+        self._refresh_link()
+        self._refresh_side()
+        self._refresh_times()
+        self._refresh_speed_note()
+
+    def on_point(self, m):
+        rec = self._rec(m['item_id'])
+        if m['kind'] == PRESS27 and m['point_idx'] > 0:
+            rec['measured'][m['point_idx'] - 1] = m
+        else:
+            rec['extras'].append((m['kind'], m['x_mm'], m['y_mm']))
+        self.current_pos = (m['x_mm'], m['y_mm'])
+        self.current_msg = m
+        self.db.point(m)
+        if not m['ok']:
+            where = (f"{m['point_idx']}번 점" if m['point_idx'] > 0
+                     else f"({m['x_mm']:.0f}, {m['y_mm']:.0f})")
+            self.log(WARN, '측정', f"시트 #{m['item_id']} {where} 측정 실패 (ok = false)")
+        if m['item_id'] == self.view_item:
+            self._refresh_canvas()
+            self._refresh_side()
+            self._refresh_points()
+
+    def on_judged(self, r):
+        """측정이 끝나는 순간의 판정. 결함 원 안의 점이 등급 색으로 바뀝니다."""
+        rec = self._rec(r['item_id'])
+        if rec['final']:
+            return                                         # 최종본이 먼저 왔으면 무시
+        rec['result'] = r
+        self.db.result(r)
+        text = f"시트 #{r['item_id']} {GRADE_TEXT[r['grade']]} · {DEFECT_TEXT[r['defect_type']]}"
+        if r['defect_type']:
+            text += f" ({r['defect_x_mm']:.0f}, {r['defect_y_mm']:.0f}) {r['defect_d_mm']:.0f} mm"
+        if r.get('note'):
+            text += f" · {r['note']}"
+        self.log(WARN if r['grade'] == MANUAL else INFO, '판정', text)
+        if r['item_id'] == self.view_item:
+            self._refresh_view()
+
+    def on_result(self, r):
+        """11단계가 끝난 최종 기록. 판정을 덮어쓰고 단계 시간 · 히트맵 그림을 저장합니다."""
+        rec = self._rec(r['item_id'])
+        if not rec['result']:                              # judged를 못 받은 경우
+            self.log(INFO, '판정', f"시트 #{r['item_id']} {GRADE_TEXT[r['grade']]} · "
+                     f"{DEFECT_TEXT[r['defect_type']]}")
+        rec['result'], rec['final'] = r, True
+        self.db.result(r)
+        for k, v in enumerate(r.get('step_times') or [], start=1):
+            if v > 0:
+                rec['robot_times'][k] = float(v)
+        for kind, values in ((STIFFNESS, r['stiffness_map']), (THICKNESS, r['thickness_map'])):
+            image = render_heatmap(values, kind)
+            rec['heatmaps'][kind] = image
+            self.db.heatmap(r['item_id'], kind, image)
+        if r['item_id'] == self.view_item:
+            self._refresh_view()
+
+    def on_joints(self, m):
+        """/dsr01/joint_states. 자주 오므로 저장만 하고 화면은 0.25초마다 갱신합니다."""
+        prev = self.joint_msg
+        self.joint_msg, self.joint_rx = m, time.monotonic()
+        vel = m.get('velocity') or []
+        if len(vel) >= 6:
+            self.joint_moving = any(abs(v) > 0.01 for v in vel[:6])
+        elif prev is not None:                         # velocity가 없으면 위치 변화로 판단
+            self.joint_moving = any(abs(a - b) > 0.0005 for a, b in
+                                    zip(self._joint_values(m)[0], self._joint_values(prev)[0]))
+
+    def on_gripper(self, m):
+        """/onrobot_joint_states."""
+        self.grip_msg, self.grip_rx = m, time.monotonic()
+
+    def on_alarm(self, a):
+        if a is None:
+            open_ = [x for x in self.alarms if not x['resolved']]
+            for x in open_:
+                x['resolved'] = True
+            if open_:
+                self.log(INFO, '알람', f'리셋으로 알람 {len(open_)}건을 해제했습니다')
+        else:
+            a = dict(a, resolved=a['level'] != ERR)
+            self.alarms.append(a)
+            self.db.alarm(a)
+            sheet = f" (시트 #{a['item_id']})" if a['item_id'] else ''
+            self.log(a['level'], '알람', f"{a['code']} {a['message']}{sheet}")
+            if a['level'] == ERR:
+                self.resetting = False      # 리셋 실패(홈 이동 안 됨) · 비상정지
+                self._apply_buttons()
+                self._set_tab(1)
+        self._refresh_alarms()
+
+    def on_sheet_cleared(self, item):
+        rec = self.records.get(item)
+        if rec is not None:
+            rec.update(measured={}, extras=[], result=None, final=False, heatmaps={},
+                       live_img=None,
+                       done=False, grade=None)
+            rec['step_times'].clear()       # 리셋: task_manager가 그 시트를 1단계부터 다시 하므로
+            rec['robot_times'].clear()
+        self.db.discard(item)
+        self.current_pos = None
+        self.cur_step = None
+        self.log(INFO, '상태', f'시트 #{item} 측정값을 버리고 다시 검사합니다')
+        if item == self.view_item:
+            self._refresh_view()
+
+    # ================================================================ 로그
+    def log(self, level, category, text):
+        e = (time.time(), level, category, text)
+        self.logs.append(e)
+        self.db.log(*e)
+        if self.log_level is None or level == self.log_level:
+            self.log_view.appendHtml(self._log_html(e))
+        stamp = time.strftime('%H:%M:%S', time.localtime(e[0]))
+        self.log_last.setText(f'{stamp}  [{LEVEL_NAME[level]}] {category} · {text}')
+        color = LEVEL_TEXT_COLOR[level] if level else MUTED
+        self.log_last.setStyleSheet(f'color:{color};font-size:12px;')
+
+    @staticmethod
+    def _log_html(e):
+        stamp, level, category, text = e
+        t = time.strftime('%H:%M:%S', time.localtime(stamp))
+        color = LEVEL_TEXT_COLOR[level]
+        safe = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        return (f'<span style="color:{MUTED}">{t}</span>&nbsp;&nbsp;'
+                f'<span style="color:{color}">[{LEVEL_NAME[level]}]</span>&nbsp;'
+                f'<span style="color:{MUTED}">{category}</span>&nbsp;·&nbsp;'
+                f'<span style="color:{TEXT}">{safe}</span>')
+
+    # ================================================================ 화면 갱신
+    def _on_tick(self):
+        lost = time.monotonic() - self.last_rx > LINK_TIMEOUT
+        if lost == self.link_ok:
+            self.link_ok = not lost
+            if lost:
+                self.log(WARN, '통신', f'연결 끊김 · {LINK_TIMEOUT:.0f}초 동안 /cell/state 수신 없음')
+            else:
+                self.log(INFO, '통신', '연결 복구')
+            self._apply_buttons()
+            self._refresh_strip()
+        self._refresh_link()
+        self._update_clock()
+        if self.times.isVisible() and self.view_item == self.live_item:
+            self._refresh_times()
+        if self.robot_win.isVisible():
+            self._refresh_robot()
+
+    def _apply_buttons(self):
+        st, ok = self.cell['state'], self.link_ok
+        self.start_btn.setEnabled(ok and st == READY)
+        homing = self.resetting
+        self.pause_btn.setEnabled(ok and st in (RUNNING, PAUSED) and not homing)
+        self.pause_btn.setText('재개' if st == PAUSED else '일시정지')
+        self.reset_btn.setEnabled(ok and st in (PAUSED, ERROR, ESTOP) and not homing)
+        tip = '리셋: 홈으로 가는 중이에요. 끝나면 작업 시작을 누르세요' if homing else ''
+        self.pause_btn.setToolTip(tip)
+        self.reset_btn.setToolTip(tip)
+        self.speed_slider.setEnabled(ok and st in (READY, PAUSED))
+        self.logout_btn.setEnabled(st == READY)
+        self.logout_btn.setToolTip('' if st == READY else '로봇 작동 중에는 로그아웃할 수 없습니다')
+
+    def _refresh_link(self):
+        if self.link_ok:
+            ms = f' · {self.latency:.0f} ms' if self.latency is not None else ''
+            text, fg, bg, border = f'연결됨{ms}', '#86EFAC', '#14532D', '#22C55E'
+        else:
+            gap = time.monotonic() - self.last_rx
+            text, fg, bg, border = f'연결 끊김 · {gap:.0f}초', '#FFFFFF', '#B91C1C', '#EF4444'
+        self.link.setText(text)
+        self.link.setStyleSheet(f'color:{fg};background:{bg};border:1px solid {border};'
+                                'border-radius:12px;padding:3px 10px;font-size:13px;'
+                                'font-weight:bold;')
+
+    def _refresh_strip(self):
+        s = self.cell
+        if s['item_id']:
+            step = f"{s['step']}. {s['step_name']}" if s['step'] else '대기'
+            slot = f" · {s['slot']}번 칸" if s['slot'] else ''
+            self.item_text.setText(f"시트 #{s['item_id']}{slot} · {step}   ")
+        else:
+            self.item_text.setText('')
+        if self.link_ok:
+            self.detail_text.setText(s['detail'])
+            self.detail_text.setStyleSheet(f'color:{TEXT};font-size:15px;font-weight:bold;')
+        else:
+            self.detail_text.setText('로봇과 연결이 끊겼습니다. 화면 비상정지가 전달되지 않을 수 있으니 '
+                                     '컨트롤러의 비상정지 버튼을 사용하세요.')
+            self.detail_text.setStyleSheet(f'color:{RED};font-size:15px;font-weight:bold;')
+
+    def _update_clock(self):
+        running = self.cell['state'] == RUNNING and self.clock.isValid()
+        sec = (self.accum_ms + (self.clock.elapsed() if running else 0)) // 1000
+        self.elapsed.setText(f'경과 <b style="font-family:monospace;font-size:18px">'
+                             f'{sec // 60:02d}:{sec % 60:02d}</b>')
+
+    def _rebuild_chips(self):
+        while self.chip_lay.count():
+            w = self.chip_lay.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        if not self.records:
+            self.chip_lay.addWidget(label('작업을 시작하면 검사한 시트가 여기에 쌓여요', 13, MUTED))
+        for item, rec in self.records.items():
+            viewed = item == self.view_item
+            if rec['done']:
+                b = QPushButton(f'#{item}')
+                b.setIcon(dot_icon(GRADE_COLOR.get(rec['grade'], MUTED)))
+                b.setToolTip(f"{GRADE_TEXT.get(rec['grade'], '-')} · "
+                             f"{time.strftime('%H:%M:%S', time.localtime(rec['finished']))} 완료")
+                border = f'2px solid {BLUE}' if viewed else f'1px solid {LINE}'
+                fg = TEXT
+            else:
+                b = QPushButton(f'#{item} 작업 중' if item == self.live_item else f'#{item} 다시 검사 대기')
+                border = f'2px solid {BLUE}' if viewed else f'1px dashed {BLUE}'
+                fg = BLUE_TEXT
+            bg = BLUE_DIM if viewed else PANEL2
+            b.setStyleSheet(f'QPushButton{{background:{bg};border:{border};'
+                            f'border-radius:7px;padding:3px 12px;color:{fg};font-size:13px;}}')
+            b.setMinimumHeight(30)
+            b.clicked.connect(partial(self._view_sheet, item))
+            self.chip_lay.addWidget(b)
+        self.chip_lay.addStretch(1)
+        QTimer.singleShot(0, lambda: self.chip_area.horizontalScrollBar().setValue(
+            self.chip_area.horizontalScrollBar().maximum() if self.follow else
+            self.chip_area.horizontalScrollBar().value()))
+
+    def _refresh_banner(self):
+        rec = self.records.get(self.view_item)
+        past = rec is not None and self.view_item != self.live_item
+        self.banner.setVisible(past)
+        if past:
+            g = GRADE_TEXT.get(rec['grade'], '판정 전')
+            when = time.strftime('%H:%M:%S', time.localtime(rec['finished'])) + ' 완료' \
+                if rec['finished'] else '미완료'
+            self.banner_text.setText(f'지난 시트 보기 · 시트 #{self.view_item} · {g} · {when}')
+
+    def _refresh_view(self):
+        rec = self.records.get(self.view_item)
+        self.canvas.rec = rec
+        self.result_view.set_result(rec['result'] if rec else None)
+        self._refresh_banner()
+        self._refresh_canvas()
+        self._refresh_side()
+        self._refresh_points()
+        self._refresh_times()
+
+    def _refresh_canvas(self):
+        rec = self.records.get(self.view_item)
+        self.canvas.rec = rec
+        self.canvas.live = self.view_item == self.live_item
+        self.canvas.current = self.current_pos
+        if self.view == 1:
+            self.canvas.image = self._heat_image(rec)
+            self.canvas.placeholder = ('측정값이 모이면 히트맵이 나와요\n강성은 10번째 점부터 보여요'
+                                       if self.kind == STIFFNESS else '측정값이 모이면 히트맵이 나와요')
+        self.canvas.update()
+
+    def _heat_image(self, rec):
+        """최종 그림이 있으면 그것을, 없으면 지금까지 받은 값으로 그립니다 (NaN은 건너뜀)."""
+        if rec is None:
+            return None
+        if self.kind in rec['heatmaps']:
+            return rec['heatmaps'][self.kind]
+        r = rec['result']
+        key = (self.kind, len(rec['measured']), id(r))
+        if rec['live_img'] and rec['live_img'][0] == key:
+            return rec['live_img'][1]
+        if r:                                              # 판정이 오면 전체 지도를 씁니다
+            values = r['stiffness_map'] if self.kind == STIFFNESS else r['thickness_map']
+        else:
+            field = 'stiffness_pct' if self.kind == STIFFNESS else 'contact_z_mm'
+            values = [rec['measured'][i][field] if i in rec['measured'] else math.nan
+                      for i in range(len(POINTS))]
+        if not any(math.isfinite(v) for v in values):
+            return None
+        image = render_heatmap(values, self.kind)
+        rec['live_img'] = (key, image)
+        return image
+
+    def _refresh_side(self):
+        rows = []
+        rec = self.records.get(self.view_item)
+        i = self.canvas.selected
+        if rec:
+            now = self.view_item == self.live_item and not rec['done']
+            rows.append(f'<p style="color:{MUTED};font-size:13px">시트 #{rec["item"]}'
+                        f'{" (지금 작업 중)" if now else ""}</p>')
+        if i is None:
+            rows.append(f'<p style="color:{MUTED}">시트의 점을 누르면 상세가 여기에 나와요</p>')
+        else:
+            x, y = POINTS_ROBOT[i]
+            edge = POINTS[i][2]
+            m = rec['measured'].get(i) if rec else None
+            rows.append(f'<p style="font-size:16px"><b>선택한 점 {i + 1}번</b></p>')
+            items = [('좌표', f'({x:g}, {y:g}) mm'), ('위치', '가장자리' if edge else '안쪽')]
+            if m and m['ok']:
+                items += [('힘', f"{m['force_n']:.1f} N"), ('깊이', f"{m['depth_mm']:.1f} mm"),
+                          ('두께', f"{m['contact_z_mm']:.1f} mm")]
+            elif m:
+                items.append(('측정', f'<span style="color:{VIOLET}">실패 (접촉 없음 또는 힘 상한 초과)</span>'))
+            else:
+                items.append(('측정', '아직 안 함'))
+            v = self._stiff(rec, i)
+            if v is not None:
+                color = RED if rec and is_flagged(rec['result'], i) else TEXT
+                guess = (f' <span style="color:{MUTED}">(어림)</span>'
+                         if self._estimated(rec, i) else '')
+                items.append(('강성', f'<span style="color:{color}">{v:+.0f}%</span>{guess}'))
+            rows.append(self._table(items))
+        m = self.current_msg
+        if self.current_pos is not None and m and self.view_item == self.live_item:
+            kind = ['27점 누름', '3×3 확인', '경계 탐색'][m['kind']] if m['kind'] < 3 else '기타'
+            rows.append(f'<p style="font-size:16px;margin-top:12px"><b>지금 누르는 점</b> '
+                        f'<span style="color:{P_NOW}">●</span></p>')
+            depth = (f"{m['depth_mm']:.1f} mm" if m['ok']
+                     else f'<span style="color:{VIOLET}">측정 실패</span>')
+            rows.append(self._table([('종류', kind), ('좌표', f"({m['x_mm']:.0f}, {m['y_mm']:.0f})"),
+                                     ('힘', f"{m['force_n']:.1f} N"), ('깊이', depth)]))
+        rows.append(f'<p style="color:{MUTED};font-size:12px;margin-top:14px">'
+                    f'<span style="color:{P_OK}">●</span> 정상 &nbsp;'
+                    f'<span style="color:{P_REWORK}">●</span> 재작업 대상 &nbsp;'
+                    f'<span style="color:{P_FAIL}">●</span> 불합격 대상<br>'
+                    f'<span style="color:{P_NOW}">●</span> 측정 중 &nbsp;'
+                    f'<span style="color:{P_TODO}">●</span> 미측정 &nbsp;'
+                    f'<span style="color:{P_MISS}">●</span> 측정 실패<br>'
+                    '주황 + 확인 점 · 작은 점 경계 탐색<br>보라 기호 = 펜으로 그릴 표시 · '
+                    '초록 원 = 기공 범위<br>강성 + = 단단함, - = 무름</p>')
+        self.side_text.setText(''.join(rows))
+
+    def _refresh_alarms(self):
+        unresolved = sum(1 for a in self.alarms if not a['resolved'])
+        tab = self.tab_buttons[1]
+        tab.setText(f'알람 이력 · 미해결 {unresolved}' if unresolved else f'알람 이력 ({len(self.alarms)})')
+        tab.setStyleSheet('' if not unresolved else
+                          f'QPushButton{{color:{RED};background:{RED_SOFT};'
+                          f'border:1px solid {RED};}}'
+                          f'QPushButton:checked{{color:white;background:{RED};'
+                          f'border-color:{RED};}}')
+        if not self.alarms:
+            self.alarm_list.setText(f'<p style="color:{MUTED}">이번 작업에서 발생한 알람이 없어요</p>')
+            return
+        rows = []
+        for a in reversed(self.alarms):
+            color = LEVEL_TEXT_COLOR[a['level']]
+            t = time.strftime('%H:%M:%S', time.localtime(a['stamp']))
+            sheet = f" · 시트 #{a['item_id']}" if a['item_id'] else ''
+            state = (f'<span style="color:{RED}"> · 미해결</span>' if not a['resolved'] else
+                     (f'<span style="color:{MUTED}"> · 해제됨</span>' if a['level'] == ERR else ''))
+            rows.append(f'<p style="margin:0 0 10px 0"><span style="color:{MUTED}">{t}</span> '
+                        f'<b style="color:{color}">{LEVEL_NAME[a["level"]]} {a["code"]}</b>'
+                        f'<span style="color:{MUTED}">{sheet}</span>{state}<br>'
+                        f'<span style="color:{TEXT}">{a["message"]}</span></p>')
+        self.alarm_list.setText(''.join(rows))
+
+    def _refresh_points(self):
+        rec = self.records.get(self.view_item)
+        self.points_title.setText(f'점 측정 · 시트 #{rec["item"]}' if rec else '점 측정')
+        result = rec['result'] if rec else None
+        for i, ((x, y), (_sx, _sy, edge)) in enumerate(zip(POINTS_ROBOT, POINTS)):
+            m = rec['measured'].get(i) if rec else None
+            values = [str(i + 1), f'({x:g}, {y:g})', '가장자리' if edge else '안쪽']
+            if m and m['ok']:
+                values += [f"{m['force_n']:.1f}", f"{m['depth_mm']:.1f}",
+                           f"{m['contact_z_mm']:.1f}"]
+            elif m:
+                values += [f"{m['force_n']:.1f}", '실패', '실패']
+            else:
+                values += ['-', '-', '-']
+            v = self._stiff(rec, i)
+            star = '*' if self._estimated(rec, i) else ''
+            values.append('-' if v is None else f'{v:+.0f}{star}')
+            for col, text in enumerate(values):
+                cell = QTableWidgetItem(text)
+                cell.setTextAlignment(Qt.AlignCenter)
+                if col == 6 and v is not None and is_flagged(result, i):
+                    cell.setForeground(QColor(RED))
+                elif m and not m['ok'] and col >= 3:
+                    cell.setForeground(QColor(VIOLET))
+                elif not m and col >= 3:
+                    cell.setForeground(QColor(MUTED))
+                self.table.setItem(i, col, cell)
+        if rec:
+            n = {k: sum(1 for e in rec['extras'] if e[0] == k) for k in (CHECK9, DETAIL)}
+            done = len(rec['measured'])
+            guess = any(self._estimated(rec, i) for i in rec['measured'])
+            self.points_note.setText(f'27점 중 {done}점 측정 · 추가 측정: 확인 {n[CHECK9]}회, '
+                                     f'경계 탐색 {n[DETAIL]}회 · '
+                                     '좌표는 로봇 베이스 mm · 줄을 누르면 시트에서 그 점을 표시해요'
+                                     + (' · * = 판정 전 화면 어림값' if guess else ''))
+        else:
+            self.points_note.setText('작업을 시작하면 측정값이 나와요')
+
+    # ================================================================ 소요시간
+    def _track_step(self, s):
+        """
+        단계별로 작동(RUNNING)한 시간만 더해 잽니다.
+
+        task_manager의 step_times와 같은 방식입니다. 일시정지 · 오류 · 비상정지 시간은 빼고,
+        재개로 같은 단계를 다시 지나가면 (멈춘 Action을 다시 보내 1 · 7 · 10단계로 돌아가는 경우)
+        그 단계에 더합니다.
+        """
+        now = time.time()
+        running = s['state'] == RUNNING
+        key = (s['item_id'], s['step']) if s['item_id'] and s['step'] else None
+        cur = self.cur_step
+        if cur and cur[2] is not None and (cur[:2] != key or not running):
+            rec = self.records.get(cur[0])
+            if rec is not None:
+                times = rec['step_times']
+                times[cur[1]] = times.get(cur[1], 0.0) + max(0.0, now - cur[2])
+            cur = (cur[0], cur[1], None)
+        if key is None:
+            self.cur_step = None
+            return
+        if cur is None or cur[:2] != key:
+            cur = (key[0], key[1], None)
+        if running and cur[2] is None:
+            cur = (key[0], key[1], now)
+        self.cur_step = cur
+
+    @staticmethod
+    def _times(rec):
+        """로봇이 보낸 값(step_times)을 먼저 쓰고, 없으면 HMI가 잰 값을 씁니다."""
+        if not rec:
+            return {}
+        return {**rec['step_times'], **rec['robot_times']}
+
+    @staticmethod
+    def _target(steps):
+        if steps & {7, 8, 9}:
+            return TARGET_DEFECT, '결함 확정'
+        if steps & {5, 6}:
+            return TARGET_CHECKED, '확인 거친 정상'
+        return TARGET_NORMAL, '정상'
+
+    def _live_elapsed(self):
+        """지금 단계에서 이번에 작동 중인 구간의 초 (멈춰 있으면 0)."""
+        start = self.cur_step[2]
+        return max(0.0, time.time() - start) if start is not None else 0.0
+
+    def _refresh_times(self):
+        if not self.times.isVisible():
+            return
+        rec = self.records.get(self.view_item)
+        self.times_title.setText(f'단계별 소요시간 · 시트 #{rec["item"]}' if rec else '단계별 소요시간')
+        times = self._times(rec)
+        live_step = live_val = None
+        if rec and not rec['done'] and self.cur_step and self.cur_step[0] == rec['item']:
+            live_step = self.cur_step[1]
+            live_val = times.pop(live_step, 0.0) + self._live_elapsed()   # 앞서 작동한 시간 + 지금
+        vmax = max(max(times.values(), default=0.0), (live_val or 0.0) * 1.25, 1.0)
+        longest = max(times, key=times.get) if rec and rec['done'] and times else None
+        for k, (name, bar, value) in enumerate(self.time_rows, start=1):
+            name_color, value_color = TEXT, TEXT
+            if k in times:
+                v = times[k]
+                hot = k == longest
+                bar.set_frac(v / vmax, AMBER if hot else BLUE)
+                value.setText(f'{v:.1f}s')
+                if hot:
+                    name_color = value_color = AMBER
+            elif k == live_step:
+                bar.set_frac(live_val / vmax, BLUE, faint=True)
+                value.setText(f'{live_val:.1f}s')
+                name_color = value_color = BLUE_TEXT
+            elif rec and (rec['done'] or (live_step and k < live_step)):
+                bar.set_frac(0)
+                value.setText('건너뜀')
+                name_color = value_color = MUTED
+            else:
+                bar.set_frac(0)
+                value.setText('대기' if rec else '-')
+                value_color = MUTED
+            name.setStyleSheet(f'color:{name_color};font-size:13px;')
+            value.setStyleSheet(f'color:{value_color};font-size:13px;')
+
+        if not rec:
+            self.times_total.setText(f'<span style="color:{MUTED}">작업을 시작하면 소요시간이 나와요</span>')
+        elif rec['done']:
+            total = sum(times.values())
+            target, kind = self._target(set(times))
+            ok = total <= target
+            self.times_total.setText(
+                f'합계 <b style="font-size:16px">{total:.1f}초</b> &nbsp; '
+                f'<span style="color:{GREEN if ok else RED}">목표 {target}초 '
+                f'{"이내" if ok else "초과"}</span> <span style="color:{MUTED}">({kind} 기준)</span>'
+                + self._speed_line(rec))
+        else:
+            so_far = sum(times.values()) + (live_val or 0)
+            self.times_total.setText(
+                f'지금까지 <b style="font-size:16px">{so_far:.1f}초</b> &nbsp; '
+                f'<span style="color:{MUTED}">합계와 목표 비교는 시트가 끝나면 나와요</span>'
+                + self._speed_line(rec))
+
+        totals = [sum(self._times(r).values()) for r in self.records.values()
+                  if r['done'] and r['grade'] != MANUAL and self._times(r)]
+        if totals:
+            avg = sum(totals) / len(totals)
+            ok = avg <= TARGET_LINE_AVG
+            self.times_avg.setText(
+                f'<span style="color:{MUTED}">이번 작업 평균</span> <b>{avg:.1f}초</b> '
+                f'<span style="color:{MUTED}">(완료 {len(totals)}장) · 평균 목표 {TARGET_LINE_AVG}초 이하 '
+                f'(속도 100% 기준)</span> '
+                f'<span style="color:{GREEN if ok else RED}">{"이내" if ok else "초과"}</span>')
+        else:
+            self.times_avg.setText(f'<span style="color:{MUTED}">이번 작업 평균: 아직 끝난 시트가 없어요</span>')
+
+    @staticmethod
+    def _speed_line(rec):
+        """목표 시간은 속도 100 % 기준. 이 시트를 작업한 속도를 함께 보여줍니다."""
+        speeds = rec['speeds']
+        if not speeds:
+            return ''
+        text = ' → '.join(f'{v}%' for v in speeds)
+        if min(speeds) >= 100:
+            return f'<br><span style="color:{MUTED}">작업 속도 {text}</span>'
+        return (f'<br><span style="color:{AMBER}">작업 속도 {text}</span> '
+                f'<span style="color:{MUTED}">· 목표 시간은 속도 100% 기준이에요</span>')
+
+    @staticmethod
+    def _estimated(rec, i):
+        """판정 전이고 강성 %를 화면이 어림한 점인지 (MeasurePoint에 stiffness_pct가 없을 때)."""
+        if not rec or rec['result']:
+            return False
+        m = rec['measured'].get(i)
+        return bool(m and m.get('stiffness_estimated'))
+
+    @staticmethod
+    def _stiff(rec, i):
+        """i번 점의 강성 %. 판정이 왔으면 stiffness_map, 아니면 점 메시지의 값 (NaN이면 None)."""
+        if not rec:
+            return None
+        if rec['result']:
+            v = rec['result']['stiffness_map'][i]
+            return v if math.isfinite(v) else None
+        m = rec['measured'].get(i)
+        v = m['stiffness_pct'] if m else None
+        return v if v is not None and math.isfinite(v) else None
+
+    # ================================================================ 로봇 상태
+    @staticmethod
+    def _joint_values(m):
+        """
+        관절 메시지 → (각도 rad 6개, 토크 N·m 6개 또는 None). 이름이 맞으면 이름 순서로.
+
+        토크는 NaN인 관절만 None, 모두 0 · NaN이면 전체 None (convert.joint_torques).
+        """
+        order = joint_order(m.get('name'))
+        pos = m.get('position') or []
+        q = [pos[i] for i in order] if len(pos) > max(order) else []
+        return q, joint_torques(m)
+
+    def _refresh_robot(self):
+        if not self.robot_win.isVisible():
+            return
+        m = self.joint_msg
+        if m is None:
+            self.robot_age.setText(f'<span style="color:{AMBER}">관절 값을 아직 받지 못했어요 '
+                                   '(/dsr01/joint_states)</span>')
+        else:
+            age = time.monotonic() - self.joint_rx
+            if age > JOINT_STALE_S:
+                self.robot_age.setText(f'<span style="color:{AMBER}">마지막 값 · {age:.0f}초 전 '
+                                       '(수신 끊김)</span>')
+            else:
+                source = ' · 토크: 두산 토크 서비스' if m.get('effort_source') == 'service' else ''
+                self.robot_age.setText(f'<span style="color:{GREEN}">●</span> 실시간 · '
+                                       f'{"움직이는 중" if self.joint_moving else "멈춤"}{source}')
+            q, tau = self._joint_values(m)
+            for k, (angle, torque, bar) in enumerate(self.robot_rows):
+                angle.setText(f'{math.degrees(q[k]):+.1f}°' if q and math.isfinite(q[k]) else '-')
+                if tau is None or tau[k] is None:       # 토크 없음 또는 그 관절만 NaN
+                    torque.setText('-')
+                    bar.set_frac(0)
+                    continue
+                frac = abs(tau[k]) / TORQUE_REF[k]
+                torque.setText(f'{tau[k]:+.1f} N·m')
+                bar.set_frac(frac, RED if frac >= 0.9 else AMBER if frac >= 0.7 else BLUE)
+            self.torque_missing.setVisible(tau is None)
+            self.torque_missing.setText('토크 값이 오지 않아요 (joint_states의 effort가 비었거나 0 · NaN뿐이고, '
+                                        '두산 토크 서비스도 응답 없음)')
+
+        g = self.grip_msg
+        if g is None or not g.get('position') or not math.isfinite(g['position'][0]):
+            grip = '<b>-</b> <span style="color:{0}">(값 없음)</span>'.format(MUTED)
+        else:
+            busy = any(abs(e) > 1e-6 for e in g.get('effort') or [])
+            stale = time.monotonic() - self.grip_rx > JOINT_STALE_S
+            state = '마지막 값' if stale else ('움직이는 중' if busy else '멈춤')
+            grip = (f'<b>{grip_width_mm(g["position"][0]):.0f} mm</b> '
+                    f'<span style="color:{MUTED}">· {state}</span>')
+        speed = self.cell.get('speed_pct')
+        speed_text = '-' if speed is None else f'{speed}%'
+        self.robot_extra.setText(
+            f'<span style="color:{MUTED}">그리퍼 폭</span> {grip} &nbsp;&nbsp; '
+            f'<span style="color:{MUTED}">적용 속도</span> <b>{speed_text}</b>')
+
+    @staticmethod
+    def _table(items):
+        cells = ''.join(f'<tr><td style="color:{MUTED};padding:3px 14px 3px 0">{k}</td>'
+                        f'<td style="padding:3px 0"><b>{v}</b></td></tr>' for k, v in items)
+        return f'<table style="font-size:14px">{cells}</table>'

@@ -12,10 +12,13 @@ from seat_interfaces.msg import Mark
 # Fake modules marking.py imports lazily.
 sys.modules.setdefault('DR_common2', types.SimpleNamespace(
     posx=lambda p: list(p), posj=lambda p: list(p)))
-_srv = types.ModuleType('dsr_msgs2.srv')
-_srv.MoveStop = types.SimpleNamespace(Request=lambda **k: k)
-sys.modules.setdefault('dsr_msgs2', types.ModuleType('dsr_msgs2'))
-sys.modules.setdefault('dsr_msgs2.srv', _srv)
+try:                           # the real one when Doosan's workspace is sourced, so
+    import dsr_msgs2.srv        # noqa: F401  other tests that import it still work
+except ImportError:
+    _srv = types.ModuleType('dsr_msgs2.srv')
+    _srv.MoveStop = types.SimpleNamespace(Request=lambda **k: k)
+    sys.modules['dsr_msgs2'] = types.ModuleType('dsr_msgs2')
+    sys.modules['dsr_msgs2.srv'] = _srv
 
 from seat_motion.marking import Marking, MarkingError, Stopped, symbol_strokes  # noqa: E402
 
@@ -29,7 +32,7 @@ def no_sleep(monkeypatch):
 
 SAFE_Z = 476.36
 TIP = 55.0                     # pen tip below the gripper tip
-SETTINGS = {'retries': 2}      # everything else: the real SETTINGS in marking.py
+SETTINGS = {'retries': 2, 'start_wait_s': 0.0}  # else: the real SETTINGS in marking.py
 PEN = (296.86, 255.18, 111.52)
 
 
@@ -42,7 +45,7 @@ class FakeRobot:
     DR_HOME_TARGET_USER = 1
     DR_BASE = 0
     ROBOT_MODE_AUTONOMOUS = 1
-    HOME = [367.0, 6.0, 520.0, 0.0, 180.0, 0.0]          # fkin of J3 = J5 = 90
+    HOME = [368.0, 6.2, 217.0, 45.0, 180.0, 45.0]        # fkin of J3 = J5 = 90 (TCP 208)
 
     def __init__(self, pen=True):
         self.pos = list(self.HOME)
@@ -57,6 +60,8 @@ class FakeRobot:
         self.fail_amovel = 0         # next n amovel calls return -1
         self.no_touch = 0            # next n probes find no sheet
         self.homed = 0
+        self.vels = []               # vel of every amovel
+        self.draw_vels = []          # vel of every amovec
         self.drop_after = None       # drop the pen after this many strokes
 
     def surface(self):
@@ -84,10 +89,18 @@ class FakeRobot:
             self.fail_amovel -= 1
             return -1
         self.moves.append((list(self.pos), list(p)))
+        self.vels.append(vel)
         self.target = list(p)
         return 0
 
+    def get_current_solution_space(self):
+        return 2
+
+    def amovejx(self, p, vel=None, acc=None, sol=None):
+        return self.amovel(p, vel=vel, acc=acc)
+
     def amovec(self, p1, p2, vel=None, acc=None, angle=None):
+        self.draw_vels.append(vel)
         self.drawn += [tuple(p1[:2]), tuple(p2[:2])]
         self.target = list(self.pos)
         return 0
@@ -214,6 +227,8 @@ def test_turns_only_in_the_air_and_holder_moves_are_vertical():
     robot = FakeRobot()
     make(robot).run([mark(Mark.X)])
     for a, b in robot.moves:
+        if robot.HOME in (a, b):          # joint moves out of / back to home may turn
+            continue
         if any(abs(p - q) > 0.05 for p, q in zip(a[3:], b[3:])):     # angle changes
             assert a[2] >= SAFE_Z - 0.1 and b[2] >= SAFE_Z - 0.1
         if math.dist(b[:3], PEN) < 1 or math.dist(a[:3], PEN) < 1:   # into / out of the holder
@@ -293,3 +308,42 @@ def test_dropped_pen_skips_the_rest():
     marks, _, ok = make(robot).run([mark(Mark.X), mark(Mark.O)])
     assert not ok and [m.drawn for m in marks] == [Mark.SKIPPED] * 2
     assert robot.homed == 1
+
+
+def test_speed_scales_moves_but_not_the_probe():
+    from seat_motion.marking import SETTINGS as S
+    robot = FakeRobot()
+    make(robot).run([mark(Mark.O)], speed_pct=30)
+    assert S['probe_vel'] in robot.vels                       # probe: unchanged
+    assert S['travel_vel'] * 0.3 in robot.vels                # travel: 30 %
+    assert S['travel_vel'] not in robot.vels
+    assert robot.draw_vels == [S['draw_vel'] * 0.3]           # drawing: 30 %
+    robot = FakeRobot()
+    make(robot).run([mark(Mark.O)], speed_pct=0)              # floor: min_speed_scale
+    assert S['travel_vel'] * S['min_speed_scale'] in robot.vels
+
+
+def test_wait_ignores_idle_before_the_move_starts():
+    robot = FakeRobot()
+    m = make(robot, start_wait_s=0.5)
+    m._f0 = 0.0
+    seq = [0, 0, 0, 2, 2, 0]                  # controller still idle right after amovel
+    robot.check_motion = lambda: seq.pop(0) if len(seq) > 1 else seq[0]
+    m._wait()
+    assert seq == [0]                         # waited for the move to start, then finish
+
+
+def test_virtual_touch_draws_without_a_sheet():
+    robot = FakeRobot()
+    robot.get_tool_force = lambda: [0.0] * 6         # emulator: no contact force
+    marks, tip, ok = make(robot, virtual_touch=True).run([mark(Mark.O)])
+    assert ok and marks[0].drawn == Mark.OK and tip == 55.0
+
+
+def test_empty_hand_stays_low_at_the_holder():
+    robot = FakeRobot()
+    make(robot).run([mark(Mark.O)])
+    from seat_motion.marking import SETTINGS as S
+    clear = S['free_z']
+    first, last = robot.moves[0][1], robot.moves[-2][1]          # out of home / before home
+    assert abs(first[2] - clear) < 0.1 and abs(last[2] - clear) < 0.1
