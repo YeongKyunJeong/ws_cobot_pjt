@@ -33,12 +33,23 @@ STEP_NAMES = ['', '칸 확인 · 집어 운반', '내려놓기', '정렬 · 가�
 STAGES = [('투입', 1, 2), ('위치 확정', 3, 3), ('측정 · 판정', 4, 6), ('결함 표시', 7, 9),
           ('배출', 10, 11)]
 
-BG, PANEL, PANEL2, LINE = '#13171C', '#1C2229', '#252C35', '#333C47'
-TEXT, MUTED = '#E8ECF1', '#8E98A6'
-BLUE, BLUE_DIM, BLUE_TEXT = '#3B82F6', '#1B3352', '#9EC5FF'
-GREEN, AMBER, RED, VIOLET = '#22C55E', '#F59E0B', '#EF4444', '#A78BFA'
+# 진한 파랑 · 흰색 테마. 위아래 바(BAR_*)는 진한 파랑 위에 흰 글자.
+BG, PANEL, PANEL2, LINE = '#CFE1FB', '#FFFFFF', '#BBD4F8', '#8FB4EC'
+TEXT, MUTED = '#0B2559', '#3F5F94'
+BLUE, BLUE_DIM, BLUE_TEXT = '#1D4ED8', '#BFDBFE', '#1E40AF'
+GREEN, AMBER, RED, VIOLET = '#16A34A', '#D97706', '#DC2626', '#7C3AED'
+BAR, BAR_LINE, BAR_CHIP = '#1E40AF', '#1E3A8A', '#2F5FD0'
+BAR_TEXT, BAR_MUTED, BAR_CHIP_TEXT = '#FFFFFF', '#DBEAFE', '#BFDBFE'
+BAR_ERR = '#FECACA'
 SHEET, SHEET_LINE = '#F2DE8A', '#8C7638'
 STATE_COLOR = {READY: GREEN, RUNNING: BLUE, PAUSED: AMBER, ERROR: RED, ESTOP: RED}
+# 진한 파랑 바 위에서 읽히는 상태 글자색
+STATE_COLOR_BAR = {READY: '#86EFAC', RUNNING: '#FFFFFF', PAUSED: '#FCD34D', ERROR: '#FCA5A5',
+                   ESTOP: '#FCA5A5'}
+# 바 위 상태등. 오류 · 비상정지는 흐리지 않은 빨강으로 눈에 띄게
+LAMP_COLOR = {READY: '#22C55E', RUNNING: '#FFFFFF', PAUSED: '#FBBF24', ERROR: '#EF4444',
+              ESTOP: '#EF4444'}
+RED_SOFT = '#FEE2E2'    # 미해결 알람 탭처럼 연한 빨강 바탕
 GRADE_COLOR = {PASS: GREEN, REWORK: AMBER, FAIL: RED, MANUAL: VIOLET}
 LEVEL_COLOR = {INFO: BLUE, WARN: AMBER, ERR: RED}
 LINK_TIMEOUT = 5.0  # /cell/state가 이 시간(초) 동안 안 오면 연결 끊김

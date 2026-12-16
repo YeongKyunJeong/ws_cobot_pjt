@@ -7,7 +7,8 @@ from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import QFrame, QGridLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from .constants import (
-    AMBER, BG, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL, DRAWN_OK, DRAWN_PENDING,
+    AMBER, BAR, BAR_CHIP, BAR_CHIP_TEXT,
+    BG, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL, DRAWN_OK, DRAWN_PENDING,
     DRAWN_SKIPPED, ERROR, ESTOP, FAIL, GRADE_CODE, GRADE_COLOR, GRADE_TEXT, GREEN, LINE, MANUAL,
     MARK_TEXT, MUTED, nearest_point, P_FAIL, P_MISS, P_NOW, P_NOW_LINE, P_OK, P_REWORK, P_RING,
     P_SHEET, P_SHEET_LINE, P_TEXT, P_TODO, P_TODO_TEXT, PANEL, PANEL2, PASS, PAUSED, POINTS, READY,
@@ -112,7 +113,7 @@ class SheetCanvas(QWidget):
             self._paint_press(p, sheet, k)
         if self.selected is not None:
             x, y, _e = POINTS[self.selected]
-            p.setPen(QPen(QColor('#1D4ED8'), 3))
+            p.setPen(QPen(QColor(BLUE), 3))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self.to_px(sheet, x, y), 16 * k, 16 * k)
 
@@ -235,17 +236,17 @@ class StageBar(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         gap, n = 6, len(STAGES)
         w = (self.width() - gap * (n - 1)) / n
-        now_color = {PAUSED: AMBER, ERROR: RED, ESTOP: RED}.get(self.state, BLUE)
+        now_color = {PAUSED: AMBER, ERROR: RED, ESTOP: RED}.get(self.state, '#FFFFFF')
         p.setFont(font_px(14, True))
         for i, (name, a, b) in enumerate(STAGES):
             r = QRectF(i * (w + gap), 2, w, self.height() - 4)
             if self.step and a <= self.step <= b:
-                fg = QColor('#FFFFFF' if now_color != AMBER else '#1A1200')
+                fg = QColor({AMBER: '#1A1200', '#FFFFFF': BAR}.get(now_color, '#FFFFFF'))
                 fill = QColor(now_color)
             elif self.step and self.step > b:
                 fill, fg = QColor(BLUE_DIM), QColor(BLUE_TEXT)
             else:
-                fill, fg = QColor(PANEL2), QColor(MUTED)
+                fill, fg = QColor(BAR_CHIP), QColor(BAR_CHIP_TEXT)
             p.setPen(Qt.NoPen)
             p.setBrush(fill)
             p.drawRoundedRect(r, 7, 7)

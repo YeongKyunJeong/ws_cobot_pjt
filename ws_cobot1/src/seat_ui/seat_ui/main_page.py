@@ -13,12 +13,13 @@ from PyQt5.QtWidgets import (
 )
 
 from .constants import (
-    AMBER, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL, ERR, ERROR, ESTOP, FAIL,
-    GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO, JOINT_NAMES, JOINT_STALE_S, JOINTS,
-    LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED, P_FAIL, P_MISS, P_NOW, P_OK,
-    P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, POINTS, POINTS_ROBOT, PRESS27, READY, RED,
-    REWORK, RUNNING, SPEED_DEFAULT, STATE_COLOR, STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED,
-    TARGET_DEFECT, TARGET_LINE_AVG, TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
+    AMBER, BAR_ERR, BAR_MUTED, BAR_TEXT, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL,
+    ERR, ERROR, ESTOP, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO, JOINT_NAMES,
+    JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED,
+    P_FAIL, P_MISS, P_NOW, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, POINTS,
+    POINTS_ROBOT, PRESS27, READY, RED, RED_SOFT, REWORK, RUNNING, SPEED_DEFAULT, STATE_COLOR_BAR,
+    STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG,
+    TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
 )
 from .drawing import is_flagged, render_heatmap
 from .widgets import (
@@ -51,7 +52,7 @@ HELP_TEXT = [
              '비상정지 버튼을 누르세요.'),
 ]
 SCROLL_BG = f'QScrollArea, QScrollArea > QWidget > QWidget {{background:{PANEL};}}'
-LEVEL_TEXT_COLOR = {INFO: '#8DB8F5', WARN: '#F5C76B', ERR: '#F59A94'}
+LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
 POINT_COLUMNS = ['번호', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
 
 
@@ -121,13 +122,13 @@ class MainPage(QWidget):
         lay.setContentsMargins(16, 10, 16, 10)
         lay.setSpacing(14)
         self.lamp = Lamp()
-        self.state_text = label('', 15, TEXT, True)
+        self.state_text = label('', 15, BAR_TEXT, True)
         self.state_text.setMinimumWidth(70)
         self.stages = StageBar()
-        self.count = label('', 15, TEXT)
+        self.count = label('', 15, BAR_TEXT)
         self.link = QLabel()
         self.link.setToolTip(f'/cell/state 수신 상태. {LINK_TIMEOUT:.0f}초 동안 안 오면 연결 끊김')
-        self.elapsed = label('', 15, TEXT)
+        self.elapsed = label('', 15, BAR_TEXT)
         self.elapsed.setToolTip('작업 경과 시간 (일시정지 중에는 멈춤)')
         self.logout_btn = QPushButton('로그아웃')
         self.logout_btn.setMinimumHeight(36)
@@ -196,7 +197,7 @@ class MainPage(QWidget):
         self.banner.setObjectName('banner')
         bl = QHBoxLayout(self.banner)
         bl.setContentsMargins(12, 5, 8, 5)
-        self.banner_text = label('', 13, '#F2D58A', True)
+        self.banner_text = label('', 13, TEXT, True)
         back = QPushButton('현재 작업으로')
         back.setObjectName('small')
         back.clicked.connect(lambda: self._view_sheet(self.live_item))
@@ -215,7 +216,7 @@ class MainPage(QWidget):
         sp.addLayout(head)
 
         self.stack = QStackedWidget()
-        self.stack.setStyleSheet('QStackedWidget, SheetCanvas, ResultView '
+        self.stack.setStyleSheet('QStackedWidget, SheetCanvas, ResultView, ResultView > QWidget '
                                  f'{{background:{PANEL};}}')
         self.canvas = SheetCanvas()
         self.canvas.point_clicked.connect(self._select)
@@ -321,7 +322,7 @@ class MainPage(QWidget):
         lay.setSpacing(4)
         foot = QHBoxLayout()
         foot.setSpacing(10)
-        foot.addWidget(label('동작 속도', 13, MUTED))
+        foot.addWidget(label('동작 속도', 13, BAR_MUTED))
         self.speed_slider = QSlider(Qt.Horizontal)
         self.speed_slider.setRange(0, 100)
         self.speed_slider.setSingleStep(1)
@@ -333,9 +334,9 @@ class MainPage(QWidget):
         self.speed_slider.setFixedWidth(280)
         self.speed_slider.setMinimumHeight(30)
         self.speed_slider.valueChanged.connect(self._speed_changed)
-        self.speed_value = label('', 16, TEXT, True)
+        self.speed_value = label('', 16, BAR_TEXT, True)
         self.speed_value.setMinimumWidth(48)
-        self.speed_note = label('', 12, MUTED)
+        self.speed_note = label('', 12, BAR_MUTED)
         self.speed_note.setMinimumWidth(190)
         foot.addWidget(self.speed_slider)
         foot.addWidget(self.speed_value)
@@ -359,7 +360,7 @@ class MainPage(QWidget):
         self.reset_btn.clicked.connect(self._reset)
         self.estop_btn.clicked.connect(self._estop)
         lay.addLayout(grid)
-        self.feedback = label('', 12, MUTED)
+        self.feedback = label('', 12, BAR_MUTED)
         self.feedback.setMinimumWidth(10)
         self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.help_btn = QPushButton('도움말')
@@ -436,7 +437,7 @@ class MainPage(QWidget):
         lay.addLayout(grid)
         line = QFrame()
         line.setFixedHeight(1)
-        line.setStyleSheet('background:#4A5563;')
+        line.setStyleSheet(f'background:{LINE};')
         lay.addWidget(line)
         self.times_total = QLabel()
         self.times_total.setWordWrap(True)
@@ -473,7 +474,7 @@ class MainPage(QWidget):
         lay.addWidget(self.torque_missing)
         line = QFrame()
         line.setFixedHeight(1)
-        line.setStyleSheet('background:#4A5563;')
+        line.setStyleSheet(f'background:{LINE};')
         lay.addWidget(line)
         self.robot_extra = QLabel()
         self.robot_extra.setWordWrap(True)
@@ -534,7 +535,7 @@ class MainPage(QWidget):
     def _call(self, name, fn):
         ok, message = fn()
         self.feedback.setText(message)
-        self.feedback.setStyleSheet(f'color:{MUTED if ok else RED};font-size:12px;')
+        self.feedback.setStyleSheet(f'color:{BAR_MUTED if ok else BAR_ERR};font-size:12px;')
         self.log(INFO if ok else ERR, '명령', f'{name} → {"성공" if ok else "실패"}: {message}')
         return ok
 
@@ -548,7 +549,7 @@ class MainPage(QWidget):
         if v == 0:
             what = '재개' if self.cell['state'] == PAUSED else '시작'
             self.feedback.setText(f'속도가 0%입니다. 슬라이더를 올린 뒤 {what}하세요')
-            self.feedback.setStyleSheet(f'color:{RED};font-size:12px;')
+            self.feedback.setStyleSheet(f'color:{BAR_ERR};font-size:12px;')
             return False
         ok, message = self.backend.set_speed(v)
         if ok is None:                              # 속도 서비스가 아직 없는 셀: 건너뛰고 진행
@@ -782,9 +783,10 @@ class MainPage(QWidget):
             if rec is None or rec['done']:
                 self._close_run()
 
-        self.lamp.set_state(STATE_COLOR[new], new in (ERROR, ESTOP))
+        self.lamp.set_state(LAMP_COLOR[new], new in (ERROR, ESTOP))
         self.state_text.setText(STATE_TEXT[new])
-        self.state_text.setStyleSheet(f'color:{STATE_COLOR[new]};font-size:15px;font-weight:bold;')
+        self.state_text.setStyleSheet(
+            f'color:{STATE_COLOR_BAR[new]};font-size:15px;font-weight:bold;')
         self.stages.set_step(s['step'], new)
         self.count.setText(f'작업 <b style="font-size:20px">{sum(counts)}</b>장')
         for g, n in zip((PASS, REWORK, FAIL, MANUAL), counts):
@@ -959,7 +961,7 @@ class MainPage(QWidget):
     def _refresh_link(self):
         if self.link_ok:
             ms = f' · {self.latency:.0f} ms' if self.latency is not None else ''
-            text, fg, bg, border = f'연결됨{ms}', '#7FD6A1', '#16281E', '#2E6B49'
+            text, fg, bg, border = f'연결됨{ms}', '#86EFAC', '#14532D', '#22C55E'
         else:
             gap = time.monotonic() - self.last_rx
             text, fg, bg, border = f'연결 끊김 · {gap:.0f}초', '#FFFFFF', '#B91C1C', '#EF4444'
@@ -1129,8 +1131,10 @@ class MainPage(QWidget):
         tab = self.tab_buttons[1]
         tab.setText(f'알람 이력 · 미해결 {unresolved}' if unresolved else f'알람 이력 ({len(self.alarms)})')
         tab.setStyleSheet('' if not unresolved else
-                          f'QPushButton{{color:white;background:#7F1D1D;border:1px solid {RED};}}'
-                          f'QPushButton:checked{{background:{RED};border-color:{RED};}}')
+                          f'QPushButton{{color:{RED};background:{RED_SOFT};'
+                          f'border:1px solid {RED};}}'
+                          f'QPushButton:checked{{color:white;background:{RED};'
+                          f'border-color:{RED};}}')
         if not self.alarms:
             self.alarm_list.setText(f'<p style="color:{MUTED}">이번 작업에서 발생한 알람이 없어요</p>')
             return
