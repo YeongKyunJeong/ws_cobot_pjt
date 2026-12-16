@@ -1,8 +1,0 @@
-11:14:11.035 run 20261216_111411 시작 실기 먼 모서리 50% (1/1)
-11:14:14.041 재시도: 펜 집기 1회 (그리퍼: 그리퍼 드라이버 응답 없음 (/onrobot/sendCommand))
-11:14:17.714 복구 중 무시한 오류: GripperError('그리퍼 드라이버 응답 없음 (/onrobot/sendCommand)')
-11:14:20.717 재시도: 펜 집기 2회 (그리퍼: 그리퍼 드라이버 응답 없음 (/onrobot/sendCommand))
-11:14:24.392 복구 중 무시한 오류: GripperError('그리퍼 드라이버 응답 없음 (/onrobot/sendCommand)')
-11:14:27.394 재시도: 펜 집기 3회 (그리퍼: 그리퍼 드라이버 응답 없음 (/onrobot/sendCommand))
-11:14:31.074 복구 중 무시한 오류: GripperError('그리퍼 드라이버 응답 없음 (/onrobot/sendCommand)')
-11:14:31.074 run 끝: FAIL 펜 집기 실패 (3회): 그리퍼: 그리퍼 드라이버 응답 없음 (/onrobot/sendCommand)

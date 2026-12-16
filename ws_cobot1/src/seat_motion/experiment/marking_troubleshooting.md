@@ -23,7 +23,7 @@
 
 ## 관절 속도 기록 (2026-12-16)
 
-- 기록: `ros2 bag record -o marking_result/joints_$(date +%H%M%S) /dsr01/joint_states`
+- 기록 (marking_result/ 는 로컬에만, git에 안 올림): `ros2 bag record -o marking_result/joints_$(date +%H%M%S) /dsr01/joint_states`
 - 분석: `python3 joint_speed.py marking_result/joints_HHMMSS` → 관절별 최대 속도와 15°/s 넘는 구간
 - `joints_102522`: 시트 위 수직 이동이 직선일 때. 먼 모서리에서 J3 37.6°/s (팔꿈치 특이점 근처)
 - `joints_103117`: 시트 위 이동을 관절 이동으로 바꾼 뒤. 모든 관절 15°/s 아래 (커밋 6b71248)
