@@ -65,7 +65,11 @@ SETTINGS = {
     'pen_pick_pose': [296.860, 255.180, 111.520, 95.65, 155.55, -80.76],
     'pen_open_mm': 50.0,            # gripper width to release the pen
     'pen_grip_mm': 2.0,             # gripper width to hold the pen
-    'pen_abc': [95.65, 155.55, -80.76],   # tool orientation while drawing (tilted)
+    # Drawing: the pick angle turned -90 deg about the vertical (the pen stays
+    # vertical). The pick angle itself cannot reach the far row at drawing height.
+    'pen_abc': [5.65, 155.55, -80.76],
+    'leave_sol': 2,                 # solution space of the joint move out of home
+    'joint_vel': 30.0, 'joint_acc': 60.0,       # deg/s for leaving home
     'pen_tip_mm': (50.0, 60.0),     # (min, max) pen tip below the gripper tip
     'pen_min_width_mm': 15.0,       # gripper narrower than this = no pen (pen is 15-20 mm)
 
@@ -90,6 +94,7 @@ SETTINGS = {
     'probe_vel': 10.0, 'probe_acc': 50.0,
     'draw_vel': 30.0, 'draw_acc': 100.0,
     'turn_vel': 60.0, 'turn_acc': 120.0,        # deg/s for turning in the air
+    'free_z': 240.0,                # empty hand: move at this TCP z (base), not safe_z
     'pen_insert_mm': 30.0,          # last part of the pen return, under compliance
     'pen_insert_stiffness': [300, 300, 3000, 100, 100, 100],  # soft XY to find the hole
 
@@ -200,6 +205,7 @@ class Marking:
         self._index = 0
         self._f0 = 0.0
         self._fmax = 0.0
+        self._at_home = False
         self._scale = 1.0
         self._tip = None
         self._no_width_logged = False
@@ -251,6 +257,7 @@ class Marking:
         self._feedback = feedback
         marks = list(marks)
         self._scale = min(1.0, max(self.s['min_speed_scale'], float(speed_pct) / 100.0))
+        self._at_home = True                  # every Action starts at home
         if self.logger:
             self.logger.start(dict(self.s, speed_pct=speed_pct), note)
         result, error = 'OK', ''
@@ -395,30 +402,33 @@ class Marking:
         finally:
             self._safe(self._release)
         self.holding_pen = False
-        self._move_z(self.s['safe_z'])
+        self._move_z(self._clear_z())         # empty hand: no need to go up to safe_z
+
+    def _clear_z(self):
+        return self.s['free_z']
 
     def _go_home(self):
-        """Up, across to above home, turn to the home angle in the air, joint move."""
-        self._move_z(self.s['safe_z'])
+        """
+        Up (to safe_z only with the pen in hand), then a joint move to home.
+
+        Home has the tool straight down, which cannot reach safe_z, so there is
+        no turn in the air here.
+        """
+        if self._at_home:
+            return
+        if self.holding_pen:
+            self._move_z(self.s['safe_z'])
         home = self.s['home']
         if home == 'user':
             self._call(self.dr.move_home(self.dr.DR_HOME_TARGET_USER), 'move_home')
             self._wait()
+            self._at_home = True
             return
         from DR_common2 import posj
-        hp = self.dr.fkin(posj(list(home)), self.dr.DR_BASE)
-        if isinstance(hp, (int, type(None))) or len(hp) < 6:
-            self.log('홈 좌표 계산(fkin) 실패: 관절 이동만 함')
-        else:
-            hp = [float(v) for v in hp]
-            here = self._now()
-            z = max(self.s['safe_z'], hp[2])
-            self._move_z(z)
-            self._move([hp[0], hp[1], z] + here[3:], 'travel')
-            self._move([hp[0], hp[1], z] + hp[3:], 'turn')
         vel, acc = self._va('home')
         self._call(self.dr.amovej(posj(list(home)), vel=vel, acc=acc), 'amovej')
         self._wait()
+        self._at_home = True
 
     # ---------------------------------------------------------------- draw
 
@@ -522,7 +532,18 @@ class Marking:
         raise StepError('현재 위치 읽기 실패')
 
     def _move(self, pose, speed):
+        """
+        Linear move, but a joint move for travel high over the sheet.
+
+        High over the sheet means start and end at or above the sponge top.
+        Straight lines there pass close to the elbow singularity near the far
+        edge. Probing and drawing stay linear.
+        """
         from DR_common2 import posx
+        top = self.s['sheet_top_z']
+        if speed == 'travel' and pose[2] >= top and self._now()[2] >= top:
+            self._joint_move(pose)
+            return
         vel, acc = self._va(speed)
         self._call(self.dr.amovel(posx(list(pose)), vel=vel, acc=acc), 'amovel')
         self._wait()
@@ -535,14 +556,31 @@ class Marking:
         self._move(p, 'travel')
 
     def _travel(self, pose):
-        """Up to safe_z, across (same angle), turn in the air, straight down."""
+        """Up to safe_z, joint move across (turning in the air), straight down."""
         sz = self.s['safe_z']
+        if self._at_home:                     # leaving home: joint move to above the target,
+            self._at_home = False             # at free_z with an empty hand
+            hz = sz if self.holding_pen else self._clear_z()
+            self._joint_move([pose[0], pose[1], hz] + list(pose[3:]), sol=self.s['leave_sol'])
+            self._move(list(pose), 'travel')
+            return
         self._move_z(sz)
-        here = self._now()
-        self._move([pose[0], pose[1], sz] + here[3:], 'travel')
-        if any(abs(a - b) > 0.05 for a, b in zip(here[3:], pose[3:])):
-            self._move([pose[0], pose[1], sz] + list(pose[3:]), 'turn')
+        # Across and turn in one joint move at safe_z: a straight line up here
+        # passes near the singularity, where the wrist whips round even at low
+        # speed. Keep the current solution space so the arm does not flip.
+        self._joint_move([pose[0], pose[1], sz] + list(pose[3:]))
         self._move(list(pose), 'travel')
+
+    def _joint_move(self, pose, sol=None):
+        from DR_common2 import posx
+        if sol is None:
+            sol = self.dr.get_current_solution_space()
+            if not isinstance(sol, int) or sol < 0:
+                sol = self.s['leave_sol']
+        k = self._scale
+        self._call(self.dr.amovejx(posx(list(pose)), vel=self.s['joint_vel'] * k,
+                                   acc=self.s['joint_acc'] * k, sol=sol), 'amovejx')
+        self._wait()
 
     def _fz(self):
         f = self.dr.get_tool_force()
