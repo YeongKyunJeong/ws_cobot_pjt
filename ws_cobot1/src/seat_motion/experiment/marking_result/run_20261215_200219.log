@@ -1,0 +1,2 @@
+20:02:19.002 run 20261215_200219 시작 sodvir 첫 시험 (1/1)
+20:02:19.007 run 끝: FAIL Tool/TCP가 다름: tool='' tcp='' (기대 'Tool Weight' / 'GripperDA_v1')

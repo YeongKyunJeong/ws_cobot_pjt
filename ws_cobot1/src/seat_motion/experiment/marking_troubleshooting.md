@@ -20,3 +20,10 @@
 - movejx(sol 2 고정)로 이동해 보니 가까운 점은 맞았지만, 링크가 서로 부딪힐 듯 크게 돌아서 되돌렸다.
 - 다음에 정할 것: 스펀지를 낮추기 / 펜을 짧게 잡기 / 이동 높이 낮추기 / 그릴 때 펜 방향 바꾸기 (A = 5.65면 9개 대표점 모두 z 480 이상 닿음, 실물로 펜 수직 확인 필요).
 - 에뮬레이터 준비: Tool/TCP가 없으므로 수동 모드(set_robot_mode 0)에서 'Tool Weight'와 'GripperDA_v1'(z 208mm)을 만들고 선택한 뒤, 자동 모드(1)로 돌린다.
+
+## 관절 속도 기록 (2026-12-16)
+
+- 기록: `ros2 bag record -o marking_result/joints_$(date +%H%M%S) /dsr01/joint_states`
+- 분석: `python3 joint_speed.py marking_result/joints_HHMMSS` → 관절별 최대 속도와 15°/s 넘는 구간
+- `joints_102522`: 시트 위 수직 이동이 직선일 때. 먼 모서리에서 J3 37.6°/s (팔꿈치 특이점 근처)
+- `joints_103117`: 시트 위 이동을 관절 이동으로 바꾼 뒤. 모든 관절 15°/s 아래 (커밋 6b71248)
