@@ -1,5 +1,7 @@
 """공용 위젯: 상태등, 단계 칩, 누름 시트(파스텔) 캔버스, 판정 결과, 등급 타일."""
 
+import math
+
 import numpy as np
 
 from PyQt5.QtCore import pyqtSignal, QPointF, QRectF, Qt, QTimer
@@ -319,6 +321,8 @@ class StepBar(QWidget):
         self.frac, self.color, self.faint = 0.0, BLUE, False
 
     def set_frac(self, frac, color=BLUE, faint=False):
+        if not math.isfinite(frac):         # NaN · inf는 min/max를 거치면 1.0(가득)이 되므로 비움
+            frac = 0.0
         self.frac, self.color, self.faint = max(0.0, min(1.0, frac)), color, faint
         self.update()
 

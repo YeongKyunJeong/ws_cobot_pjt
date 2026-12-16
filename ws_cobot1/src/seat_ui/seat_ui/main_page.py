@@ -14,13 +14,14 @@ from PyQt5.QtWidgets import (
 
 from .constants import (
     AMBER, BAR_ERR, BAR_MUTED, BAR_TEXT, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL,
-    ERR, ERROR, ESTOP, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO, JOINT_NAMES,
+    ERR, ERROR, ESTOP, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO,
     JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED,
     P_FAIL, P_MISS, P_NOW, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, POINTS,
     POINTS_ROBOT, PRESS27, READY, RED, RED_SOFT, REWORK, RUNNING, SPEED_DEFAULT, STATE_COLOR_BAR,
     STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG,
     TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
 )
+from .convert import joint_order, joint_torques
 from .drawing import is_flagged, render_heatmap
 from .widgets import (
     dot_icon, GradeTile, label, Lamp, panel, ResultView, SheetCanvas, StageBar, StepBar,
@@ -1339,16 +1340,15 @@ class MainPage(QWidget):
     # ================================================================ 로봇 상태
     @staticmethod
     def _joint_values(m):
-        """관절 메시지 → (각도 rad 6개, 토크 N·m 6개 또는 None). 이름이 맞으면 이름 순서로."""
-        names = list(m.get('name') or [])
-        named = all(n in names for n in JOINT_NAMES)
-        order = [names.index(n) for n in JOINT_NAMES] if named else range(6)
-        pos, eff = m.get('position') or [], m.get('effort') or []
-        q = [pos[i] for i in order] if len(pos) >= 6 else []
-        tau = [eff[i] for i in order] if len(eff) >= 6 else None
-        if tau is not None and all(t == 0 for t in tau):
-            tau = None                                  # 모두 0이면 값이 안 들어오는 것으로 봄
-        return q, tau
+        """
+        관절 메시지 → (각도 rad 6개, 토크 N·m 6개 또는 None). 이름이 맞으면 이름 순서로.
+
+        토크는 NaN인 관절만 None, 모두 0 · NaN이면 전체 None (convert.joint_torques).
+        """
+        order = joint_order(m.get('name'))
+        pos = m.get('position') or []
+        q = [pos[i] for i in order] if len(pos) > max(order) else []
+        return q, joint_torques(m)
 
     def _refresh_robot(self):
         if not self.robot_win.isVisible():
@@ -1368,8 +1368,8 @@ class MainPage(QWidget):
                                        f'{"움직이는 중" if self.joint_moving else "멈춤"}{source}')
             q, tau = self._joint_values(m)
             for k, (angle, torque, bar) in enumerate(self.robot_rows):
-                angle.setText(f'{math.degrees(q[k]):+.1f}°' if q else '-')
-                if tau is None:
+                angle.setText(f'{math.degrees(q[k]):+.1f}°' if q and math.isfinite(q[k]) else '-')
+                if tau is None or tau[k] is None:       # 토크 없음 또는 그 관절만 NaN
                     torque.setText('-')
                     bar.set_frac(0)
                     continue
@@ -1377,11 +1377,11 @@ class MainPage(QWidget):
                 torque.setText(f'{tau[k]:+.1f} N·m')
                 bar.set_frac(frac, RED if frac >= 0.9 else AMBER if frac >= 0.7 else BLUE)
             self.torque_missing.setVisible(tau is None)
-            self.torque_missing.setText('토크 값이 오지 않아요 (joint_states의 effort가 비었거나 모두 0, '
+            self.torque_missing.setText('토크 값이 오지 않아요 (joint_states의 effort가 비었거나 0 · NaN뿐이고, '
                                         '두산 토크 서비스도 응답 없음)')
 
         g = self.grip_msg
-        if g is None or not g.get('position'):
+        if g is None or not g.get('position') or not math.isfinite(g['position'][0]):
             grip = '<b>-</b> <span style="color:{0}">(값 없음)</span>'.format(MUTED)
         else:
             busy = any(abs(e) > 1e-6 for e in g.get('effort') or [])

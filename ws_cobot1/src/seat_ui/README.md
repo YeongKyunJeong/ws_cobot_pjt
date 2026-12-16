@@ -31,7 +31,7 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 | 구독 | `/onrobot_joint_states` | JointState | 그리퍼 폭 (`seat_motion/gripper.py`와 같은 환산) |
 | 호출 | `/cell/start` · `pause` · `resume` · `reset` · `emergency_stop` | std_srvs/Trigger | 하단 버튼 |
 | 호출 | `/cell/set_speed` | SetSpeed | 시작 · 재개 직전에 슬라이더 값 |
-| 호출 | `/dsr01/dsr_controller2/aux_control/get_joint_torque` | dsr_msgs2/GetJointTorque | joint_states의 effort가 비었을 때만 5 Hz |
+| 호출 | `/dsr01/dsr_controller2/aux_control/get_joint_torque` | dsr_msgs2/GetJointTorque | joint_states의 effort가 비었거나 0 · NaN뿐일 때만 5 Hz |
 
 서비스 응답은 최대 6초 기다리고, 기다리는 동안에도 화면은 움직입니다 (리셋 응답 중에도 비상정지가 눌림).
 비상정지 서비스가 응답하지 않으면 "컨트롤러의 비상정지 버튼을 누르세요"를 띄웁니다.
@@ -43,6 +43,8 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 - `/inspection/judged`: 아무도 안 내면 판정 색 · 판정 결과는 `/inspection/result`(배출 후)에 나옵니다.
 - `seat_interfaces/SetSpeed`: 타입이 없으면 속도를 보내지 않고 로그에 경고만 남기고 시작합니다.
 - `dsr_msgs2`: 없으면 토크 서비스 없이 effort만 씁니다. 둘 다 없으면 "토크 값이 오지 않아요"를 보여 줍니다.
+  두산 드라이버(`dsr_hardware2`)는 effort를 채우지 않아 NaN으로 오므로, 실제 로봇에서는 토크 서비스 값이 표시됩니다.
+  일부 관절만 NaN이면 그 관절만 `-`로 표시합니다.
 
 ### 파라미터
 
