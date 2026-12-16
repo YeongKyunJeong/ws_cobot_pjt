@@ -8,6 +8,9 @@ the pen) uses this one class and passes the width it wants in mm:
     grip.move(80.0)      # open to 80 mm, returns when the fingers stop
     grip.open_full()     # 110 mm
 
+width_mm() returns the measured width (from the finger joint on
+/onrobot_joint_states), e.g. to see that a pen is really in the fingers.
+
 The force stays at 40 N: the driver starts at the RG2 maximum and only 'i' or
 'd' commands change it, and nothing in this cell sends those.
 
@@ -21,6 +24,7 @@ another worker thread of a node spun by a MultiThreadedExecutor, never from a
 callback of a single-threaded executor (that would wait forever).
 """
 
+import math
 import threading
 import time
 
@@ -30,6 +34,11 @@ from sensor_msgs.msg import JointState
 
 MAX_WIDTH_MM = 110.0          # RG2 stroke
 FORCE_N = 40.0                # fixed (driver default for rg2)
+
+# RG2 finger linkage (onrobot_rg_control OnRobotRGControllerServer, gtype rg2):
+# width = 2 * (L3 cos(q + theta3) + dy + L1 cos(theta1)), q = finger joint rad.
+RG2_L1, RG2_L3 = 0.108505, 0.055
+RG2_THETA1, RG2_THETA3, RG2_DY = 1.41371, 0.76794, -0.0144
 
 # Stand-in node (m0609_rg2_bringup gripper_virtual_node.py) joint limits.
 VIRTUAL_OPEN_RAD = -0.558505
@@ -48,6 +57,12 @@ def width_command(width_mm):
     """
     width_mm = min(MAX_WIDTH_MM, max(0.0, float(width_mm)))
     return str(int(round(width_mm * 10)))
+
+
+def joint_to_width_mm(q):
+    """Return the RG2 width in mm for the driver's finger joint angle (rad)."""
+    return 2000.0 * (RG2_L3 * math.cos(q + RG2_THETA3) + RG2_DY
+                     + RG2_L1 * math.cos(RG2_THETA1))
 
 
 def virtual_command(width_mm):
@@ -69,6 +84,7 @@ class Gripper:
         self._settle_s = settle_s     # wait this long if no status arrives
         self._cli = node.create_client(SetCommand, service, callback_group=callback_group)
         self._busy = None             # None until the first status message
+        self._width = None            # measured width in mm (real driver only)
         self._status_t = 0.0
         self._lock = threading.Lock()
         if not virtual:
@@ -78,6 +94,11 @@ class Gripper:
     def ready(self, timeout_s=5.0):
         """Return True when the driver's service is up."""
         return self._cli.wait_for_service(timeout_sec=timeout_s)
+
+    def width_mm(self):
+        """Return the measured finger width in mm, or None if unknown (virtual)."""
+        with self._lock:
+            return self._width
 
     def open_full(self):
         """Open fully (110 mm)."""
@@ -109,6 +130,8 @@ class Gripper:
     def _on_status(self, msg):
         with self._lock:
             self._busy = any(abs(e) > 1e-6 for e in msg.effort)
+            if msg.position:
+                self._width = joint_to_width_mm(msg.position[0])
             self._status_t = time.monotonic()
 
     def _wait_stopped(self, sent):

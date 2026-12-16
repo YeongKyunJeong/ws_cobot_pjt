@@ -1,6 +1,10 @@
 """
 task_manager: runs the 11-step cell, handles the 5 buttons, publishes state.
 
+Speed: /cell/set_speed (1-100 %, READY or PAUSED only; 0 % is refused) is
+stored and applied at the next start / resume, then published as
+CellState.speed_pct. Each node reads it when an Action starts.
+
 Threads
 - The rclpy executor thread serves the 5 button services, the 5 Hz state timer,
   and Action / service futures.
@@ -34,6 +38,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from seat_interfaces.action import Home, Inspect, Load, Unload
 from seat_interfaces.action import Mark as MarkAction
 from seat_interfaces.msg import Alarm, CellState, InspectionResult, Mark
+from seat_interfaces.srv import SetSpeed
 from seat_task.steps import (INSPECT_STAGE_STEP, LOAD_STAGE_STEP, ON_BED_STAGES,
                              STEP_NAMES, UNLOAD_STAGE_STEP)
 from std_srvs.srv import Trigger
@@ -102,12 +107,16 @@ class TaskManager(Node):
         self._sheet = None
         self._slot = 1
         self._counts = {R.PASS: 0, R.REWORK: 0, R.FAIL: 0, R.MANUAL: 0}
+        self._speed_set = 50        # from /cell/set_speed, applied at start / resume
+        self._speed = 50            # applied now (CellState.speed_pct)
 
         best_effort = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self.pub_state = self.create_publisher(CellState, '/cell/state', best_effort)
         self.pub_alarm = self.create_publisher(Alarm, '/cell/alarm', reliable)
         self.pub_result = self.create_publisher(InspectionResult, '/inspection/result', reliable)
+        # Same message as soon as inspect is judged (before mark / unload), for the screen.
+        self.pub_judged = self.create_publisher(InspectionResult, '/inspection/judged', reliable)
 
         self.ac_load = ActionClient(self, Load, '/motion/load', callback_group=cb)
         self.ac_mark = ActionClient(self, MarkAction, '/motion/mark', callback_group=cb)
@@ -119,6 +128,7 @@ class TaskManager(Node):
                          ('resume', self._on_resume), ('reset', self._on_reset),
                          ('emergency_stop', self._on_estop)):
             self.create_service(Trigger, '/cell/' + name, fn, callback_group=cb)
+        self.create_service(SetSpeed, '/cell/set_speed', self._on_set_speed, callback_group=cb)
 
         self.create_timer(0.2, self._publish_state, callback_group=cb)
         self._worker = threading.Thread(target=self._worker_loop, daemon=True)
@@ -131,6 +141,9 @@ class TaskManager(Node):
         with self._lock:
             if self._state != CellState.READY:
                 return self._answer(res, False, 'start: READY에서만')
+            if self._speed_set == 0:
+                return self._answer(res, False, 'start: 속도 0%')
+            self._speed = self._speed_set
             self._interrupt = None
             self._set_state(CellState.RUNNING)
         self._wake.set()
@@ -149,9 +162,12 @@ class TaskManager(Node):
         with self._lock:
             if self._state != CellState.PAUSED:
                 return self._answer(res, False, 'resume: PAUSED에서만')
+            if self._speed_set == 0:
+                return self._answer(res, False, 'resume: 속도 0%')
         if not self._worker_idle.wait(3.0):
             return self._answer(res, False, '아직 멈추는 중, 잠시 후 다시')
         with self._lock:
+            self._speed = self._speed_set
             self._interrupt = None
             self._set_state(CellState.RUNNING)
         self._wake.set()
@@ -182,6 +198,15 @@ class TaskManager(Node):
             self._cancel_goals()
         self._alarm('EX-13', Alarm.ERROR, '비상정지: 시트는 투입대 그 칸, 펜 · 압자는 거치대에 두고 리셋')
         return self._answer(res, True, 'ESTOP')
+
+    def _on_set_speed(self, req, res):
+        with self._lock:
+            if self._state not in (CellState.READY, CellState.PAUSED):
+                return self._answer(res, False, 'set_speed: READY · PAUSED에서만')
+            if not 1 <= req.speed_pct <= 100:
+                return self._answer(res, False, 'set_speed: 1~100%')
+            self._speed_set = req.speed_pct
+        return self._answer(res, True, f'{req.speed_pct}% 저장 (다음 start · resume 때 적용)')
 
     @staticmethod
     def _answer(res, ok, msg):
@@ -235,6 +260,7 @@ class TaskManager(Node):
             m.count_rework = self._counts[R.REWORK]
             m.count_fail = self._counts[R.FAIL]
             m.count_manual = self._counts[R.MANUAL]
+            m.speed_pct = self._speed
         self.pub_state.publish(m)
 
     def _alarm(self, code, level, message):
@@ -454,6 +480,7 @@ class TaskManager(Node):
         s.final = r
         s.grade = r.grade
         s.marks = list(r.marks)
+        self.pub_judged.publish(self._result_msg(s))
         s.phase = 'mark' if s.marks else 'unload'
 
     # mark (steps 7-9)
@@ -514,6 +541,16 @@ class TaskManager(Node):
         with self._lock:
             self._close_step_time()
             self._step_t = None   # the next sheet must not inherit this step's time
+        m = self._result_msg(s)
+        self.pub_result.publish(m)
+        with self._lock:
+            self._counts[s.grade] = self._counts.get(s.grade, 0) + 1
+        self.get_logger().info(
+            f'item {s.item_id}: grade {s.grade} → 칸 {s.sort_slot}, {m.cycle_time_s:.1f}s')
+        s.phase = 'done'
+
+    def _result_msg(self, s):
+        """Build the sheet's InspectionResult so far (on /inspection/judged: marks PENDING)."""
         m = InspectionResult()
         m.stamp = self.get_clock().now().to_msg()
         m.item_id = s.item_id
@@ -536,12 +573,7 @@ class TaskManager(Node):
         m.step_times = [float(t) for t in s.step_times]
         m.cycle_time_s = float(time.monotonic() - s.t0)
         m.note = s.note or m.note
-        self.pub_result.publish(m)
-        with self._lock:
-            self._counts[s.grade] = self._counts.get(s.grade, 0) + 1
-        self.get_logger().info(
-            f'item {s.item_id}: grade {s.grade} → 칸 {s.sort_slot}, {m.cycle_time_s:.1f}s')
-        s.phase = 'done'
+        return m
 
 
 def main(args=None):
