@@ -13,7 +13,7 @@ from seat_interfaces.msg import CellState
 from std_srvs.srv import Trigger
 
 from ..motion_server_VR19 import HOME_JOINTS, RG2, check_joint_step, pose_error
-from .path import pass_plan, POINTS, SLOT_OF_GRADE
+from .path import pass_plan, POINTS, PUSH_END, SLOT_OF_GRADE
 
 
 def unload_limits(step, scale, fast):
@@ -23,7 +23,7 @@ def unload_limits(step, scale, fast):
         if fast:
             if step.reference == 'push':
                 limits = (80., 60.)
-            elif step.target == POINTS['push_end'][0]:
+            elif step.target == PUSH_END:
                 limits = (26., 20.)  # Cushion contact
             else:
                 limits = (80., 40.)  # Retreat

@@ -40,9 +40,15 @@ def shift(p, y=0., z=0., x=0.):
     return (p[0]+x, p[1]+y, p[2]+z, *p[3:])
 
 
+# The push stops this far short of the taught push_end (BASE +Y, the push runs -Y):
+# 12-17 the sheet went 5 mm too far for the regrasp.
+PUSH_SHORT_MM = 5.0
+PUSH_END = shift(POINTS['push_end'][0], y=PUSH_SHORT_MM)
+
+
 def pass_plan(slot=1):
     start = POINTS['push'][0]
-    end = POINTS['push_end'][0]
+    end = PUSH_END
     retreat = shift(end, y=30.)
     grasp = POINTS['grasp'][0]
     # Provisional clearance points require fixture validation before commissioning.

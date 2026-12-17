@@ -14,7 +14,7 @@ from seat_motion.motion_server_VR19 import HOME_JOINTS, check_joint_step
 def test_path():
     steps = pass_plan()
     assert [s.target for s in steps if s.command == 'width'] == [96, 15, 96]
-    assert [s.target[1] for s in steps if s.command == 'line'] == pytest.approx([250.13, 88.04, 118.04])
+    assert [s.target[1] for s in steps if s.command == 'line'] == pytest.approx([250.13, 93.04, 123.04])
     assert steps[-3].target == POINTS['pass'][0]
     assert POINTS['pass'][1][1] == 28.29
     assert steps[-1].command == 'home'
@@ -100,7 +100,7 @@ def test_ui_push_speed(server):
     handle = MagicMock(request=Unload.Goal(item_id=1), is_cancel_requested=False)
     server.cell[1].speed_pct = 100
     step = pass_plan()[3]
-    assert step.target == (442.47, 88.04, 90.05, 125.39, -178.47, -58.34)
+    assert step.target == (442.47, 93.04, 90.05, 125.39, -178.47, -58.34)
     server.perform(step, {step: (2, HOME_JOINTS, HOME_JOINTS)}, server.running(handle))
     req = server.node.call_driver.call_args_list[1].args[1]
     assert req.vel[0] == 22.5
@@ -148,3 +148,9 @@ def test_fast_unload_profile(slot):
         assert unload_limits(step, .5, True) == tuple(x / 2 for x in fast)
     assert [unload_limits(s, 1., True)[0] for s in moves] == [
         80, 80, 26, 80, 80, 80, 80, 80, 80, 80, 80]
+
+
+def test_short_push_keeps_the_slow_cushion_contact():
+    from seat_motion.unload.server import unload_limits
+    step = pass_plan()[3]
+    assert unload_limits(step, 1.0, True) == (26., 20.)
