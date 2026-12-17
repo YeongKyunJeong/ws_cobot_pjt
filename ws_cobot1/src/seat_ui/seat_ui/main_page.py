@@ -1086,6 +1086,17 @@ class MainPage(QWidget):
             return None
         return next((i for i in range(len(POINTS)) if i not in rec['measured']), None)
 
+    def _heat_placeholder(self, rec):
+        """히트맵이 비었을 때 안내. 두께가 전부 NaN이면 기다려도 안 나오므로 이유를 알려 줍니다."""
+        if self.kind == STIFFNESS:
+            return '측정값이 모이면 히트맵이 나와요\n강성은 10번째 점부터 보여요'
+        got = [m for m in rec['measured'].values() if m['ok']] if rec else []
+        if got and not any(math.isfinite(m['contact_z_mm']) for m in got):
+            # 검사 노드에 board_z_mm(판 높이)가 없으면 contact_z_mm(두께)를 NaN으로 보냅니다
+            return ('두께 값이 오지 않아요 (검사 노드의 board_z_mm 미설정)\n'
+                    '강성 히트맵은 볼 수 있어요')
+        return '측정값이 모이면 히트맵이 나와요'
+
     def _refresh_canvas(self):
         rec = self.records.get(self.view_item)
         self.canvas.rec = rec
@@ -1093,8 +1104,7 @@ class MainPage(QWidget):
         self.canvas.current = self.current_pos
         self.canvas.now_idx = self._pressing(rec)
         if self.view == 1:
-            self.canvas.placeholder = ('측정값이 모이면 히트맵이 나와요\n강성은 10번째 점부터 보여요'
-                                       if self.kind == STIFFNESS else '측정값이 모이면 히트맵이 나와요')
+            self.canvas.placeholder = self._heat_placeholder(rec)
             if self.dim:
                 values = self._heat_values(rec)
                 if self.heat3d is not None:
