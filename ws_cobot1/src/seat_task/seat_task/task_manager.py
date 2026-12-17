@@ -85,7 +85,7 @@ class TaskManager(Node):
     def __init__(self):
         super().__init__('task_manager')
         p = self.declare_parameter
-        self.slot_count = p('slot_count', 5).value
+        self.slot_count = p('slot_count', 2).value     # feeder slots taught on the robot
         self.next_item_id = p('first_item_id', 1).value
         self.load_retries = p('load_retries', 2).value
         self.unload_retries = p('unload_retries', 2).value
@@ -452,6 +452,7 @@ class TaskManager(Node):
                 self._set_step(LOAD_STAGE_STEP[stage])
 
         goal = Load.Goal(item_id=s.item_id, slot=s.slot)
+        self._publish_state()     # Load checks /cell/state's slot: send the new one first
         for attempt in range(self.load_retries + 1):
             self._set_step(1)
             self._detail(f'{s.slot}번 칸 집기' + (f' (재시도 {attempt})' if attempt else ''))

@@ -8,7 +8,10 @@ the server.
 
 1. lift: if not at home and the TCP is below lift_z_mm, move straight up to it.
 2. move: the same home move Load and Unload use (MotionServer.move_home).
-3. verify_home (joints within 1 degree of HOME_JOINTS), then uncertain = False.
+3. verify_home (joints within 1 degree of HOME_JOINTS).
+4. real robot: open the RG2 to 96 mm (Load starts only with the empty RG2 open).
+   It refuses while the RG2 reports a grip, so a held part is never dropped.
+5. uncertain = False.
 """
 from dsr_msgs2.srv import GetCurrentPosj, GetCurrentPosx, MoveLine
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -17,6 +20,7 @@ from seat_interfaces.action import Home
 
 from .motion_server_VR19 import HOME_JOINTS
 
+OPEN_MM = 96               # RG2 open width Load checks
 LIFT_Z_MM = 300.0           # above the sheet (174.7) + pen (55) and the pen post
 LIFT_VEL = [50.0, 20.0]     # mm/s, deg/s
 LIFT_ACC = [50.0, 20.0]
@@ -53,6 +57,9 @@ class HomeServer:
                 raise RuntimeError('홈 이동 취소')
             handle.publish_feedback(Home.Feedback(stage='move'))
             n.move_home()                   # ends with verify_home()
+            unload = getattr(n, 'unload', None)     # real only: direct RG2 connection
+            if unload is not None:
+                unload.gripper.move(OPEN_MM, initial=True)
             n.uncertain = False
             handle.succeed()
             result.ok = True

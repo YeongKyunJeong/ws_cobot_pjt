@@ -30,7 +30,15 @@ def test_lifts_goes_home_and_clears_uncertain():
     lifts = [c.args[1] for c in s.node.call_driver.call_args_list if c.args[0] is s.node.line]
     assert len(lifts) == 1 and lifts[0].pos[2] == 300.
     s.node.move_home.assert_called_once()
+    s.node.unload.gripper.move.assert_called_once_with(96, initial=True)
     assert [c.args[0].stage for c in handle.publish_feedback.call_args_list] == ['lift', 'move']
+
+
+def test_gripper_refusal_keeps_uncertain():
+    s = server(z=350.)
+    s.node.unload.gripper.move.side_effect = RuntimeError('RG2 초기 동작 또는 파지 상태 확인 필요')
+    result = s.execute(MagicMock(is_cancel_requested=False))
+    assert not result.ok and s.node.uncertain and 'RG2' in result.message
 
 
 def test_no_lift_when_high_or_at_home():
