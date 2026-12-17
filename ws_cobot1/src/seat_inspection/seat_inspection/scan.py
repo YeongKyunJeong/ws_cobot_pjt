@@ -64,25 +64,57 @@ def run_scan(driver, settings, points, *, on_point=None, result=None, log=None):
         if abs(driver.force_z() - scan_zero) >= settings['max_force_n']:
             raise ForceLimitError('Force limit reached during transfer')
 
+    retries = settings.get('point_retries', 0)
+
     def press(point, hover, transfer):
-        try:
-            if settings['force_test']:
-                measure_force_test(driver, settings, point, scan_zero)
-                point['ok'] = True
-            else:
-                if transfer:
-                    driver.move(hover, monitor=monitor_transfer)
-                measure_point(driver, settings, point, scan_zero, hover)
-        except (Exception, KeyboardInterrupt) as error:
-            driver.abort()
-            status = 'FORCE_LIMIT' if isinstance(error, ForceLimitError) else 'ABORTED'
-            point.update(status=status, ok=False, error=str(error))
-            if on_point and status == 'FORCE_LIMIT':
-                on_point(point)
-            raise
+        attempt = 0
+        while True:
+            try:
+                if settings['force_test']:
+                    measure_force_test(driver, settings, point, scan_zero)
+                    point['ok'] = True
+                else:
+                    if transfer:
+                        driver.move(hover, monitor=monitor_transfer)
+                    measure_point(driver, settings, point, scan_zero, hover)
+                break
+            except (Exception, KeyboardInterrupt) as error:
+                driver.abort()
+                status = 'FORCE_LIMIT' if isinstance(error, ForceLimitError) else 'ABORTED'
+                point.update(status=status, ok=False, error=str(error))
+                if retry_point(point, hover, error, attempt):
+                    attempt += 1
+                    transfer = False
+                    continue
+                if on_point and status == 'FORCE_LIMIT':
+                    on_point(point)
+                raise
         if on_point:
             on_point(point)
         return point['ok']
+
+    def retry_point(point, hover, error, attempt):
+        """
+        Press a failed point once more (point_retries): lift to its hover first.
+
+        Never after a force limit, a pause or stop (check_interrupt raises), or in
+        force_test mode. If the lift itself fails, the first error stands.
+        """
+        if (attempt >= retries or isinstance(error, (ForceLimitError, KeyboardInterrupt))
+                or settings['force_test'] or hover is None):
+            return False
+        interrupted = getattr(driver, 'check_interrupt', None)
+        if interrupted:
+            interrupted()
+        if log:
+            log(f"#{point.get('point_idx')} 측정 실패, 다시 누름 ({attempt + 1}/{retries}): {error}")
+        try:
+            driver.move(hover, monitor=monitor_transfer)
+        except Exception:
+            driver.abort()
+            return False
+        point.setdefault('retry_errors', []).append(str(error))
+        return True
 
     for index, point in enumerate(points):
         if not press(point, hovers[index] if hovers else None, index > 0):

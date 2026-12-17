@@ -240,6 +240,59 @@ def test_interrupt_aborts_before_next_point():
     assert points[1]['status'] == 'NOT_MEASURED'
 
 
+def test_failed_point_is_pressed_once_more():
+    class FlakyDriver(FakeDriver):
+        fails = 1
+
+        def enable_compliance(self, monitor):
+            if self.fails:
+                self.fails -= 1
+                raise TimeoutError('No fresh RT data')
+            monitor()
+
+    settings = config()
+    settings['point_retries'] = 1
+    points = measurement_points(settings)
+    logs = []
+    driver = FlakyDriver()
+    assert run_scan(driver, settings, points, log=logs.append)
+    assert driver.aborted and points[0]['status'] == 'OK'
+    assert points[0]['retry_errors'] == ['No fresh RT data']
+    assert len(logs) == 1 and '다시 누름' in logs[0]
+
+    driver = FlakyDriver()
+    driver.fails = 2
+    points = measurement_points(settings)
+    with pytest.raises(TimeoutError):
+        run_scan(driver, settings, points)
+    assert points[0]['status'] == 'ABORTED'
+
+
+def test_no_retry_after_a_force_limit_or_a_stop():
+    class StopDriver(FakeDriver):
+        def __init__(self, error, stop=None):
+            super().__init__()
+            self.error, self.check_interrupt = error, stop
+
+        def enable_compliance(self, monitor):
+            raise self.error
+
+    settings = config()
+    settings['point_retries'] = 1
+    points = measurement_points(settings)
+    with pytest.raises(ForceLimitError):
+        run_scan(StopDriver(ForceLimitError('limit')), settings, points)
+    assert points[0]['status'] == 'FORCE_LIMIT' and 'retry_errors' not in points[0]
+
+    def stop():
+        raise InterruptedError('paused')
+
+    points = measurement_points(settings)
+    with pytest.raises(InterruptedError, match='paused'):
+        run_scan(StopDriver(RuntimeError('x'), stop), settings, points)
+    assert 'retry_errors' not in points[0]
+
+
 def test_check9_after_press27(tmp_path, monkeypatch):
     ref = tmp_path / 'good.json'
     ref.write_text(json.dumps({'mean_n_per_mm': 1., 'count': 54, 'spread_pct': 1.,

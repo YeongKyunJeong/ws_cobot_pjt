@@ -50,6 +50,10 @@ def read_scan_settings(node):
     for name in ('gripper_scan_width_mm',):
         settings[name] = node.declare_parameter(name, DEFAULTS[name]).value
     settings.update(execute=True, gripper_scan=True, use_indenter=False, force_test=False)
+    # A point that fails (not on a force limit) is pressed once more before the scan stops.
+    settings['point_retries'] = node.declare_parameter('point_retries', 1).value
+    if settings['point_retries'] not in (0, 1, 2):
+        raise ValueError('point_retries must be 0, 1 or 2')
     if not settings['gripper_check9']:
         raise ValueError('inspect_server needs gripper_check9 (PRESS27 -> CHECK9)')
     validate_bands(settings)
@@ -68,8 +72,13 @@ class RtProbe:
     """
 
     def __init__(self, settings):
-        self.node = Node('inspect_server_rt')
-        self.executor = SingleThreadedExecutor()
+        # Its own context = its own DDS participant and receive threads. With the
+        # shared one, the stream still stopped for ~1 s mid-stroke on the robot
+        # while the bag recorder got every frame.
+        self.context = rclpy.Context()
+        rclpy.init(context=self.context)
+        self.node = Node('inspect_server_rt', context=self.context)
+        self.executor = SingleThreadedExecutor(context=self.context)
         self.executor.add_node(self.node)
         self.stream = ProbeStream(self.node, settings)
         self.thread = Thread(target=self._spin, daemon=True)
@@ -85,6 +94,7 @@ class RtProbe:
         self.executor.shutdown()
         self.thread.join(2.0)
         self.node.destroy_node()
+        rclpy.try_shutdown(context=self.context)
 
     def attach(self, driver):
         """Swap the driver's own stream for this one, cleared for a new scan."""
