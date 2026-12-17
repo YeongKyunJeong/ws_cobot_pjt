@@ -15,15 +15,18 @@ Cancel (pause or emergency stop from task_manager): the next robot call raises,
 the scan stops the robot where it is and the goal ends canceled. The robot is
 not sent home: on reset task_manager sends /motion/home.
 """
+import faulthandler
 import math
 from threading import Event, Lock, Thread
+from time import monotonic, sleep
 
 import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from rclpy.task import Future
 from seat_interfaces.action import Home, Inspect
 from seat_interfaces.msg import CellState, MeasurePoint
 from seat_motion.gripper import Gripper, MAX_WIDTH_MM
@@ -60,6 +63,29 @@ def read_scan_settings(node):
     if not 0 <= settings['gripper_scan_width_mm'] <= MAX_WIDTH_MM:
         raise ValueError('Invalid RG2 scan width')
     return settings
+
+
+class StallWatch:
+    """
+    Log when this process stops running Python for a while (diagnostics).
+
+    A ticker re-arms faulthandler every 0.1 s. If nothing runs for 1 s, every
+    thread's stack goes to stderr (cell.log), showing what held the process.
+    """
+
+    def __init__(self, log, warn_s=0.3, dump_s=1.0):
+        self.log, self.warn_s, self.dump_s = log, warn_s, dump_s
+        Thread(target=self._tick, name='stall_watch', daemon=True).start()
+
+    def _tick(self):
+        last = monotonic()
+        while True:
+            faulthandler.dump_traceback_later(self.dump_s, exit=False)
+            sleep(0.1)
+            now = monotonic()
+            if now - last - 0.1 > self.warn_s:
+                self.log.warning(f'inspect_server stalled {now - last - 0.1:.2f} s')
+            last = now
 
 
 class RtProbe:
@@ -121,7 +147,7 @@ class InspectServer:
                                  qos_profile_sensor_data, callback_group=group)
         self.home = ActionClient(node, Home, '/motion/home', callback_group=group)
         self.action = ActionServer(
-            node, Inspect, '/inspection/inspect', self.execute, callback_group=group,
+            node, Inspect, '/inspection/inspect', self.execute_async, callback_group=group,
             goal_callback=self.goal, cancel_callback=lambda _: CancelResponse.ACCEPT)
 
     def _on_cell(self, msg):
@@ -129,6 +155,24 @@ class InspectServer:
 
     def goal(self, request):
         return GoalResponse.REJECT if self.busy.locked() else GoalResponse.ACCEPT
+
+    async def execute_async(self, handle):
+        """
+        Run the blocking scan on its own thread, like the standalone inspection_node.
+
+        The single executor thread stays free for service replies, the RG2 and
+        /cell/state while the scan waits on them.
+        """
+        done = Future(executor=self.node.executor)
+
+        def work():
+            try:
+                done.set_result(self.execute(handle))
+            except BaseException as exc:      # noqa: B902  surface it in the action
+                done.set_exception(exc)
+
+        Thread(target=work, name='inspect_scan', daemon=True).start()
+        return await done
 
     def execute(self, handle):
         result = Inspect.Result(ok=False)
@@ -226,8 +270,12 @@ class InspectServer:
 def main(args=None):
     rclpy.init(args=args)
     node = Node('inspect_server')
-    ex = MultiThreadedExecutor(num_threads=4)
+    # One executor thread, the scan on its own thread (execute_async), as in the
+    # standalone inspection_node. With a 4-thread pool the whole process paused
+    # 0.3-1.8 s during strokes on the robot ('No fresh' / 'stale RT data').
+    ex = SingleThreadedExecutor()
     ex.add_node(node)
+    StallWatch(node.get_logger())
     rt = None
     try:
         settings = read_scan_settings(node)
@@ -238,7 +286,7 @@ def main(args=None):
         node.get_logger().info('/inspection/inspect 대기 중' + (
             '' if board is not None and math.isfinite(board) else ' (board_z_mm 없음: 두께 NaN)'))
         ex.spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         if rt is not None:

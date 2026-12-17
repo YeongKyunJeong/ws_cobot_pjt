@@ -80,3 +80,48 @@ def test_rt_probe_replaces_the_driver_stream_and_clears_it():
     driver.node.destroy_subscription.assert_called_once_with(old.subscription)
     assert driver.probe_stream is rt.stream
     assert rt.stream.frames == [] and rt.stream.error is None and rt.stream.last_stamp is None
+
+
+def test_scan_thread_keeps_the_single_executor_free():
+    """execute_async: the blocking scan waits on a service the same executor serves."""
+    import threading
+    from rclpy.action import ActionClient, ActionServer
+    from rclpy.executors import SingleThreadedExecutor
+    from std_srvs.srv import Trigger
+
+    rclpy.init()
+    try:
+        node = rclpy.create_node('inspect_async_test')
+        node.create_service(Trigger, 'async_test_ping',
+                            lambda _q, r: (setattr(r, 'success', True), r)[1])
+        ping = node.create_client(Trigger, 'async_test_ping')
+        s = InspectServer.__new__(InspectServer)
+        s.node = node
+
+        def execute(handle):
+            assert threading.current_thread().name == 'inspect_scan'
+            done = threading.Event()
+            future = ping.call_async(Trigger.Request())
+            future.add_done_callback(lambda _: done.set())
+            assert done.wait(5.0) and future.result().success
+            handle.succeed()
+            return Inspect.Result(ok=True, note=str(handle.request.item_id))
+
+        s.execute = execute
+        ActionServer(node, Inspect, 'async_test_inspect', s.execute_async)
+        client = ActionClient(node, Inspect, 'async_test_inspect')
+        ex = SingleThreadedExecutor()
+        ex.add_node(node)
+        spin = threading.Thread(target=ex.spin, daemon=True)
+        spin.start()
+        assert client.wait_for_server(5.0)
+        got = threading.Event()
+        sent = client.send_goal_async(Inspect.Goal(item_id=7))
+        sent.add_done_callback(lambda f: f.result().get_result_async().add_done_callback(
+            lambda r: (setattr(got, 'result', r.result().result), got.set())))
+        assert got.wait(10.0)
+        assert got.result.ok and got.result.note == '7'
+        ex.shutdown()
+        node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
