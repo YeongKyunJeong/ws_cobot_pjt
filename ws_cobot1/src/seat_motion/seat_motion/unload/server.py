@@ -16,6 +16,32 @@ from ..motion_server_VR19 import HOME_JOINTS, RG2, check_joint_step, pose_error
 from .path import pass_plan, POINTS, SLOT_OF_GRADE
 
 
+def unload_limits(step, scale, fast):
+    """Return translation or joint speed and acceleration at the UI scale."""
+    if step.command == 'line':
+        limits = (22.5, 7.5)
+        if fast:
+            if step.reference == 'push':
+                limits = (55., 30.)
+            elif step.target == POINTS['push_end'][0]:
+                limits = (26., 20.)  # Cushion contact
+            else:
+                limits = (50., 20.)  # Retreat
+    elif step.command == 'jx':
+        limits = (9., 3.75)
+        if fast:
+            limits = {
+                'push': (55., 24.), 'push_end': (50., 16.),
+                'clear': (70., 30.), 'grasp': (50., 20.),
+                'lift': (55., 18.), 'transfer': (70., 30.), 'pass': (60., 22.),
+            }[step.reference]
+            if step.reference == 'grasp' and step.target == POINTS['grasp'][0]:
+                limits = (50., 10.)
+    else:
+        raise ValueError(step.command)
+    return limits[0] * scale, limits[1] * scale
+
+
 def match(label, actual, expected):
     if len(actual) != 6 or not all(map(math.isfinite, actual)):
         raise RuntimeError(f'{label} 위치 응답 오류')
@@ -144,6 +170,7 @@ class UnloadServer:
                 n.cancel_requested.clear()
                 n.cycle_active = True
             scale = self.running(handle)
+            start = monotonic()
             solutions = validate(n, slot)
             n.verify_home()
             stage = None
@@ -158,6 +185,8 @@ class UnloadServer:
                 started = True
                 self.perform(step, solutions, scale)
             self.running(handle)
+            n.get_logger().info(
+                f'Unload 완료 slot={slot} UI={scale:.0%} 소요={monotonic()-start:.2f}초')
             handle.succeed()
             result.ok = True
             result.sort_slot = slot
@@ -178,8 +207,6 @@ class UnloadServer:
 
     def perform(self, step, solutions, scale):
         n = self.node
-        accel = 0.25 * scale
-        scale *= 0.75
         target = step.target
         if step.command == 'width':
             if step.stage == 'push':
@@ -190,23 +217,24 @@ class UnloadServer:
         if step.command == 'home':
             n.move_home()
             return
+        velocity, acceleration = unload_limits(step, scale, n.fast_motion)
         sol, previous, goal = solutions[step]
         if step.reference in ('push', 'push_end'):
             actual = n.call_driver(n.joints, GetCurrentPosj.Request()).pos
             verify_joints(actual, previous)
         if step.command == 'line':
             n.call_driver(n.line, MoveLine.Request(
-                pos=list(target), ref=0, vel=[30.*scale, 10.*scale],
-                acc=[30.*accel, 20.*accel]))
+                pos=list(target), ref=0, vel=[velocity, 7.5*scale],
+                acc=[acceleration, 5.*scale]))
         elif step.command == 'jx' and step.reference in ('push', 'push_end'):
             # Explicit joint targets preserve the taught positive wrist turn.
             n.call_driver(n.axes, MoveJoint.Request(
-                pos=list(goal), mode=0, vel=12.*scale, acc=15.*accel,
+                pos=list(goal), mode=0, vel=velocity, acc=acceleration,
                 radius=0., sync_type=0))
         elif step.command == 'jx':
             n.call_driver(n.joint, MoveJointx.Request(
                 pos=list(target), ref=0, sol=sol,
-                vel=12.*scale, acc=15.*accel))
+                vel=velocity, acc=acceleration))
         else:
             raise RuntimeError('알 수 없는 배출 명령')
         n.verify_pose(step.reference, target)

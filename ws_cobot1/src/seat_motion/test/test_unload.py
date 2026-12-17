@@ -23,7 +23,7 @@ def test_path():
 @pytest.fixture
 def server():
     s = UnloadServer.__new__(UnloadServer)
-    s.node = MagicMock(uncertain=False)
+    s.node = MagicMock(uncertain=False, fast_motion=False)
     s.node.busy.locked.return_value = False
     s.node.call_driver.return_value.robot_state = 1
     s.node.call_driver.return_value.pos = HOME_JOINTS
@@ -133,3 +133,18 @@ def test_fail_goes_to_slot_3(validate, server):
     result = server.execute(handle)
     assert result.ok and result.sort_slot == 3
     assert validate.call_args.args[1] == 3
+
+
+@pytest.mark.parametrize('slot', [1, 2, 3])
+def test_fast_unload_profile(slot):
+    from seat_motion.unload.server import unload_limits
+    moves = [s for s in pass_plan(slot) if s.command in ('jx', 'line')]
+    assert len(moves) == 11
+    for step in moves:
+        before = unload_limits(step, 1., False)
+        assert before == ((9., 3.75) if step.command == 'jx' else (22.5, 7.5))
+        fast = unload_limits(step, 1., True)
+        assert all(a > b for a, b in zip(fast, before))
+        assert unload_limits(step, .5, True) == tuple(x / 2 for x in fast)
+    assert [unload_limits(s, 1., True)[0] for s in moves] == [
+        55, 55, 26, 50, 50, 70, 50, 50, 55, 70, 60]

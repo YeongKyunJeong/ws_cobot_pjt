@@ -119,12 +119,40 @@ LOAD_TRANSFER = {
 }
 
 
-def load_limits(label, speed, scale, optimized=True):
+# Trial profile at UI 100%. Keep the existing path and zero blending.
+FAST_LOAD = {
+    '픽 상공': (60., 40.),
+    '쿠션 접근': (50., 60.),
+    '수직 인양 (+Z 70 mm)': (75., 90.),
+    TILT_PREFIX: (70., 90.),
+    SHIFT_STEP: (50., 30.),
+    CARRY: (200., 120.),
+    GUIDE_HIGH: (55., 36.),
+    APPROACH_STEP: (50., 12.),
+    PLACE_STEP: (50., 6.),
+    EXIT_STEP: (6., 8.),
+    LIFT_OUT: (50., 16.),
+    UNWIND: (65., 60.),
+    ALIGN_ENTRY: (65., 55.),
+    '2차 상공': (150., 120.),
+}
+for _axis in ('1차', '2차'):
+    FAST_LOAD.update({
+        f'{_axis} 시작': (65., 60.),
+        f'{_axis} 밀기': (50., 35.),
+        f'{_axis} 후퇴 20 mm': (50., 45.),
+        f'{_axis} 이탈': (85., 110.),
+    })
+
+
+def load_limits(label, speed, scale, optimized=True, *, fast=False):
     key = TILT_PREFIX if label.startswith(TILT_PREFIX) else label
     default_acc = 10. if label in ('픽 상공', SHIFT_STEP) else 30.
     limits = JOINT_PROFILE.get(label, (speed, default_acc))
     if optimized:
         limits = LOAD_TRANSFER.get(key, limits)
+    if fast:
+        limits = FAST_LOAD[key]
     return limits[0] * scale, limits[1] * scale
 
 
@@ -377,6 +405,8 @@ class MotionServer(Node):
         self.system = self.create_client(GetRobotSystem, prefix + 'system/get_robot_system')
         self.joint = self.create_client(MoveJointx, prefix + 'motion/move_jointx')
         self.real = self.declare_parameter('real', False).value
+        self.fast_motion = self.declare_parameter('fast_motion', False).value
+        self.get_logger().info(f'Load/Unload fast_motion={self.fast_motion}')
         self.rg_ip = self.declare_parameter('rg2_ip', '').value
         self.unit = self.declare_parameter('rg2_unit', 65).value
         self.grip_force = self.declare_parameter('grip_force_n', GRIP_FORCE_N).value
@@ -586,7 +616,7 @@ class MotionServer(Node):
                 flags, width = gripper.status()
                 if flags & 3 or abs(width-OPEN) > 2:
                     raise RuntimeError('이탈 전 RG2 개방 미확인')
-            velocity, acceleration = load_limits(label, speed, scale)
+            velocity, acceleration = load_limits(label, speed, scale, fast=self.fast_motion)
             if label.startswith(TILT_PREFIX):
                 self.get_logger().info(f'연속 기울임 MoveSX {len(tilt_points)}점')
                 self.call_driver(self.spline, MoveSplineTask.Request(

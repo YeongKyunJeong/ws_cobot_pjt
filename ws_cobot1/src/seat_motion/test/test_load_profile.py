@@ -19,3 +19,24 @@ def test_transfer_only():
             vr.CARRY, vr.GUIDE_HIGH, vr.UNWIND, vr.ALIGN_ENTRY,
             '1차 이탈', '2차 상공', '2차 이탈',
         }
+
+
+def test_fast_load_covers_both_slots_and_scales():
+    for offset in vr.PICK_OFFSETS_MM:
+        keys = set()
+        speeds = []
+        for label, _, speed in vr.plan(offset_mm=offset):
+            if not speed:
+                continue
+            if label.startswith(vr.TILT_PREFIX) and vr.TILT_PREFIX in keys:
+                continue
+            keys.add(vr.TILT_PREFIX if label.startswith(vr.TILT_PREFIX) else label)
+            normal = vr.load_limits(label, speed, 1.)
+            fast = vr.load_limits(label, speed, 1., fast=True)
+            speeds.append(fast[0])
+            assert all(a > b > 0 for a, b in zip(fast, normal))
+            assert vr.load_limits(label, speed, .5, fast=True) == tuple(x / 2 for x in fast)
+        assert keys == set(vr.FAST_LOAD)
+        assert speeds == [
+            60, 50, 75, 70, 50, 200, 55, 50, 50, 6, 50, 65, 65,
+            65, 50, 50, 85, 150, 65, 50, 50, 85]
