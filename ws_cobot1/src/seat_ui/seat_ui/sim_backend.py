@@ -64,6 +64,7 @@ class SimBackend(QObject):
 
     state = pyqtSignal(dict)
     point = pyqtSignal(dict)
+    live = pyqtSignal(dict)         # 지금 누르는 점 (실제 셀의 /inspection/live)
     judged = pyqtSignal(dict)
     result = pyqtSignal(dict)
     alarm = pyqtSignal(object)
@@ -73,6 +74,7 @@ class SimBackend(QObject):
 
     TICK = 0.1
     PACE = 1.0          # 데모 진행 빠르기 배율 (시험용)
+    PRESS_S = 0.6       # 점 하나 누르는 시간 (데모 초). 그동안 실시간 힘 · 깊이를 보냄
     SLOTS = 2           # task_manager의 slot_count (투입대 2칸)
     CASES = ['normal', 'void', 'wide', 'manual']
     WEIGHTS = [5, 4, 1, 1]
@@ -219,15 +221,17 @@ class SimBackend(QObject):
         plan = [{'step': 1, 'dur': 1.5, 'ev': []}, {'step': 2, 'dur': 0.8, 'ev': []},
                 {'step': 3, 'dur': 1.5, 'ev': []}]
         if case == 'manual':                 # 15번 점에서 접촉 없음 → 스캔 중단 → 수작업 대기
-            ev = [(0.2 + i * 0.22, partial(self._scan_point, i)) for i in range(FAIL_AT)]
-            t = 0.2 + FAIL_AT * 0.22
+            ev = [(0.2 + (i + 1) * self.PRESS_S, partial(self._scan_point, i))
+                  for i in range(FAIL_AT)]
+            t = 0.2 + (FAIL_AT + 1) * self.PRESS_S
             ev += [(t, partial(self._fail_point, FAIL_AT)), (t + 0.3, self._publish_judged)]
             plan.append({'step': 4, 'dur': t + 0.5, 'ev': ev})
             return plan + [{'step': 10, 'dur': 1.5, 'ev': []}, {'step': 11, 'dur': 1.0, 'ev': []}]
-        ev = [(0.2 + i * 0.22, partial(self._scan_point, i)) for i in range(27)]
+        ev = [(0.2 + (i + 1) * self.PRESS_S, partial(self._scan_point, i)) for i in range(27)]
+        end = 0.2 + 27 * self.PRESS_S
         if case == 'normal':
-            ev.append((0.25 + 27 * 0.22, self._publish_judged))
-        plan.append({'step': 4, 'dur': 0.4 + 27 * 0.22, 'ev': ev})
+            ev.append((end + 0.05, self._publish_judged))
+        plan.append({'step': 4, 'dur': end + 0.2, 'ev': ev})
         if case != 'normal':
             # CHECK9: 의심점마다 30 × 24 mm 간격 3×3의 둘레 8점 (시트 가장자리 밖은 건너뜀)
             ev, t = [], 0.2
@@ -237,9 +241,10 @@ class SimBackend(QObject):
                 ring = [(x, y) for x, y in ring if abs(x - 150) <= CHECK9_BOUND[0]
                         and abs(y - 150) <= CHECK9_BOUND[1]]
                 for k, (x, y) in enumerate(ring):
+                    t += self.PRESS_S
                     ev.append((t, partial(self._extra, CHECK9, x, y, i + 1,
-                                          f'CHECK9 #{i + 1} {k + 1}/{len(ring)}')))
-                    t += 0.3
+                                          f'CHECK9 #{i + 1} {k + 1}/{len(ring)}',
+                                          round(random.uniform(21, 28), 1))))
             plan.append({'step': 5, 'dur': t + 0.2, 'ev': ev})
             # 6단계: 홈 · RG2 열기. inspect가 끝나면 판정이 나감
             plan.append({'step': 6, 'dur': 1.8, 'ev': [(1.5, self._publish_judged)]})
@@ -280,11 +285,37 @@ class SimBackend(QObject):
             self.fired += 1
             if self.st != RUNNING:
                 return
+        self._live(entry)
         if self.t >= entry['dur'] and self.fired == len(entry['ev']):
             if self.idx + 1 < len(self.plan):
                 self._enter(self.idx + 1)
             else:
                 self._finish_sheet()
+
+    def _live(self, entry):
+        """지금 누르는 점의 힘 · 깊이 (실제 셀의 /inspection/live). 다음 측정 이벤트까지가 한 번 누름."""
+        if self.fired >= len(entry['ev']):
+            return
+        t_next, f = entry['ev'][self.fired]
+        if not isinstance(f, partial):
+            return
+        if f.func in (self._scan_point, self._fail_point):
+            i = f.args[0]
+            kind, idx, zone = PRESS27, i + 1, 0
+            x, y = POINTS[i][:2]
+            depth = self.sheet['depth'][i] if f.func == self._scan_point else 0.0   # 실패: 접촉 없음
+        elif f.func == self._extra:
+            kind, x, y, zone, _detail, depth = f.args
+            idx = -1
+        else:
+            return
+        t_prev = entry['ev'][self.fired - 1][0] if self.fired else t_next - self.PRESS_S
+        frac = min(1.0, max(0.0, (self.t - t_prev) / max(1e-6, t_next - t_prev)))
+        g = max(0.0, (frac - 0.3) / 0.7)        # 앞 30 %는 내려가는 중 (접촉 전: 힘 · 깊이 0)
+        rx, ry = to_robot(x, y)
+        self._send(self.live, {'item_id': self.item, 'kind': kind, 'point_idx': idx, 'zone': zone,
+                               'x_mm': rx, 'y_mm': ry, 'force_n': round(25.0 * g ** 1.6, 1),
+                               'depth_mm': round(depth * g, 1)})
 
     def _finish_sheet(self):
         """11단계가 끝남 = 배출 후. 최종 InspectionResult를 1회 발행하고 수량을 올립니다."""
@@ -328,10 +359,11 @@ class SimBackend(QObject):
         self.detail = f'{i + 1}번 점 접촉 없음 → 수작업 대기'
         self._emit()
 
-    def _extra(self, kind, x, y, zone, detail):
-        # CHECK9 점은 stiffness_pct를 NaN으로 둡니다 (데모 기준). zone = 출발 PRESS27 점 번호
-        depth = round(random.uniform(21, 28), 1)
-        self._send(self.point, self._point_msg(kind, -1, x, y, depth, zone=zone))
+    def _extra(self, kind, x, y, zone, detail, depth):
+        # 실제 inspect_server처럼 CHECK9 점은 27점 기준(그룹 중앙 깊이 23.8 mm)과 비교한 강성 %를
+        # 채워 보냅니다 (+ = 단단함). zone = 출발 PRESS27 점 번호
+        pct = round((23.8 - depth) / 23.8 * 100.0, 1)
+        self._send(self.point, self._point_msg(kind, -1, x, y, depth, pct=pct, zone=zone))
         self.detail = detail
         self._emit()
 

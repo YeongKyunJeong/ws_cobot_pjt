@@ -13,7 +13,7 @@ from .constants import (
     BG, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DRAWN_OK, DRAWN_PENDING,
     DRAWN_SKIPPED, ERROR, ESTOP, FAIL, GRADE_CODE, GRADE_COLOR, GRADE_TEXT, GREEN, LINE, MANUAL,
     MARK_TEXT, MUTED, nearest_point, P_ANOMALY, P_DONE, P_DONE_TEXT, P_FAIL, P_MISS, P_NOW,
-    P_NOW_LINE, P_OK, P_SUSPECT,
+    P_NOW_LINE, P_NOW_PEAK, P_OK, P_SUSPECT,
     P_REWORK, P_RING,
     P_SHEET, P_SHEET_LINE, P_TEXT, P_TODO, P_TODO_TEXT, PANEL, PANEL2, PASS, PAUSED, POINTS, READY,
     RED, RUNNING, SHEET_MM, STAGES, TEXT, to_sheet, VIOLET,
@@ -61,6 +61,7 @@ class SheetCanvas(QWidget):
 
     point_clicked = pyqtSignal(object)
     PICK_CHECK_MM = 9.0     # CHECK9 점은 이 거리 안을 누르면 고름 (27점은 12 mm)
+    PULSE_S = 1.2           # 측정 중인 점이 한 번 숨쉬는 시간 (초)
 
     def __init__(self):
         super().__init__()
@@ -74,9 +75,44 @@ class SheetCanvas(QWidget):
         self.current, self.selected = None, None
         self.az, self.el = VIEW3D_DEFAULT
         self._drag = None       # 3D 돌리기: (누른 위치, 그때 az, el, 움직였나)
+        self.moving = False     # 셀이 작동 중: 지금 누르는 점을 깜빡이게
+        self._pulsing = False   # 이번에 그린 화면에 깜빡일 점이 있었나
+        self.clock = QElapsedTimer()
+        self.clock.start()
+        self.pulse = QTimer(self)
+        self.pulse.timeout.connect(self.update)
         self.setMinimumSize(280, 280)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setCursor(Qt.PointingHandCursor)
+
+    def set_moving(self, moving):
+        if moving != self.moving:
+            self.moving = moving
+            self.update()
+
+    def _pulse_phase(self):
+        """0 → 1로 PULSE_S초마다 되풀이 (깜빡임 · 물결 위치)."""
+        return (self.clock.elapsed() / 1000.0 / self.PULSE_S) % 1.0
+
+    def _now_style(self, p, c, r):
+        """지금 누르는 점: 작동 중이면 색이 밝은 하늘 ↔ 진한 파랑으로 숨쉬고, 둘레로 물결이 퍼집니다."""
+        if not self.moving:
+            p.setPen(QPen(QColor(P_NOW_LINE), 2.6))
+            p.setBrush(QColor(P_NOW))
+            return
+        t = self._pulse_phase()
+        wave = QColor(P_NOW_LINE)
+        wave.setAlphaF(0.75 * (1.0 - t))
+        p.setPen(QPen(wave, 3.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(c, r * (1.0 + 0.9 * t), r * (1.0 + 0.9 * t))
+        s = 0.5 - 0.5 * math.cos(2 * math.pi * t)          # 0 → 1 → 0
+        a, b = QColor(P_NOW), QColor(P_NOW_PEAK)
+        fill = QColor.fromRgbF(a.redF() + (b.redF() - a.redF()) * s,
+                               a.greenF() + (b.greenF() - a.greenF()) * s,
+                               a.blueF() + (b.blueF() - a.blueF()) * s)
+        p.setPen(QPen(QColor(P_NOW_LINE), 2.6 + 1.2 * s))
+        p.setBrush(fill)
 
     def find_extra(self, key):
         """이름표(str)에 맞는 CHECK9 점 dict, 없으면 None."""
@@ -158,6 +194,8 @@ class SheetCanvas(QWidget):
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         whole, sheet = self._rects()
         k = sheet.width() / SHEET_MM
+        if self.mode != 'press':
+            self._run_pulse(False)      # 깜빡임은 누름 시트에서만
         if self.mode == '3d':
             if self.heat is None:
                 p.setPen(QColor(MUTED))
@@ -177,6 +215,7 @@ class SheetCanvas(QWidget):
             p.drawImage(whole, self.image)
         else:
             self._paint_press(p, sheet, k)
+            self._run_pulse(self._pulsing)
         extra = self.find_extra(self.selected)
         if isinstance(self.selected, int):
             x, y, _e = POINTS[self.selected]
@@ -187,6 +226,13 @@ class SheetCanvas(QWidget):
             p.setPen(QPen(QColor(BLUE), 3))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self.robot_px(sheet, extra['x_mm'], extra['y_mm']), 10 * k, 10 * k)
+
+    def _run_pulse(self, on):
+        """깜빡일 점이 있을 때만 40 ms마다 다시 그립니다."""
+        if on and not self.pulse.isActive():
+            self.pulse.start(40)
+        elif not on and self.pulse.isActive():
+            self.pulse.stop()
 
     @staticmethod
     def _fill(i, result, flagged):
@@ -222,8 +268,7 @@ class SheetCanvas(QWidget):
             c = self.to_px(sheet, x, y)
             text_color = P_TEXT
             if i == now_idx:
-                p.setPen(QPen(QColor(P_NOW_LINE), 2.6))
-                p.setBrush(QColor(P_NOW))
+                self._now_style(p, c, r)
             elif i in measured:
                 p.setPen(QPen(QColor(P_RING), 1.3))
                 if not measured[i]['ok']:
@@ -257,15 +302,24 @@ class SheetCanvas(QWidget):
                 p.setPen(QPen(color, 2))
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(c, 6 * k, 6 * k)
-        if current is not None and now_idx is None:
+        if current is not None and now_idx is None:        # CHECK9 등: 고리만 숨쉼
+            c = self.robot_px(sheet, *current)
+            if self.moving:
+                t = self._pulse_phase()
+                wave = QColor(P_NOW_LINE)
+                wave.setAlphaF(0.75 * (1.0 - t))
+                p.setPen(QPen(wave, 3))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(c, 11 * k * (1.0 + 0.9 * t), 11 * k * (1.0 + 0.9 * t))
             p.setPen(QPen(QColor(P_NOW_LINE), 3))
             p.setBrush(Qt.NoBrush)
-            p.drawEllipse(self.robot_px(sheet, *current), 11 * k, 11 * k)
+            p.drawEllipse(c, 11 * k, 11 * k)
         if now_check9 is not None:          # 지금 누르는 CHECK9 점 (아직 값 없음)
             c = self.robot_px(sheet, now_check9[0], now_check9[1])
-            p.setPen(QPen(QColor(P_NOW_LINE), 2.6))
-            p.setBrush(QColor(P_NOW))
+            self._now_style(p, c, 8 * k)
             p.drawEllipse(c, 8 * k, 8 * k)
+        self._pulsing = self.moving and (now_idx is not None or current is not None
+                                         or now_check9 is not None)
         for symbol, x, y, size in (result or {}).get('marks', []):   # 펜으로 그릴 표시 (실제 크기)
             c = self.robot_px(sheet, x, y)
             draw_mark(p, symbol, c.x(), c.y(), size * k, width=max(2.5, 3 * k))

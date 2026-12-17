@@ -4,8 +4,12 @@
 - ``ros2 run seat_ui ui_bridge``: 실제 셀 (rclpy 노드 ui_bridge).
 - ``ros2 run seat_ui ui_bridge_demo`` 또는 ``python3 -m seat_ui``: 로봇 없는 데모.
   데모 단축키 Ctrl+E = 테스트 오류, Ctrl+D = 통신 끊김 / 복구.
+
+둘 다 작업자용 웹 화면(seat_ui/web)을 같이 띄웁니다: http://<이 PC IP>:8080
+(실제 셀은 ``-p web_port:=8080``, 데모는 환경변수 SEAT_WEB_PORT. 0이면 끔)
 """
 
+import os
 import signal
 import sys
 
@@ -18,14 +22,16 @@ from .history_db import HistoryDB
 from .login_page import LoginPage
 from .main_page import MainPage
 from .style import STYLE
+from .web.state import WebState
 
 WINDOW_SIZE = (1920, 1080)      # 기본 창 크기: FHD 16:9. 화면은 이 크기에 맞춰 다듬었습니다
 
 
 class MainWindow(QMainWindow):
 
-    def __init__(self, backend, title='시트 쿠션 검사 HMI'):
+    def __init__(self, backend, title='Seat Cushion HMI', web_state=None):
         super().__init__()
+        self.web_state = web_state if web_state is not None else WebState()
         self.setWindowTitle(title)
         self.resize(*WINDOW_SIZE)
         self.backend = backend
@@ -54,10 +60,12 @@ class MainWindow(QMainWindow):
     def _to_main(self):
         self.main.on_login(self.login.uid.text())
         self.pages.setCurrentWidget(self.main)
+        self.web_state.set_login(True)          # 웹 화면: 메인 화면을 보여 줌
 
     def _to_login(self):
         self.login.reset()
         self.pages.setCurrentWidget(self.login)
+        self.web_state.set_login(False)         # 웹 화면: "HMI 로그인이 필요합니다"
 
     def closeEvent(self, e):
         m = self.main
@@ -103,10 +111,28 @@ def show_window(window):
     window.show()
 
 
+def start_web(state, port, log=print):
+    """작업자용 웹 서버를 띄웁니다. port 0이면 끔. 실패해도(포트 사용 중 등) HMI는 그대로 뜹니다."""
+    if not port:
+        return None
+    try:
+        from .web.server import WebServer
+        server = WebServer(state, port=port)
+        log(f'작업자용 웹 화면: http://<이 PC IP>:{server.start()}')
+        return server
+    except (ImportError, OSError) as exc:      # Flask 없음 · 포트 사용 중
+        log(f'작업자용 웹 화면을 띄우지 못했습니다: {exc}')
+        return None
+
+
 def demo_main():
     """로봇 없이 데모 백엔드로 실행합니다."""
     from .sim_backend import SimBackend
     app = make_app(sys.argv)
-    window = MainWindow(SimBackend(), '시트 쿠션 검사 HMI (데모)')
+    window = MainWindow(SimBackend(), 'Seat Cushion HMI (Demo)')
+    web = start_web(window.web_state, int(os.environ.get('SEAT_WEB_PORT', '8080')))
     show_window(window)
-    sys.exit(app.exec_())
+    code = app.exec_()
+    if web:
+        web.stop()
+    sys.exit(code)

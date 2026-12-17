@@ -17,7 +17,8 @@ from .constants import (
     AMBER, BAR_ERR, BAR_MUTED, BAR_TEXT, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT,
     ERR, ERROR, ESTOP, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO,
     JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED,
-    P_DONE, P_FAIL, P_MISS, P_NOW, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, POINTS,
+    P_DONE, P_FAIL, P_MISS, P_NOW, P_NOW_LINE, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS,
+    PAUSED, POINTS,
     POINTS_ROBOT, PRESS27, READY, RED, RED_SOFT, REWORK, RUNNING, STATE_COLOR_BAR,
     STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG,
     TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
@@ -56,9 +57,19 @@ HELP_TEXT = [
     ('비상정지', '로봇을 즉시 멈춰요. 언제든 누를 수 있어요. 위험할 때는 컨트롤러의 실물 '
              '비상정지 버튼을 누르세요.'),
 ]
+LIVE_STALE_S = 1.5      # 이만큼 /inspection/live가 안 오면 실시간 칸을 지움
+LIVE_TARGET_N = 25.0    # 실시간 힘 막대의 끝 (검사 target_force_n)
 SCROLL_BG = f'QScrollArea, QScrollArea > QWidget > QWidget {{background:{PANEL};}}'
 LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
 POINT_COLUMNS = ['번호', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
+
+
+def check9_label(extras, zone, x, y):
+    """지금 누르는 CHECK9 점의 이름표. 이미 잰 자리를 다시 누르면 그 이름표를 그대로 씁니다."""
+    same = [e for e in extras if e['zone'] == zone]
+    again = next((e for e in same
+                  if abs(e['x_mm'] - x) < 1 and abs(e['y_mm'] - y) < 1), None)
+    return again['label'] if again else f'{zone}-{len(same) + 1}'
 
 
 class MainPage(QWidget):
@@ -77,6 +88,7 @@ class MainPage(QWidget):
         self.run_started = False          # 새 작업을 연 뒤 RUNNING을 한 번이라도 받았는지
         self.alarms, self.logs, self.log_level = [], [], None
         self.current_pos, self.current_msg = None, None
+        self.live_msg = None                  # 지금 누르는 점의 실시간 값 (/inspection/live)
         self.view, self.kind = 0, STIFFNESS
         self.dim = 0                          # 히트맵 0 = 2D, 1 = 3D
         self.accum_ms = 0
@@ -106,6 +118,7 @@ class MainPage(QWidget):
 
         backend.state.connect(self.on_state)
         backend.point.connect(self.on_point)
+        backend.live.connect(self.on_live)
         backend.judged.connect(self.on_judged)
         backend.result.connect(self.on_result)
         backend.joints.connect(self.on_joints)
@@ -568,7 +581,7 @@ class MainPage(QWidget):
             return
         rec.update(measured={}, extras=[], live_img=None, check9={})
         self.db.discard(rec['item'])
-        self.current_pos = self.current_msg = None
+        self.current_pos = self.current_msg = self.live_msg = None
         self.log(INFO, '측정', f"시트 #{rec['item']} {why}: 1번 점부터 다시 재요 (이전 측정값은 버림)")
         if rec['item'] == self.view_item:
             self._refresh_view()
@@ -683,7 +696,7 @@ class MainPage(QWidget):
         self.live_item = self.view_item = 0
         self.follow = True
         self.canvas.selected = None
-        self.current_pos = self.current_msg = None
+        self.current_pos = self.current_msg = self.live_msg = None
         self.cur_step = None
         self.accum_ms = 0
         self.clock.invalidate()
@@ -785,6 +798,7 @@ class MainPage(QWidget):
         self.state_text.setStyleSheet(
             f'color:{STATE_COLOR_BAR[new]};font-size:17px;font-weight:bold;')
         self.stages.set_step(s['step'], new)
+        self.canvas.set_moving(new == RUNNING)     # 측정 중인 점이 깜빡임 (작동 중일 때만)
         self.count.setText(f'작업 <b style="font-size:20px">{sum(counts)}</b>장')
         for g, n in zip((PASS, REWORK, FAIL, MANUAL), counts):
             self.tiles[g].set_count(n)
@@ -804,6 +818,52 @@ class MainPage(QWidget):
         self._refresh_side()
         self._refresh_times()
 
+    def on_live(self, m):
+        """/inspection/live: 지금 누르는 점의 힘 · 깊이. 점 상세가 실시간으로 바뀝니다."""
+        if m['item_id'] != self.live_item:
+            return
+        new_point = not self._same_point(self.live_msg, m)
+        self.live_msg = dict(m, rx=time.monotonic())
+        if m['item_id'] == self.view_item:
+            if new_point:
+                self._refresh_canvas()              # 누르는 위치 표시를 새 점으로
+            self._refresh_side()
+
+    @staticmethod
+    def _same_point(a, b):
+        """같은 시트의 같은 점인가 (PRESS27은 번호, 그 밖은 좌표 1 mm 안)."""
+        if not a or not b or a['item_id'] != b['item_id'] or a['kind'] != b['kind']:
+            return False
+        if a['kind'] == PRESS27 and a['point_idx'] > 0:
+            return a['point_idx'] == b['point_idx']
+        return abs(a['x_mm'] - b['x_mm']) < 1 and abs(a['y_mm'] - b['y_mm']) < 1
+
+    def _live_now(self):
+        """아직 끝나지 않은 누름의 실시간 값. LIVE_STALE_S 동안 안 오면(일시정지 등) 없음."""
+        lv = self.live_msg
+        if lv is None or time.monotonic() - lv['rx'] > LIVE_STALE_S:
+            return None
+        return lv
+
+    def _live_items(self, lv):
+        """측정 중인 점의 표: 종류 · 좌표 · 힘(목표 대비) · 누른 깊이."""
+        if lv['kind'] == PRESS27:
+            kind = f"27점 누름 · {lv['point_idx']}번"
+        else:
+            rec = self.records.get(lv['item_id'])
+            label = check9_label(rec['extras'] if rec else [], lv['zone'], lv['x_mm'], lv['y_mm'])
+            kind = f'3×3 확인 · {label}'
+        force = lv['force_n']
+        bar = min(1.0, force / LIVE_TARGET_N)
+        meter = (f'<span style="color:{BLUE}">{"■" * round(bar * 10)}</span>'
+                 f'<span style="color:#D9DEE7">{"■" * (10 - round(bar * 10))}</span>')
+        depth = (f"{lv['depth_mm']:.1f} mm" if lv['depth_mm'] > 0
+                 else f'<span style="color:{MUTED}">접촉 전 (내려가는 중)</span>')
+        return [('종류', kind), ('좌표', f"({lv['x_mm']:.0f}, {lv['y_mm']:.0f})"),
+                ('힘', f'{force:.1f} N &nbsp;{meter} '
+                      f'<span style="color:{MUTED}">/ {LIVE_TARGET_N:.0f} N</span>'),
+                ('깊이', depth)]
+
     def on_point(self, m):
         rec = self._rec(m['item_id'])
         if (m['kind'] == PRESS27 and m['point_idx'] == 1
@@ -816,6 +876,8 @@ class MainPage(QWidget):
             m = self._add_extra(rec, m)
         self.current_pos = (m['x_mm'], m['y_mm'])
         self.current_msg = m
+        if self._same_point(self.live_msg, m):
+            self.live_msg = None            # 누름이 끝남: 실시간 값 대신 최종값
         self.db.point(m)
         if not m['ok']:
             where = (f"{m['point_idx']}번 점" if m['point_idx'] > 0
@@ -965,6 +1027,10 @@ class MainPage(QWidget):
             self._refresh_strip()
         self._refresh_link()
         self._update_clock()
+        if self.live_msg is not None and self._live_now() is None:
+            self.live_msg = None                    # 실시간 값이 끊김 (일시정지 · 오류 등)
+            self._refresh_side()
+            self._refresh_canvas()
         if self.times.isVisible() and self.view_item == self.live_item:
             self._refresh_times()
         if self.robot_win.isVisible():
@@ -1127,10 +1193,7 @@ class MainPage(QWidget):
         if not found:
             return None
         zone, x, y = int(found[1]), float(found[2]), float(found[3])
-        same = [e for e in rec['extras'] if e['zone'] == zone]
-        again = next((e for e in same
-                      if abs(e['x_mm'] - x) < 1 and abs(e['y_mm'] - y) < 1), None)
-        return x, y, again['label'] if again else f'{zone}-{len(same) + 1}'
+        return x, y, check9_label(rec['extras'], zone, x, y)
 
     def _heat_placeholder(self, rec):
         """히트맵이 비었을 때 안내. 두께가 전부 NaN이면 기다려도 안 나오므로 이유를 알려 줍니다."""
@@ -1147,7 +1210,9 @@ class MainPage(QWidget):
         rec = self.records.get(self.view_item)
         self.canvas.rec = rec
         self.canvas.live = self.view_item == self.live_item
-        self.canvas.current = self.current_pos
+        lv = self._live_now()                     # 누르는 중이면 그 위치 (CHECK9 고리 등)
+        self.canvas.current = ((lv['x_mm'], lv['y_mm']) if lv is not None
+                               and lv['item_id'] == self.view_item else self.current_pos)
         self.canvas.now_idx = self._pressing(rec)
         self.canvas.now_check9 = self._pressing_check9(rec)
         if self.view == 1:
@@ -1232,6 +1297,9 @@ class MainPage(QWidget):
                           ('두께', thick_text(m['contact_z_mm'], ' mm'))]
             elif m:
                 items.append(('측정', f'<span style="color:{VIOLET}">실패 (접촉 없음 또는 힘 상한 초과)</span>'))
+            elif (lv := self._live_now()) is not None and lv['kind'] == PRESS27 \
+                    and lv['point_idx'] == i + 1 and lv['item_id'] == self.view_item:
+                items += self._live_items(lv)[2:]          # 측정 중: 힘 · 깊이 실시간
             else:
                 items.append(('측정', '아직 안 함'))
             v = self._stiff(rec, i)
@@ -1242,6 +1310,12 @@ class MainPage(QWidget):
                          if self._estimated(rec, i) else '')
                 items.append(('강성', f'<span style="color:{color}">{v:+.0f}%</span>{guess}'))
             rows.append(self._table(items))
+        lv = self._live_now()
+        if lv is not None and self.view_item == lv['item_id']:
+            rows.append(f'<p style="font-size:18px;margin-top:12px"><b>측정 중인 점</b> '
+                        f'<span style="color:{P_NOW_LINE}">●</span> '
+                        f'<span style="color:{MUTED};font-size:14px">실시간</span></p>')
+            rows.append(self._table(self._live_items(lv)))
         m = self.current_msg
         if self.current_pos is not None and m and self.view_item == self.live_item:
             kind = {PRESS27: f"27점 누름 · {m['point_idx']}번",

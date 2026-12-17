@@ -57,3 +57,21 @@ def to_measure_point(point, *, uncalibrated=False):
         msg.curve_disp_mm = [float(s['depth_mm']) for s in samples]
         msg.curve_f_n = [float(s['force_n']) for s in samples]
     return msg
+
+
+def to_live_point(point, sample):
+    """
+    One sample of a stroke in progress for /inspection/live (HMI live view).
+
+    ok is always false and contact_z_mm, stiffness_pct are NaN: only the finished
+    point on /inspection/point carries the result.
+    """
+    msg = MeasurePoint()
+    for key in ('item_id', 'kind', 'point_idx', 'zone', 'tool', 'x_mm', 'y_mm'):
+        setattr(msg, key, point[key])
+    msg.ok = False
+    msg.force_n = float(sample['force_n'])
+    msg.depth_mm = float(sample['depth_mm'])
+    msg.contact_z_mm = float('nan')
+    msg.stiffness_pct = float('nan')
+    return msg

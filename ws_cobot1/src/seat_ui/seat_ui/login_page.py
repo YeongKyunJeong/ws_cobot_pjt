@@ -20,7 +20,7 @@ class LoginPage(QWidget):
         lay = QVBoxLayout(card)
         lay.setContentsMargins(44, 44, 44, 36)
         lay.setSpacing(14)
-        lay.addWidget(label('시트 쿠션 검사 셀', 28, TEXT, True), 0, Qt.AlignCenter)
+        lay.addWidget(label('Seat Cushion HMI', 28, TEXT, True), 0, Qt.AlignCenter)
         lay.addWidget(label('HMI 로그인', 16, MUTED), 0, Qt.AlignCenter)
         lay.addSpacing(8)
         self.uid = QLineEdit()

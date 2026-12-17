@@ -4,6 +4,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -13,9 +14,11 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'joint_torque_service',
             default_value='/dsr01/dsr_controller2/aux_control/get_joint_torque'),
+        DeclareLaunchArgument('web_port', default_value='8080'),   # 작업자용 웹 화면 (0이면 끔)
     ]
     node = Node(
         package='seat_ui', executable='ui_bridge', name='ui_bridge', output='screen',
         parameters=[{name: LaunchConfiguration(name) for name in
-                     ('joint_states_topic', 'gripper_topic', 'joint_torque_service')}])
+                     ('joint_states_topic', 'gripper_topic', 'joint_torque_service')},
+                    {'web_port': ParameterValue(LaunchConfiguration('web_port'), value_type=int)}])
     return LaunchDescription(args + [node])

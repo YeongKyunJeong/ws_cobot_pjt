@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seat Cushion Web</title>
+<style>
+  :root { --bg:#DCE8FB; --panel:#FFFFFF; --line:#BFD3F2; --text:#0F1E3D; --muted:#5B6B82;
+          --blue:#1D4ED8; --bar:#1E40AF; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--text);
+         font-family:"Noto Sans KR","Noto Sans CJK KR","Malgun Gothic","Apple SD Gothic Neo",sans-serif;
+         display:flex; flex-direction:column; }
+  header { background:var(--bar); color:#fff; padding:14px 24px; font-size:18px; font-weight:700; }
+  main { flex:1; display:flex; align-items:center; justify-content:center; padding:24px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px;
+          padding:48px 64px; text-align:center; min-width:min(520px, 90vw); }
+  .card h1 { margin:0; font-size:34px; }
+  .card p { margin:14px 0 0; color:var(--muted); font-size:17px; }
+  .view { display:none; }
+  .view.on { display:block; }
+</style>
+</head>
+<body>
+<header>Seat Cushion Web</header>
+<main>
+  <div id="wait" class="view on card"><h1>연결 중…</h1></div>
+  <div id="offline" class="view card">
+    <h1>HMI에 연결할 수 없어요</h1>
+    <p>HMI가 켜져 있는지, 같은 네트워크인지 확인하세요. 자동으로 다시 연결합니다.</p>
+  </div>
+  <div id="login" class="view card">
+    <h1>HMI 로그인이 필요합니다</h1>
+    <p>HMI에서 로그인하면 이 화면이 자동으로 바뀝니다.</p>
+  </div>
+  <div id="home" class="view card"><h1>안녕하세요</h1></div>
+</main>
+<script>
+  // 읽기 전용: HMI 상태(/api/state)만 2초마다 읽어 화면을 바꿉니다.
+  function show(id) {
+    for (const v of document.querySelectorAll('.view')) v.classList.toggle('on', v.id === id);
+  }
+  async function poll() {
+    try {
+      const r = await fetch('/api/state', {cache: 'no-store'});
+      if (!r.ok) throw new Error(r.status);
+      const s = await r.json();
+      show(s.logged_in ? 'home' : 'login');
+    } catch (e) {
+      show('offline');
+    }
+  }
+  poll();
+  setInterval(poll, 2000);
+</script>
+</body>
+</html>

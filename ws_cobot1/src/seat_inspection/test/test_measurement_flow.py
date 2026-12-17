@@ -174,10 +174,14 @@ def test_standalone_outputs(tmp_path, monkeypatch, complete):
     settings = config(output_dir=str(tmp_path))
     driver = FakeDriver() if complete else FakeDriver([(134.7, 0.)])
     monkeypatch.setattr('seat_inspection.scan.DsrDriver', lambda *_: driver)
-    received = []
+    received, live = [], []
 
     def publisher(kind, topic, qos):
-        assert kind is MeasurePoint and topic == '/inspection/point'
+        assert kind is MeasurePoint
+        if topic == '/inspection/live':         # stroke in progress for the HMI
+            assert qos.depth == 1 and qos.reliability.name == 'BEST_EFFORT'
+            return SimpleNamespace(publish=live.append)
+        assert topic == '/inspection/point'
         assert qos.depth == 50 and qos.reliability.name == 'RELIABLE'
         return SimpleNamespace(publish=received.append)
 
@@ -193,6 +197,10 @@ def test_standalone_outputs(tmp_path, monkeypatch, complete):
             save_scan(node, settings, points)
     assert len(received) == (27 if complete else 1)
     assert received[-1].ok == complete
+    assert live and not any(m.ok for m in live)                 # live is never a result
+    assert all(isnan(m.contact_z_mm) and isnan(m.stiffness_pct) for m in live)
+    if complete:                                                # every point shows live
+        assert {m.point_idx for m in live} == set(range(1, 28))
     assert driver.homed == complete
     result = json.loads(next(tmp_path.glob('*.json')).read_text())
     assert result['status'] == ('COMPLETE' if complete else 'INCOMPLETE')
@@ -343,7 +351,10 @@ def test_uncalibrated_live_points(tmp_path, monkeypatch):
         assert wire.contact_z_mm == 0. and wire.force_n == 10. and wire.depth_mm == 8.
         received.append(wire)
 
-    node.create_publisher.return_value.publish.side_effect = receive
+    point_pub = Mock()
+    point_pub.publish.side_effect = receive
+    node.create_publisher.side_effect = (
+        lambda kind, topic, qos: point_pub if topic == '/inspection/point' else Mock())
     monkeypatch.setattr('seat_inspection.scan.write_results', Mock())
     save_scan(node, settings, points, driver=driver)
     assert len(received) == 27
@@ -565,3 +576,15 @@ def test_on_start_comes_before_each_finished_point():
                     on_start=lambda p: events.append(('start', p['point_idx'])),
                     on_point=lambda p: events.append(('done', p['point_idx'])))
     assert events == [(e, i) for i in (1, 2, 3) for e in ('start', 'done')]
+
+
+def test_on_start_and_on_sample_work_together():
+    settings = config()
+    points = measurement_points(settings, item_id=42)[:2]
+    events = []
+    assert run_scan(FakeDriver(), settings, points,
+                    on_start=lambda p: events.append(('start', p['point_idx'])),
+                    on_sample=lambda p, s: events.append(('live', p['point_idx'])),
+                    on_point=lambda p: events.append(('done', p['point_idx'])))
+    assert list(dict.fromkeys(events)) == [
+        (e, i) for i in (1, 2) for e in ('start', 'live', 'done')]

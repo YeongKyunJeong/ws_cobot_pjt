@@ -98,6 +98,14 @@ class Converter:
         d['stiffness_pct'] = NAN if pct is None else float(pct)
         return d
 
+    def live(self, m):
+        """/inspection/live: 지금 누르는 점의 샘플 (힘 · 누른 깊이, 접촉 전이면 깊이 0). 결과 아님."""
+        return {
+            'item_id': int(m.item_id), 'kind': int(m.kind), 'point_idx': int(m.point_idx),
+            'zone': int(m.zone), 'x_mm': float(m.x_mm), 'y_mm': float(m.y_mm),
+            'force_n': float(m.force_n), 'depth_mm': float(m.depth_mm),
+        }
+
     # ---------------------------------------- /inspection/judged, /inspection/result
     def result(self, m):
         item = int(m.item_id)

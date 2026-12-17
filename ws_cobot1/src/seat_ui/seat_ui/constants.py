@@ -66,6 +66,7 @@ TARGET_LINE_AVG = 110   # 이번 작업 평균 목표
 P_SHEET, P_SHEET_LINE = '#F3E4A6', '#B9A564'
 P_OK, P_REWORK, P_FAIL = '#A8DDB5', '#F6C99A', '#F2A7A0'
 P_NOW, P_NOW_LINE = '#A9CCF0', '#3C87BE'
+P_NOW_PEAK = '#5BA3E6'      # 측정 중인 점이 숨쉴 때 가장 진한 색 (작동 중)
 P_TODO, P_RING = '#C4C8CD', '#6B6246'
 P_TEXT, P_TODO_TEXT = '#3F3A28', '#4F555C'
 P_MISS = '#D6C8F2'      # 측정 실패 점 (MeasurePoint.ok = false)

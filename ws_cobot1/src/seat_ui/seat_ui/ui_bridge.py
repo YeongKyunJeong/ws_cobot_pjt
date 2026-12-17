@@ -9,7 +9,7 @@ import sys
 import rclpy
 from rclpy.utilities import remove_ros_args
 
-from .app import MainWindow, make_app, show_window
+from .app import MainWindow, make_app, show_window, start_web
 
 
 def main(args=None):
@@ -18,8 +18,12 @@ def main(args=None):
     app = make_app(remove_ros_args(sys.argv))
     backend = RosBackend()
     window = MainWindow(backend)
+    web = start_web(window.web_state, int(backend.params['web_port']),
+                    backend.node.get_logger().info)
     show_window(window)
     code = app.exec_()
+    if web:
+        web.stop()
     backend.shutdown()
     rclpy.try_shutdown()
     sys.exit(code)

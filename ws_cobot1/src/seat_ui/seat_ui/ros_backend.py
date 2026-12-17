@@ -52,6 +52,7 @@ class RosBackend(QObject):
 
     state = pyqtSignal(dict)
     point = pyqtSignal(dict)
+    live = pyqtSignal(dict)         # 지금 누르는 점 (힘 · 깊이 실시간)
     judged = pyqtSignal(dict)
     result = pyqtSignal(dict)
     alarm = pyqtSignal(object)
@@ -71,6 +72,7 @@ class RosBackend(QObject):
             'service_timeout_s': 6.0,       # task_manager의 resume · reset은 3초까지 기다림
             'robot_rate_hz': 10.0,          # 관절 · 그리퍼를 화면에 넘기는 최대 빈도
             'torque_poll_hz': 5.0,          # effort가 비었을 때(0 · NaN 포함) 토크 서비스 빈도
+            'web_port': 8080,               # 작업자용 웹 화면 포트 (0이면 끔)
         }
         self.params = {k: n.declare_parameter(k, v).value for k, v in p.items()}
         self.conv = Converter()
@@ -88,6 +90,7 @@ class RosBackend(QObject):
         n.create_subscription(CellState, cell + '/state', self._on_state, best_effort)
         n.create_subscription(Alarm, cell + '/alarm', self._on_alarm, reliable)
         n.create_subscription(MeasurePoint, '/inspection/point', self._on_point, reliable)
+        n.create_subscription(MeasurePoint, '/inspection/live', self._on_live, best_effort)
         n.create_subscription(InspectionResult, '/inspection/judged', self._on_judged, reliable)
         n.create_subscription(InspectionResult, '/inspection/result', self._on_result, reliable)
         n.create_subscription(JointState, self.params['joint_states_topic'], self._on_joints,
@@ -197,6 +200,9 @@ class RosBackend(QObject):
 
     def _on_point(self, m):
         self.point.emit(self.conv.point(m))
+
+    def _on_live(self, m):
+        self.live.emit(self.conv.live(m))
 
     def _on_judged(self, m):
         self.judged.emit(self.conv.result(m))

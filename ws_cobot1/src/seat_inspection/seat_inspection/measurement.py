@@ -44,8 +44,13 @@ class ForceLimitError(RuntimeError):
 
 
 # 한 지점에서 기준 힘을 잡고 순응 하강하며 접촉 및 목표 힘 높이를 기록한 뒤 이동 높이로 복귀한다.
-def measure_point(driver, settings, point, scan_zero, hover):
-    """Measure contact and loading, then return to the approach height."""
+def measure_point(driver, settings, point, scan_zero, hover, on_sample=None):
+    """
+    Measure contact and loading, then return to the approach height.
+
+    on_sample(point, sample): called for each loading sample below the start height
+    (force_n and depth_mm so far), e.g. to show the stroke live on the HMI.
+    """
     pose = point['target_pose']
     floor_z = pose[2] - settings['descent_depth_mm']
     target_force = settings['target_force_n']
@@ -167,6 +172,8 @@ def measure_point(driver, settings, point, scan_zero, hover):
             # The interpolated height and force describe the same threshold crossing.
             point['force_n'] = target_force
             point['depth_mm'] = point['contact_base_z_mm'] - crossing_z
+        if on_sample is not None:
+            on_sample(point, sample)
 
         # Stop on measured depth, including the contact-relative compression limit.
         if z <= depth_limit + 0.1:

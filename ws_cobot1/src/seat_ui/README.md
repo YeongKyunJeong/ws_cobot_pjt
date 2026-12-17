@@ -6,7 +6,7 @@
 ## 빌드 · 실행
 
 ```bash
-sudo apt install python3-pyqt5 python3-numpy python3-scipy python3-matplotlib fonts-noto-cjk
+sudo apt install python3-pyqt5 python3-numpy python3-scipy python3-matplotlib python3-flask fonts-noto-cjk
 cd ~/ws_cobot_pjt/ws_cobot1
 colcon build --packages-select seat_interfaces seat_ui
 source install/setup.bash
@@ -18,6 +18,19 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 
 로그인은 `admin` / `0000`입니다. 데모에서만 `Ctrl+E` = 테스트 오류, `Ctrl+D` = 통신 끊김 / 복구.
 
+### 작업자용 웹 화면 (읽기 전용)
+
+HMI를 켜면 웹 서버(Flask)가 같이 떠서, 같은 네트워크의 다른 PC가 브라우저로 볼 수 있습니다.
+다른 PC에는 ROS나 설치가 필요 없습니다.
+
+- 주소: `http://<HMI PC IP>:8080` (지금 셀 PC는 `http://172.24.0.137:8080`)
+- HMI에서 로그인 전이면 "HMI 로그인이 필요합니다", 로그인하면 메인 화면(지금은 "안녕하세요")이 나옵니다.
+  화면이 2초마다 `/api/state`를 읽어 새로고침 없이 바뀌고, HMI가 꺼지면 "HMI에 연결할 수 없어요"를 보여 줍니다.
+- 포트: 실제 셀은 `ros2 run seat_ui ui_bridge --ros-args -p web_port:=8080`
+  (launch는 `web_port:=8080`), 데모는 `SEAT_WEB_PORT=8080 python3 -m seat_ui`. 0이면 끕니다.
+  포트가 쓰이고 있거나 Flask가 없으면 웹 화면만 빠지고 HMI는 그대로 뜹니다.
+- 웹 화면에는 로그인이 없고, 로봇을 움직이는 명령도 없습니다 (보기만).
+
 ## 쓰는 ROS 인터페이스
 
 | 방향 | 이름 | 타입 | 화면 |
@@ -25,6 +38,7 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 | 구독 | `/cell/state` | CellState (best effort) | 상태등, 단계, 수량. 5초 안 오면 "연결 끊김" |
 | 구독 | `/cell/alarm` | Alarm | 알람 이력, 로그 |
 | 구독 | `/inspection/point` | MeasurePoint | 누름 시트, 실시간 히트맵, 점 측정 표 |
+| 구독 | `/inspection/live` | MeasurePoint (best-effort) | 점 상세 "측정 중인 점": 누르는 동안의 힘 · 누른 깊이 (ok = false, 결과 아님) |
 | 구독 | `/inspection/judged` | InspectionResult | 측정 직후 판정 미리 보기 (발행될 때만) |
 | 구독 | `/inspection/result` | InspectionResult | 최종 판정, 단계 시간, DB 저장 |
 | 구독 | `/dsr01/joint_states` | JointState | 로봇 상태 창: 각도(rad → 도), 토크(effort) |
@@ -68,6 +82,7 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 - 그릴 때만 시트 좌표로 바꿉니다: 로봇 = 시트 + (305, -127.5). 1번 점 = 시트 (30, 30) = 로봇 (335, -97.5), 27번 = (545, 142.5).
 - 점 번호는 팀 27점 표 순서입니다 (1번이 시트 좌표 왼쪽 아래). 누름 시트 그림은 반시계 방향으로 90도 돌려서 보여 줍니다 (`VIEW_ROTATE_CCW`). 실제로 보는 방향과 다르면 `constants.py`의 `VIEW_FLIP_X` / `VIEW_FLIP_Y` / `VIEW_ROTATE_CCW`를 바꾸세요.
 - CHECK9 점(`kind` = CHECK9)은 의심점마다 30 × 24 mm 간격 3×3의 둘레 8점이고, `zone`이 출발 PRESS27 점 번호입니다. 누름 시트에 주황 +로 그리고, 누른 순서대로 이름표 `n-1` ~ `n-8`(n = zone)을 붙입니다. 같은 자리를 다시 누른 값(실패 재측정)은 새 이름 없이 값만 바꿉니다.
+- **측정 중인 점 (실시간):** 누르는 동안 점 상세에 힘(25 N 막대) · 누른 깊이가 `/inspection/live`로 바뀌고, 그 점의 `/inspection/point`가 오면 "방금 잰 점"에 최종값이 나옵니다. 지금 누르는 점을 고르면 그 칸도 실시간입니다. 1.5초 동안 안 오면(일시정지 등) 실시간 칸을 지웁니다.
 - 점 고르기: 누름 시트에서 27점과 CHECK9 점(+ 9 mm 안)을 누르면 오른쪽 "점 상세"에 값이 나오고, 점 측정 표에서도 같은 줄이 선택됩니다 (표는 27점 다음에 CHECK9 점을 누른 순서대로).
 - 히트맵도 누름 시트와 같은 방향(회전 · 뒤집기)으로 그립니다. 그래서 히트맵에서 고른 점의 파란 동그라미가 그림의 점과 겹칩니다.
 
@@ -76,7 +91,7 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 - **창 크기:** 기본 1920 × 1080(FHD 16:9)으로 화면 가운데에 뜹니다(`app.py`의 `WINDOW_SIZE`). 글꼴 · 여백은 이 크기에 맞췄습니다. 최대화를 풀면 다시 이 크기로 돌아옵니다.
 - **단계 칩:** 작동 중이면 지금 단계 칩에 밝은 띠가 지나가고, 다음 단계 쪽 화살표(›››)가 흐릅니다. 일시정지 · 오류면 화살표가 멈춘 채 주황 · 빨강으로 보입니다.
 - **점 측정 · 소요시간 버튼:** 오른쪽 점 상세 · 알람 이력 패널 맨 아래 왼쪽에 있습니다. 로봇 상태 버튼은 로그 줄 오른쪽에 그대로 있습니다.
-- **측정 중:** 지금 누르는 점은 파랑, 다 잰 점은 **측정 완료**(진한 청회색, 판정 전)로 채워집니다. 히트맵은 받은 점만으로 그립니다. NaN은 건너뜁니다.
+- **측정 중:** 지금 누르는 점은 파랑(작동 중이면 1.2초마다 색이 진해졌다 옅어지고 둘레로 물결이 퍼짐, 일시정지면 멈춤), 다 잰 점은 **측정 완료**(진한 청회색, 판정 전)로 채워집니다. 히트맵은 받은 점만으로 그립니다. NaN은 건너뜁니다.
 - **판정:** 측정 완료 점이 정상(초록)으로 바뀌고, 문제 구역의 점은 재작업 · 불합격 색으로 바뀝니다. `/inspection/judged`가 없으면 배출 후 `/inspection/result`에서 바뀝니다.
   - 기공(이상 영역): 지름은 재지 않으므로(`defect_d_mm` · `defect_depth_mm` = NaN) 기호 위치(이상 영역의 가장 이상한 점)가 속한 CHECK9 구역의 출발 PRESS27 점을 칠합니다. 기호가 PRESS27 점 위면 그 점, CHECK9 점을 모르면(이력) 가장 가까운 점.
   - 두꺼움 · 얇음: 중앙값 ±3 mm 밖의 점.
@@ -117,6 +132,7 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 | `app.py` | 창, 데모 진입점 |
 | `main_page.py` · `login_page.py` · `widgets.py` · `drawing.py` · `style.py` | 화면 |
 | `history_db.py` | SQLite 이력 |
+| `web/server.py` · `web/state.py` · `web/static/index.html` | 작업자용 웹 화면 (Flask, 읽기 전용) |
 | `constants.py` | 상수, 27점 표, 좌표 변환, 목표 시간, 관절 · 그리퍼 환산 |
 
 ## 시험

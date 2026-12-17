@@ -3,6 +3,7 @@
 import math
 from pathlib import Path
 from statistics import median
+from time import monotonic
 from uuid import uuid4
 
 from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -11,9 +12,11 @@ from .bands import analyze_bands, score_extra, validate_bands
 from .check9 import run_check9
 from .dsr_driver import DsrDriver
 from .measurement import ForceLimitError, measure_force_test, measure_point
-from .point_data import MeasurePoint, new_point, to_measure_point
+from .point_data import MeasurePoint, new_point, to_live_point, to_measure_point
 from .results import write_results
 from .stiffness import analyze_scan
+
+LIVE_HZ = 10.0      # /inspection/live: samples of the stroke in progress, per point
 
 
 def measurement_points(settings, item_id=None):
@@ -41,13 +44,14 @@ class Check9Incomplete(Exception):
 
 
 def run_scan(driver, settings, points, *, on_point=None, result=None, log=None, on_start=None,
-             on_event=None):
+             on_event=None, on_sample=None):
     """
     Run one set of points without returning home or writing files.
 
     on_start(point) runs before each point is pressed, on_point(point) after it.
     on_event('suspects', [point_idx, ...]) after PRESS27, on_event('region', region)
     after each CHECK9 region.
+    on_sample(point, sample) runs for each loading sample during the stroke (live view).
     """
     if not settings['execute']:
         raise ValueError('Motion disabled (execute=false)')
@@ -86,7 +90,8 @@ def run_scan(driver, settings, points, *, on_point=None, result=None, log=None, 
                 else:
                     if transfer:
                         driver.move(hover, monitor=monitor_transfer)
-                    measure_point(driver, settings, point, scan_zero, hover)
+                    live = {'on_sample': on_sample} if on_sample else {}
+                    measure_point(driver, settings, point, scan_zero, hover, **live)
                 break
             except (Exception, KeyboardInterrupt) as error:
                 driver.abort()
@@ -188,11 +193,13 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None, on_point=
     try:
         driver.wait_until_ready()
 
-        publisher = None
+        publisher = live_publisher = None
         uncalibrated = settings.get('board_z_mm') is None
         if not settings['force_test']:
             qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
             publisher = node.create_publisher(MeasurePoint, '/inspection/point', qos)
+            live_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+            live_publisher = node.create_publisher(MeasurePoint, '/inspection/live', live_qos)
             if uncalibrated:
                 node.get_logger().warning('board_z_mm unset: contact_z_mm will be NaN')
 
@@ -238,8 +245,24 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None, on_point=
             if on_point is not None:
                 on_point(point)
 
+        last_live = {'point': None, 't': 0.0}
+
+        def live(point, sample):
+            # The stroke in progress for the HMI, at most LIVE_HZ per point. Never let a
+            # publish problem disturb the measurement.
+            now = monotonic()
+            if live_publisher is None or (last_live['point'] is point
+                                          and now - last_live['t'] < 1.0 / LIVE_HZ):
+                return
+            last_live.update(point=point, t=now)
+            try:
+                live_publisher.publish(to_live_point(point, sample))
+            except Exception:  # noqa: B902
+                pass
+
         complete = run_scan(driver, settings, points, on_point=log_point, result=result,
-                            log=node.get_logger().info, on_start=on_start, on_event=on_event)
+                            log=node.get_logger().info, on_start=on_start, on_event=on_event,
+                            on_sample=live)
         if not complete:
             result['status'] = 'INCOMPLETE'
             attempted = points + result.get('check9_points', [])
