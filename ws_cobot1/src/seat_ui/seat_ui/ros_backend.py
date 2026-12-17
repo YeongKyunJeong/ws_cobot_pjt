@@ -47,6 +47,9 @@ except ImportError:                 # 두산 패키지가 없는 PC (토크 서�
 TRIGGERS = {'start': '작업 시작', 'pause': '일시정지', 'resume': '재개', 'reset': '리셋',
             'emergency_stop': '비상정지'}
 
+TORQUE_CALL_TIMEOUT_S = 1.0   # 이보다 오래 응답이 없으면 다시 묻는다
+TORQUE_KEEP_S = 3.0           # 마지막 토크 값을 보여 주는 시간
+
 
 class RosBackend(QObject):
     """rclpy 노드 ui_bridge. 서비스 호출은 화면을 멈추지 않고 응답을 기다립니다."""
@@ -80,6 +83,7 @@ class RosBackend(QObject):
         self._robot_gap = 1.0 / max(1.0, float(self.params['robot_rate_hz']))
         self._joint_t = self._grip_t = 0.0
         self._torque, self._torque_t, self._torque_busy = None, 0.0, False
+        self._torque_call_t = 0.0      # 마지막 토크 서비스 호출 시각 (걸린 호출을 1초 뒤 풀기)
         self._effort_empty_t = None
 
         best_effort = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -228,8 +232,12 @@ class RosBackend(QObject):
         if joint_torques(d) is None:              # 비었거나 0 · NaN뿐 (두산 드라이버는 NaN)
             if self._effort_empty_t is None:
                 self._effort_empty_t = now
-            if self._torque is not None and now - self._torque_t < 1.0:
-                d['effort'], d['effort_source'] = place_torques(d, self._torque), 'service'
+            age = now - self._torque_t
+            # 로봇이 움직이는 동안 두산 서비스 응답이 밀리면 마지막 값을 3초까지 보여 줍니다.
+            if self._torque is not None and age < TORQUE_KEEP_S:
+                d['effort'] = place_torques(d, self._torque)
+                d['effort_source'] = 'service' if age < 1.0 else 'service_old'
+                d['torque_age_s'] = age
         else:
             self._effort_empty_t = None
         self.joints.emit(d)
@@ -243,11 +251,16 @@ class RosBackend(QObject):
 
     def _poll_torque(self):
         """joint_states의 effort가 비었거나 0 · NaN뿐일 때만 두산 토크 서비스를 읽습니다 (계약서)."""
-        if self._effort_empty_t is None or self._torque_busy:
+        if self._effort_empty_t is None:
             return
+        if self._torque_busy:
+            if time.monotonic() - self._torque_call_t < TORQUE_CALL_TIMEOUT_S:
+                return
+            self._torque_busy = False    # 응답 없이 걸린 호출: 버리고 다시 묻는다
         if not self.torque_client.service_is_ready():
             return
         self._torque_busy = True
+        self._torque_call_t = time.monotonic()
         future = self.torque_client.call_async(GetJointTorque.Request())
 
         def done(f):

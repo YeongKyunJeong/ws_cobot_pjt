@@ -1325,7 +1325,10 @@ class MainPage(QWidget):
                 self.robot_age.setText(f'<span style="color:{AMBER}">마지막 값 · {age:.0f}초 전 '
                                        '(수신 끊김)</span>')
             else:
-                source = ' · 토크: 두산 토크 서비스' if m.get('effort_source') == 'service' else ''
+                src = m.get('effort_source')
+                source = (' · 토크: 두산 토크 서비스' if src == 'service' else
+                          f' · 토크: 마지막 값 {m.get("torque_age_s", 0):.1f}초 전'
+                          if src == 'service_old' else '')
                 self.robot_age.setText(f'<span style="color:{GREEN}">●</span> 실시간 · '
                                        f'{"움직이는 중" if self.joint_moving else "멈춤"}{source}')
             q, tau = self._joint_values(m)
@@ -1337,10 +1340,12 @@ class MainPage(QWidget):
                     continue
                 frac = abs(tau[k]) / TORQUE_REF[k]
                 torque.setText(f'{tau[k]:+.1f} N·m')
-                bar.set_frac(frac, RED if frac >= 0.9 else AMBER if frac >= 0.7 else BLUE)
+                old = m.get('effort_source') == 'service_old'     # 흐리게 = 마지막 값
+                bar.set_frac(frac, RED if frac >= 0.9 else AMBER if frac >= 0.7 else BLUE,
+                             faint=old)
             self.torque_missing.setVisible(tau is None)
             self.torque_missing.setText('토크 값이 오지 않아요 (joint_states의 effort가 비었거나 0 · NaN뿐이고, '
-                                        '두산 토크 서비스도 응답 없음)')
+                                        '두산 토크 서비스도 3초 넘게 응답 없음)')
 
         g = self.grip_msg
         if g is None or not g.get('position') or not math.isfinite(g['position'][0]):
