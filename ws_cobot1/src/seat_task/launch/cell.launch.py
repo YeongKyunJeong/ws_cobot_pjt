@@ -50,9 +50,10 @@ QUIET = {'print_result': False}
 FAST = {
     'travel_velocity_mm_s': 200.0,       # [100] between points, in the air
     'travel_acceleration_mm_s2': 200.0,  # [65]
-    'acceleration_mm_s2': 20.0,          # [10] stroke start ramp, precision moves
-    'probe_start_delay_s': 0.5,          # [1.0] settle before the start Fz reading
-    'compliance_transition_s': 0.3,      # [0.5] compliance on / off, twice a point
+    # acceleration_mm_s2 (stroke start ramp), probe_start_delay_s (settle before
+    # the start Fz) and compliance_transition_s stay as in seat_scan.yaml: they
+    # shape the start of every stroke. Shortened (20, 0.5, 0.3) on 12-17 the
+    # PRESS27 scores stopped matching earlier runs of the same sheet.
 }
 
 
