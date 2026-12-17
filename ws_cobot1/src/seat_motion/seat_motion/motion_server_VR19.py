@@ -101,7 +101,8 @@ LIFT_MM = 70.0
 PICK_FLOOR_DEG = 30.0
 SHIFT_STEP = 'MoveJX 쿠션 이송 (BASE Y +100 mm, Z +30 mm)'
 
-# Opt-in Load profile. Joint commands use degrees, Cartesian commands use mm.
+# Load transfer profile, the default (optimized=False gives the old one).
+# Joint commands use degrees, Cartesian commands use mm.
 # Keep angular limits, contact moves, gripper timing and home unchanged.
 LOAD_TRANSFER = {
     '픽 상공': (48., 30.),
@@ -118,7 +119,7 @@ LOAD_TRANSFER = {
 }
 
 
-def load_limits(label, speed, scale, optimized):
+def load_limits(label, speed, scale, optimized=True):
     key = TILT_PREFIX if label.startswith(TILT_PREFIX) else label
     default_acc = 10. if label in ('픽 상공', SHIFT_STEP) else 30.
     limits = JOINT_PROFILE.get(label, (speed, default_acc))
@@ -375,8 +376,6 @@ class MotionServer(Node):
         prefix = '/dsr01/dsr_controller2/'
         self.system = self.create_client(GetRobotSystem, prefix + 'system/get_robot_system')
         self.joint = self.create_client(MoveJointx, prefix + 'motion/move_jointx')
-        self.optimize_load = self.declare_parameter('optimize_load', False).value
-        self.get_logger().info(f'Load 이송 최적화={self.optimize_load}')
         self.real = self.declare_parameter('real', False).value
         self.rg_ip = self.declare_parameter('rg2_ip', '').value
         self.unit = self.declare_parameter('rg2_unit', 65).value
@@ -587,8 +586,7 @@ class MotionServer(Node):
                 flags, width = gripper.status()
                 if flags & 3 or abs(width-OPEN) > 2:
                     raise RuntimeError('이탈 전 RG2 개방 미확인')
-            velocity, acceleration = load_limits(
-                label, speed, scale, self.optimize_load)
+            velocity, acceleration = load_limits(label, speed, scale)
             if label.startswith(TILT_PREFIX):
                 self.get_logger().info(f'연속 기울임 MoveSX {len(tilt_points)}점')
                 self.call_driver(self.spline, MoveSplineTask.Request(

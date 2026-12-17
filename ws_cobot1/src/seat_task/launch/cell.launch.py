@@ -8,7 +8,6 @@ Start the whole cell except the robot drivers (run sodvir or sodreal first).
 Nodes and what they serve:
     task_manager    /cell/* services, /cell/state, /inspection/judged, /inspection/result
     motion_server   /motion/load, /motion/unload (real only), /motion/home
-                    optimize_load:=true (default) uses the faster Load transfer
     mark_server     /motion/mark
     inspect_server  /inspection/inspect (+ /inspection/point while measuring)
     ui_bridge       PyQt HMI (ui:=true)
@@ -43,8 +42,6 @@ def generate_launch_description():
         DeclareLaunchArgument('mode', default_value='real', description='real | virtual'),
         DeclareLaunchArgument('ui', default_value='true'),
         DeclareLaunchArgument('rg2_ip', default_value='192.168.1.1'),
-        DeclareLaunchArgument('optimize_load', default_value='true',
-                              description='faster Load transfer (motion_server)'),
         DeclareLaunchArgument('speed', default_value='100',
                               description='start speed % (task_manager)'),
         DeclareLaunchArgument('scan_dir', default_value='',
@@ -53,9 +50,7 @@ def generate_launch_description():
              parameters=[{'speed_pct': ParameterValue(LaunchConfiguration('speed'),
                                                       value_type=int)}]),
         Node(package='seat_motion', executable='motion_server', output='screen',
-             parameters=[{'real': real, 'rg2_ip': LaunchConfiguration('rg2_ip'),
-                          'optimize_load': ParameterValue(
-                              LaunchConfiguration('optimize_load'), value_type=bool)}]),
+             parameters=[{'real': real, 'rg2_ip': LaunchConfiguration('rg2_ip')}]),
         Node(package='seat_motion', executable='mark_server', output='screen',
              parameters=[{'virtual': virtual}]),
         OpaqueFunction(function=inspect_server, args=[scan]),
