@@ -37,11 +37,17 @@ LOOSE = {
 }
 
 
+# The scan JSON (11-45 MB a sheet) is saved under scans/; printing it as well
+# filled cell.log with over a million lines and held inspect_server for seconds.
+QUIET = {'print_result': False}
+
+
 def inspect_server(context, scan):
     """inspect_server with seat_scan.yaml; scan_dir (if given) replaces output_dir."""
     folder = LaunchConfiguration('scan_dir').perform(context)
     return [Node(package='seat_inspection', executable='inspect_server', output='screen',
-                 parameters=[scan, LOOSE] + ([{'output_dir': folder}] if folder else []))]
+                 parameters=[scan, LOOSE, QUIET]
+                 + ([{'output_dir': folder}] if folder else []))]
 
 
 def generate_launch_description():

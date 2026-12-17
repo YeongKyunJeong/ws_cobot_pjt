@@ -72,4 +72,5 @@ def write_results(node, result, output):
                                  settings['target_force_n'], settings['sheet_side_mm'])
         node.get_logger().info(f'Compression heatmap: {heatmap.resolve()}')
     node.get_logger().info(f'Scan result: {output.resolve()}')
-    print(payload, flush=True)
+    if settings.get('print_result', True):     # off in the integrated cell (cell.launch)
+        print(payload, flush=True)
