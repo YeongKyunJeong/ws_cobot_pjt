@@ -67,6 +67,7 @@ HELP_TEXT = [
 LIVE_STALE_S = 1.5      # 이만큼 /inspection/live가 안 오면 실시간 칸을 지움
 LIVE_TARGET_N = 25.0    # 실시간 힘 막대의 끝 (검사 target_force_n)
 MOTION_STALE_S = 2.0    # 속도 · 외력이 이만큼 안 오면 '-'
+SIDE_GROW_S = 1.0       # 점 상세 글자를 다시 키우기 전에 기다리는 시간
 SCROLL_BG = f'QScrollArea, QScrollArea > QWidget > QWidget {{background:{PANEL};}}'
 LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
 POINT_COLUMNS = ['번호', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
@@ -302,6 +303,11 @@ class MainPage(QWidget):
         side_scroll.setWidgetResizable(True)
         side_scroll.setWidget(self.side_text)
         side_scroll.setStyleSheet(SCROLL_BG)
+        side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.side_scroll = side_scroll
+        self.side_scale = 1.0       # 점 상세 글자 배율: 스크롤 없이 들어가게 (_fit_side)
+        self.side_html = ''
+        self.side_grow_t = None     # 한 단계 큰 글자가 들어가기 시작한 시각 (1초 넘게 그러면 키움)
         detail_page = QWidget()                 # 점 상세: 왼쪽 글, 오른쪽 그래프 2개 (위 · 아래)
         dl = QHBoxLayout(detail_page)
         dl.setContentsMargins(0, 0, 0, 0)
@@ -574,6 +580,8 @@ class MainPage(QWidget):
     # ================================================================ 팝업
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        if self.side_html:
+            QTimer.singleShot(0, lambda: self._fit_side(self.side_html, force=True))
         for frame in self.popups:
             if frame.isVisible():
                 self._place(frame)
@@ -1182,6 +1190,8 @@ class MainPage(QWidget):
         if self.robot_win.isVisible():
             self._refresh_robot()
         self._refresh_motion()                      # 끊기면 '-'
+        if self.side_grow_t is not None:            # 글이 짧아진 채 그대로면 여기서 키움
+            self._fit_side(self.side_html, again=True)
 
     def _apply_buttons(self):
         st, ok = self.cell['state'], self.link_ok
@@ -1486,8 +1496,53 @@ class MainPage(QWidget):
                     '주황 + = 3×3 확인 점 (11-1 = 11번 점 둘레 첫째, 누르면 값)<br>'
                     '보라 기호 = 펜으로 그릴 표시 · '
                     '강성 + = 단단함, - = 무름</p>')
-        self.side_text.setText(''.join(rows))
+        self._fit_side(''.join(rows))
         self._refresh_plots()
+
+    SIDE_SCALES = (1.0, 0.94, 0.88, 0.82, 0.76, 0.70, 0.64)
+    SIDE_FONT = re.compile(r'font-size:(\d+)px')
+
+    def _side_html(self, html, scale):
+        """글자 크기(px)를 모두 scale배 (기본 16px 포함)."""
+        body = self.SIDE_FONT.sub(lambda m: f'font-size:{max(10, round(int(m[1]) * scale))}px',
+                                  html)
+        return f'<div style="font-size:{round(16 * scale)}px">{body}</div>'
+
+    def _fits(self, html, scale, room=1.0):
+        self.side_text.setText(self._side_html(html, scale))
+        view = self.side_scroll.viewport()
+        return self.side_text.heightForWidth(view.width()) <= view.height() * room
+
+    def _fit_side(self, html, force=False, again=False):
+        """
+        점 상세 글을 스크롤 없이 들어가는 가장 큰 글자로 씁니다.
+
+        실시간 값은 초당 25번 바뀌므로 지금 배율부터 봅니다. 줄이는 건 바로, 키우는 건 한 단계 큰
+        글자가 3 % 여유를 두고 SIDE_GROW_S 넘게 들어갈 때만 (점 사이에 실시간 칸이 잠깐 빠져도
+        글자가 오락가락하지 않게). 창 크기가 바뀌면 처음부터 다시 맞춥니다.
+        """
+        if html == self.side_html and not (force or again):
+            return
+        self.side_html = html
+        scales = self.SIDE_SCALES
+        k = scales.index(self.side_scale)
+        if force:
+            k = 0                                   # 창 크기가 바뀌면 처음부터
+        elif k > 0 and self._fits(html, scales[k - 1], room=0.97):   # 키울 때는 여유를 둠
+            now = time.monotonic()
+            if self.side_grow_t is None:
+                self.side_grow_t = now
+            if now - self.side_grow_t >= SIDE_GROW_S:      # 들어가는 가장 큰 글자로 한 번에
+                j = next(j for j in range(k) if j == k - 1 or self._fits(html, scales[j], 0.97))
+                self.side_scale, self.side_grow_t = scales[j], None
+                self.side_text.setText(self._side_html(html, scales[j]))
+                return
+        else:
+            self.side_grow_t = None
+        while k < len(scales) - 1 and not self._fits(html, scales[k]):
+            k += 1
+        self.side_scale = scales[k]
+        self.side_text.setText(self._side_html(html, scales[k]))
 
     def _refresh_alarms(self):
         unresolved = sum(1 for a in self.alarms if not a['resolved'])
