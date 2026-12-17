@@ -28,7 +28,8 @@ from launch_ros.parameter_descriptions import ParameterValue
 # Force limits and grading thresholds are left as they are.
 LOOSE = {
     'probe_rt_timeout_s': 1.0,       # [0.2] RT stream gap; the driver paused ~0.25 s
-    'probe_rt_queue_size': 500,      # [100] keep 5 s of 10 ms frames
+    # probe_rt_queue_size stays 100 (1 s): a longer queue only turns a slow
+    # reader into 'stale RT data' (seen on the robot with 500).
     'service_timeout_s': 5.0,        # [2.0]
     'motion_timeout_s': 60.0,        # [30.0]
     'grip_settle_timeout_s': 5.0,    # [2.0]

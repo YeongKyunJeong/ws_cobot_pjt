@@ -65,3 +65,18 @@ def test_failed_scan_goes_home_and_reports_not_ok(driver, save, points):
     h2 = MagicMock(request=Inspect.Goal(item_id=5), is_cancel_requested=False)
     s.execute(h2)
     h2.abort.assert_called_once()                   # robot not home: stop the cell
+
+
+def test_rt_probe_replaces_the_driver_stream_and_clears_it():
+    """The probe runs on its own node; each scan drops the driver's subscription."""
+    rt = inspect_server.RtProbe.__new__(inspect_server.RtProbe)
+    rt.stream = MagicMock()
+    rt.stream.frames = [1, 2]
+    rt.stream.error = 'old'
+    rt.stream.last_stamp = 5.0
+    driver = MagicMock()
+    old = driver.probe_stream
+    rt.attach(driver)
+    driver.node.destroy_subscription.assert_called_once_with(old.subscription)
+    assert driver.probe_stream is rt.stream
+    assert rt.stream.frames == [] and rt.stream.error is None and rt.stream.last_stamp is None

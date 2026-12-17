@@ -16,12 +16,12 @@ the scan stops the robot where it is and the goal ends canceled. The robot is
 not sent home: on reset task_manager sends /motion/home.
 """
 import math
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 
 import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from seat_interfaces.action import Home, Inspect
@@ -33,6 +33,7 @@ from .dsr_driver import DsrDriver
 from .grading import grade
 from .indenter import read_pickup_settings
 from .parameters import DEFAULTS
+from .rt_probe import ProbeStream
 from .scan import measurement_points, save_scan
 from .settings import read_settings
 
@@ -57,9 +58,50 @@ def read_scan_settings(node):
     return settings
 
 
+class RtProbe:
+    """
+    /rt_topic/seat_probe on its own node and thread, made once.
+
+    On the robot the 4-thread main executor delivered it with pauses up to
+    ~0.8 s (frames lost, then 'stale RT data'); a new DsrDriver per sheet also
+    added one more 100 Hz subscription each time.
+    """
+
+    def __init__(self, settings):
+        self.node = Node('inspect_server_rt')
+        self.executor = SingleThreadedExecutor()
+        self.executor.add_node(self.node)
+        self.stream = ProbeStream(self.node, settings)
+        self.thread = Thread(target=self._spin, daemon=True)
+        self.thread.start()
+
+    def _spin(self):
+        try:
+            self.executor.spin()
+        except Exception:           # context shut down at exit
+            pass
+
+    def close(self):
+        self.executor.shutdown()
+        self.thread.join(2.0)
+        self.node.destroy_node()
+
+    def attach(self, driver):
+        """Swap the driver's own stream for this one, cleared for a new scan."""
+        if driver.probe_stream is None:
+            return
+        driver.node.destroy_subscription(driver.probe_stream.subscription)
+        with self.stream.changed:
+            self.stream.frames.clear()
+            self.stream.error = None
+            self.stream.last_stamp = None
+        driver.probe_stream = self.stream
+
+
 class InspectServer:
-    def __init__(self, node, settings, gripper):
+    def __init__(self, node, settings, gripper, rt=None):
         self.node = node
+        self.rt = rt
         self.settings = settings
         self.gripper = gripper
         self.cell = None
@@ -106,6 +148,9 @@ class InspectServer:
 
         try:
             driver = DsrDriver(self.node, settings, check_interrupt=interrupted)
+            rt = getattr(self, 'rt', None)
+            if rt is not None:
+                rt.attach(driver)
             driver.wait_until_ready()
             if not self.gripper.ready():
                 raise RuntimeError('RG2 driver unavailable')
@@ -173,10 +218,12 @@ def main(args=None):
     node = Node('inspect_server')
     ex = MultiThreadedExecutor(num_threads=4)
     ex.add_node(node)
+    rt = None
     try:
         settings = read_scan_settings(node)
         group = ReentrantCallbackGroup()
-        InspectServer(node, settings, Gripper(node, callback_group=group))
+        rt = RtProbe(settings)
+        InspectServer(node, settings, Gripper(node, callback_group=group), rt)
         board = settings.get('board_z_mm')
         node.get_logger().info('/inspection/inspect 대기 중' + (
             '' if board is not None and math.isfinite(board) else ' (board_z_mm 없음: 두께 NaN)'))
@@ -184,6 +231,8 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        if rt is not None:
+            rt.close()
         ex.shutdown()
         rclpy.try_shutdown()
 
