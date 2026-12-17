@@ -104,6 +104,7 @@ class TaskManager(Node):
         self._worker_idle.set()
         self._wake = threading.Event()
         self._homing = False        # reset accepted, worker is sending the robot home
+        self._home_first = False    # start accepted: confirm home before the first load
         self._sheet = None
         self._slot = 1
         self._counts = {R.PASS: 0, R.REWORK: 0, R.FAIL: 0, R.MANUAL: 0}
@@ -145,6 +146,7 @@ class TaskManager(Node):
                 return self._answer(res, False, 'start: 속도 0%')
             self._speed = self._speed_set
             self._interrupt = None
+            self._home_first = True
             self._set_state(CellState.RUNNING)
         self._wake.set()
         return self._answer(res, True, 'RUNNING')
@@ -405,6 +407,15 @@ class TaskManager(Node):
                 self._worker_idle.set()
 
     def _run_cell(self):
+        if self._home_first:
+            # Load starts only from home: /motion/home lifts and goes home if the
+            # robot is elsewhere, and only confirms it if it is already there.
+            self._detail('시작 전 홈 확인')
+            try:
+                self._run_action(self.ac_home, Home.Goal(), 'home')
+            except StepFailed as e:
+                raise CellError('EX-11', f'시작 전 홈 이동 실패: {e}')
+            self._home_first = False
         while self._slot <= self.slot_count:
             self._check()
             if self._sheet is None:
