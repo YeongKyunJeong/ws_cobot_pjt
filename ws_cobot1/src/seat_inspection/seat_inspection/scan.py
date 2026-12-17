@@ -1,5 +1,6 @@
 """격자 경로와 측정 순서, 지점 간 이동, 사용자 홈 복귀를 관리한다."""
 
+import math
 from pathlib import Path
 from statistics import median
 from uuid import uuid4
@@ -40,7 +41,11 @@ class Check9Incomplete(Exception):
 
 
 def run_scan(driver, settings, points, *, on_point=None, result=None, log=None, on_start=None):
-    """Run one set of points without returning home or writing files (on_start: per point, before pressing)."""
+    """
+    Run one set of points without returning home or writing files.
+
+    on_start(point) runs before each point is pressed, on_point(point) after it.
+    """
     if not settings['execute']:
         raise ValueError('Motion disabled (execute=false)')
     direct = settings.get('gripper_scan', False)
@@ -198,10 +203,23 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None, on_point=
             except (KeyError, ValueError):
                 return point
 
+        relative = {}
+
+        def thickness(point):
+            # No board_z_mm: send the contact height relative to the sheet's first
+            # measured point (mm, + = thicker), so the live map still shows it.
+            # The final thickness_map is relative to the group median instead.
+            z = point.get('contact_base_z_mm')
+            if not uncalibrated or not point['ok'] or z is None or not math.isfinite(z):
+                return point
+            ref = relative.setdefault('z', z)
+            return {**point, 'contact_z_mm': z - ref}
+
         def log_point(point):
             if publisher is not None:
                 try:
-                    publisher.publish(to_measure_point(scored(point), uncalibrated=uncalibrated))
+                    publisher.publish(to_measure_point(thickness(scored(point)),
+                                                       uncalibrated=uncalibrated))
                 except (ValueError, RuntimeError, AssertionError) as exc:
                     node.get_logger().error(f'/inspection/point publish failed: {exc}')
             label = (f"CHECK9 #{point['parent_idx']} {point['phase']} "

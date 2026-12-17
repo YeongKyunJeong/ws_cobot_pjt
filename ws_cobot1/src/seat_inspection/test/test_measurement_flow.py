@@ -339,7 +339,8 @@ def test_uncalibrated_live_points(tmp_path, monkeypatch):
         if msg.point_idx < 27:
             assert points[msg.point_idx]['status'] == 'NOT_MEASURED'
         wire = deserialize_message(serialize_message(msg), MeasurePoint)
-        assert isnan(wire.contact_z_mm) and wire.force_n == 10. and wire.depth_mm == 8.
+        # no board_z_mm: thickness relative to the first point (the fake sheet is flat)
+        assert wire.contact_z_mm == 0. and wire.force_n == 10. and wire.depth_mm == 8.
         received.append(wire)
 
     node.create_publisher.return_value.publish.side_effect = receive

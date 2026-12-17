@@ -294,7 +294,7 @@ def main(args=None):
         InspectServer(node, settings, Gripper(node, callback_group=group), rt)
         board = settings.get('board_z_mm')
         node.get_logger().info('/inspection/inspect 대기 중' + (
-            '' if board is not None and math.isfinite(board) else ' (board_z_mm 없음: 두께 NaN)'))
+            '' if board is not None and math.isfinite(board) else ' (board_z_mm 없음: 두께는 상대값 mm)'))
         ex.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass

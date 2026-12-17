@@ -184,10 +184,26 @@ def _legend_text(kind):
     return '-3 mm 얇음', '+3 mm 두꺼움', '두께 (시트 중앙값 대비)'
 
 
+RELATIVE_THICK_MM = 20.0     # 두께가 이보다 작으면 상대값 (검사 노드에 board_z_mm 없음)
+
+
+def thick_text(value, unit=''):
+    """
+    두께 글자. 판 높이(board_z_mm)가 없으면 검사 노드가 상대 두께를 보냅니다.
+
+    실시간 점은 그 시트 첫 점 대비, 판정 지도는 같은 그룹 중앙값 대비 (mm, + = 두꺼움).
+    """
+    if not math.isfinite(value):
+        return '-'
+    if abs(value) < RELATIVE_THICK_MM:
+        return f'{value:+.1f}{unit}'
+    return f'{value:.1f}{unit}'
+
+
 def _point_label(value, kind):
     if not math.isfinite(value):
         return '-'
-    return f'{value:+.0f}%' if kind == STIFFNESS else f'{value:.1f}'
+    return f'{value:+.0f}%' if kind == STIFFNESS else thick_text(value)
 
 
 def _draw_legend(p, rect, kind, note=''):

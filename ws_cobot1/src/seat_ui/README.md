@@ -42,8 +42,9 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
   깊이 중앙값 대비, 시트 10점 · 그룹 4점부터. 점이 들어올 때마다 지금까지 받은 모든 점을 다시 계산하므로, 10점째에 1~10번이
   한꺼번에 히트맵에 나옵니다. 표에서는 `*`, 점 상세에서는 "(어림)"으로 표시하고, 판정이 오면 `stiffness_map`으로 바뀝니다.
   데모도 PRESS27 강성을 NaN으로 보냅니다.
-- `MeasurePoint.contact_z_mm`(두께): 검사 노드의 `board_z_mm`(seat_scan.yaml)가 비어 있으면 NaN으로 옵니다.
-  이때 두께 히트맵은 그릴 수 없어서 "두께 값이 오지 않아요 (검사 노드의 board_z_mm 미설정)"라고 안내합니다. 강성 히트맵은 그대로 나옵니다.
+- `MeasurePoint.contact_z_mm`(두께): 검사 노드의 `board_z_mm`(seat_scan.yaml)가 비어 있으면 상대 두께(mm, + = 두꺼움)가 옵니다.
+  실시간 점은 그 시트 첫 점 대비, 판정의 `thickness_map`은 같은 그룹 중앙값 대비(기울기 보정)입니다. 화면은 20mm 미만이면 상대값으로 보고
+  `+0.5`처럼 부호를 붙입니다. 전부 NaN일 때만 "두께 값이 오지 않아요"라고 안내합니다.
 - `/inspection/judged`: 아무도 안 내면 판정 색 · 판정 결과는 `/inspection/result`(배출 후)에 나옵니다.
 - `dsr_msgs2`: 없으면 토크 서비스 없이 effort만 씁니다. 둘 다 없으면 "토크 값이 오지 않아요"를 보여 줍니다.
   두산 드라이버(`dsr_hardware2`)는 effort를 채우지 않아 NaN으로 오므로, 실제 로봇에서는 토크 서비스 값이 표시됩니다.

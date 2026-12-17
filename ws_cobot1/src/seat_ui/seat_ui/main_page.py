@@ -23,7 +23,7 @@ from .constants import (
     TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
 )
 from .convert import estimate_stiffness, joint_order, joint_torques
-from .drawing import flagged_points, render_heatmap
+from .drawing import flagged_points, render_heatmap, thick_text
 from .guide import guide
 try:                                    # matplotlib 3D 히트맵 (없으면 QPainter로 그린 3D)
     from .heat3d import Heat3DView
@@ -1193,7 +1193,7 @@ class MainPage(QWidget):
             if extra['ok']:
                 items += [('힘', f"{extra['force_n']:.1f} N"),
                           ('깊이', f"{extra['depth_mm']:.1f} mm"),
-                          ('두께', f"{extra['contact_z_mm']:.1f} mm")]
+                          ('두께', thick_text(extra['contact_z_mm'], ' mm'))]
                 pct = extra.get('stiffness_pct', math.nan)
                 items.append(('강성', f'{pct:+.0f}%' if math.isfinite(pct) else '-'))
             else:
@@ -1207,7 +1207,7 @@ class MainPage(QWidget):
             items = [('좌표', f'({x:g}, {y:g}) mm'), ('위치', '가장자리' if edge else '안쪽')]
             if m and m['ok']:
                 items += [('힘', f"{m['force_n']:.1f} N"), ('깊이', f"{m['depth_mm']:.1f} mm"),
-                          ('두께', f"{m['contact_z_mm']:.1f} mm")]
+                          ('두께', thick_text(m['contact_z_mm'], ' mm'))]
             elif m:
                 items.append(('측정', f'<span style="color:{VIOLET}">실패 (접촉 없음 또는 힘 상한 초과)</span>'))
             else:
@@ -1279,7 +1279,7 @@ class MainPage(QWidget):
             values = [str(i + 1), f'({x:g}, {y:g})', '가장자리' if edge else '안쪽']
             if m and m['ok']:
                 values += [f"{m['force_n']:.1f}", f"{m['depth_mm']:.1f}",
-                           f"{m['contact_z_mm']:.1f}"]
+                           thick_text(m['contact_z_mm'])]
             elif m:
                 values += [f"{m['force_n']:.1f}", '실패', '실패']
             else:
@@ -1300,7 +1300,8 @@ class MainPage(QWidget):
         for row, e in enumerate(extras, start=len(POINTS)):     # CHECK9 점 (누른 순서)
             pct = e.get('stiffness_pct', math.nan)
             values = [e['label'], f"({e['x_mm']:g}, {e['y_mm']:g})", f"{e['zone']}번 둘레"]
-            values += ([f"{e['force_n']:.1f}", f"{e['depth_mm']:.1f}", f"{e['contact_z_mm']:.1f}",
+            values += ([f"{e['force_n']:.1f}", f"{e['depth_mm']:.1f}",
+                        thick_text(e['contact_z_mm']),
                         f'{pct:+.0f}' if math.isfinite(pct) else '-'] if e['ok'] else
                        [f"{e['force_n']:.1f}", '실패', '실패', '-'])
             for col, text in enumerate(values):

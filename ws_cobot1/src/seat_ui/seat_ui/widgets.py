@@ -18,7 +18,8 @@ from .constants import (
     RED, RUNNING, SHEET_MM, STAGES, TEXT, to_sheet, VIOLET,
 )
 from .drawing import (
-    draw_mark, flagged_points, font_px, paint_heat3d, VIEW3D_DEFAULT, view_frac, view_to_sheet,
+    draw_mark, flagged_points, font_px, paint_heat3d, RELATIVE_THICK_MM, VIEW3D_DEFAULT,
+    view_frac, view_to_sheet,
 )
 
 DRAWN_TEXT = {DRAWN_OK: ' (그림)', DRAWN_SKIPPED: ' (미표시)'}
@@ -436,7 +437,9 @@ class ResultView(QWidget):
             for m, d in zip(r['marks'], drawn)) or '없음')
         t = np.asarray(r['thickness_map'], float)
         t = t[np.isfinite(t)]
-        v['두께'].setText(f'중앙값 {np.median(t):.1f} mm · 범위 {t.min():.1f} ~ {t.max():.1f}'
+        rel = len(t) and np.abs(t).max() < RELATIVE_THICK_MM     # board_z_mm 없음: 상대값
+        v['두께'].setText((f'중앙값 대비 {t.min():+.1f} ~ {t.max():+.1f} mm' if rel else
+                         f'중앙값 {np.median(t):.1f} mm · 범위 {t.min():.1f} ~ {t.max():.1f}')
                         + (f' ({len(t)}점)' if len(t) < len(r['thickness_map']) else '')
                         if len(t) else '-')
         note = r.get('note') or ''

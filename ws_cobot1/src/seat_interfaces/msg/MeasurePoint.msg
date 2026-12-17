@@ -13,7 +13,8 @@ int16   point_idx       # PRESS27은 1~27 (점 번호표), 그 외 -1
 uint8   zone            # 0 = PRESS27. CHECK9 = 출발 의심점의 PRESS27 점 번호 1~27
 float32 x_mm            # 로봇 베이스 좌표 mm (27점 표: 1번 335,-97.5 … 27번 545,142.5)
 float32 y_mm
-float32 contact_z_mm    # 8N(contact_force_n) 접촉 높이를 "도마 위 높이"로 (= 그 점의 두께). inspect_server가 티칭 값으로 계산
+float32 contact_z_mm    # 8N(contact_force_n) 접촉 높이를 "도마 위 높이"로 (= 그 점의 두께). inspect_server가 티칭 값으로 계산.
+                        # board_z_mm가 없으면 상대 두께 mm (그 시트 첫 점 대비, + = 두꺼움)
 float32 depth_mm        # 접촉 높이 − 판독 높이
 float32 force_n         # 판독 힘
 uint8   tool            # 지금 코드는 INDENTER로 채운다 (실제로 누르는 것은 RG2 손가락)

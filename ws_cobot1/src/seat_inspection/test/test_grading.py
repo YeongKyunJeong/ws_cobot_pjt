@@ -85,3 +85,9 @@ def test_real_scan_with_normal_check9_regions_passes():
     g = grade(scan['analysis'], scan['check9_regions'], scan['settings'], scan['points'])
     assert g['grade'] == R.PASS                   # both suspects were NORMAL in CHECK9
     assert sum(not math.isnan(v) for v in g['stiffness_map']) >= 20
+
+
+def test_no_board_height_gives_the_relative_thickness_map():
+    raw = [{'contact_z_mm': None}] * 27
+    g = grade(analysis(), [region(13, [], 'NORMAL')], S, raw)
+    assert g['thickness_map'] == [0.1] * 27        # thickness_delta_mm vs the group median

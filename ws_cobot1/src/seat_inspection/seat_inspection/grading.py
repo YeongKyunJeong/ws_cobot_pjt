@@ -57,6 +57,11 @@ def grade(analysis, regions, settings, raw_points):
     points = {p['point_idx']: p for p in analysis['points']}
     out['stiffness_map'] = [stiffness_pct(points[i]) if i in points else float('nan')
                             for i in range(1, 28)]
+    if not any(math.isfinite(v) for v in out['thickness_map']):
+        # No board_z_mm: relative thickness instead, mm vs the same sheet and group
+        # median, tilt corrected (the value the suspect test uses). + = thicker.
+        out['thickness_map'] = [_nan(points[i].get('thickness_delta_mm')) if i in points
+                                else nan for i in range(1, 28)]
     sx, sy = settings['check9_step_x_mm'], settings['check9_step_y_mm']
 
     anomalies = [r for r in regions if r.get('status') == 'ANOMALY' and r.get('peak')]
