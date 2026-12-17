@@ -70,14 +70,16 @@ SETTINGS = {
     'pen_abc': [5.65, 155.55, -80.76],
     'leave_sol': 2,                 # solution space of the joint move out of home
     'joint_vel': 50.0, 'joint_acc': 60.0,       # deg/s for leaving home (vel was 30)
-    'pen_tip_mm': (35.0, 45.0),     # (min, max) pen tip below the gripper tip (was 50-60)
+    'pen_tip_mm': (55.0, 65.0),     # (min, max) pen tip below the gripper tip: 60 measured 12-17
     'pen_min_width_mm': 15.0,       # gripper narrower than this = no pen (pen is 15-20 mm)
 
     # Sheet: TCP z where the gripper tip touches the sponge top. From the 12-17
     # inspection runs: the closed fingers reach 0 N at TCP z 168 (166-172 over
     # the sheet, force fit 2-5 N). The taught 174.71 is the air above it; 144.71
     # (12-17) started every probe with the pen already in the sponge.
-    'sheet_top_z': 168.0,
+    # 12-17 evening: the sponge top measured at 135 for marking; with the 60 mm pen
+    # the first strokes touched at TCP 192-194 (= 135 + 60 - a little).
+    'sheet_top_z': 135.0,
 
     # Home at the end of run(): joint pose [j1..j6] in degrees, or 'user' for
     # the user home set in DART.
@@ -85,7 +87,7 @@ SETTINGS = {
     'home_vel': 50.0, 'home_acc': 60.0,         # deg/s, deg/s^2 (vel was 30)
 
     'safe_z': 274.71,               # travel height = sponge top + 100 mm (TCP)
-    'approach_mm': 8.0,             # start probing this far above the expected touch
+    'approach_mm': 5.0,             # start probing this far above the expected touch (was 8)
     'probe_depth_mm': 20.0,         # no touch within this depth = failed stroke
     'stroke_lift_mm': 15.0,         # lift between strokes of one symbol
 
@@ -98,13 +100,15 @@ SETTINGS = {
     'touch_zero_n': 10,             # Fz swings by 1-3 N right after a fast move;
                                     # the zero is the median of this many readings
     'contact_lost_n': 0.3,          # while drawing, below this = pen off the sheet (logged)
-    'draw_press_mm': 1.0,           # draw this far below the touch height
+    # Draw this far below the touch height. 1 mm (12-17) pressed the pen up into the
+    # fingers stroke after stroke (touch z 194 -> 182) and tilted it: 0 = just touching.
+    'draw_press_mm': 0.0,
 
     # Speeds raised within the joint speeds of the robot-tested fast Load / Unload
     # (max 58-80 deg/s); accelerations kept: marking already peaks near their max
     # (J4 ~100 deg/s^2). Measured from cell_runs 2026-12-17 bags.
     'travel_vel': 200.0, 'travel_acc': 300.0,   # mm/s, mm/s^2 (vel was 150)
-    'probe_vel': 10.0, 'probe_acc': 50.0,
+    'probe_vel': 5.0, 'probe_acc': 50.0,     # mm/s: slower touch = less push (was 10)
     'draw_vel': 30.0, 'draw_acc': 100.0,
     'turn_vel': 80.0, 'turn_acc': 120.0,        # deg/s for turning in the air (vel was 60)
     'free_z': 240.0,                # empty hand: move at this TCP z (base), not safe_z
