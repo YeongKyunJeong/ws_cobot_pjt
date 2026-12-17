@@ -19,6 +19,7 @@ from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
 import numpy as np
 
+from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QVBoxLayout, QWidget
 
 from .constants import CHECK9, POINTS, POINTS_ROBOT, SHEET_MM, STIFFNESS, to_robot
@@ -29,7 +30,8 @@ matplotlib.rcParams['font.sans-serif'] = (['Noto Sans CJK KR', 'Noto Sans CJK JP
 matplotlib.rcParams['axes.unicode_minus'] = False
 
 CMAP = LinearSegmentedColormap.from_list('seat_heat', [_BLUE / 255, _WHITE / 255, _RED / 255])
-GRID_N = 46             # 곡면 격자 (한 변). 크게 하면 매끄럽지만 돌릴 때 느려짐
+GRID_N = 30             # 곡면 격자 (한 변). 크게 하면 매끄럽지만 그리기 · 돌리기가 느려짐 (46 → 30)
+SETTLE_MS = 300         # 값이 잇달아 바뀌면 이만큼 모아서 한 번만 다시 만듦
 ELEV = 32.0             # 처음 올려본 각 (도)
 TURN = 25.0             # 처음 방위각: 2D 화면 방향에서 이만큼 돌려 비스듬히
 
@@ -39,6 +41,15 @@ def _azim_2d():
     x0, y0 = view_to_sheet(0.5, 0.0)
     x1, y1 = view_to_sheet(0.5, 1.0)
     return math.degrees(math.atan2(y1 - y0, x1 - x0))
+
+
+def _num(v):
+    """비교용 값: NaN은 None, 나머지는 소수 넷째 자리까지 (같은 값이면 다시 안 그림)."""
+    return round(float(v), 4) if math.isfinite(v) else None
+
+
+def _key(values):
+    return None if values is None else tuple(_num(v) for v in values)
 
 
 class Heat3DView(QWidget):
@@ -56,6 +67,11 @@ class Heat3DView(QWidget):
         self._key = None
         self._values = None     # 지금 그린 27점 값 (선택 표시 위치용)
         self._sel_artist = None
+        self._sel = None
+        self._pending = None    # 아직 안 그린 새 값 (모아 두었다가 SETTLE_MS 뒤 · 보일 때 그림)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._flush)
         self.canvas.mpl_connect('button_press_event', self._on_press)
 
     # ---------------------------------------------------------------- 마우스
@@ -71,13 +87,29 @@ class Heat3DView(QWidget):
         sel = selected if isinstance(selected, int) else None
         extra_vals = tuple((e['x_mm'], e['y_mm'], e.get('stiffness_pct', math.nan))
                            for e in extras if e['kind'] == CHECK9 and e['ok'])
-        key = (None if values is None else tuple(values), kind, extra_vals, placeholder)
-        if key == self._key:
-            if self.ax is not None:
+        key = (_key(values), kind, tuple((x, y, _num(v)) for x, y, v in extra_vals), placeholder)
+        if key == self._key and self._pending is None:
+            if self.ax is not None and sel != self._sel:
+                self._sel = sel
                 self._mark(sel)             # 고른 점만 바뀜: 축을 그대로 두어 돌리던 중에도 안 끊김
                 self.canvas.draw_idle()
+            return                          # 그대로면 다시 그리지 않음 (한 번에 약 0.1초 걸림)
+        self._pending = (key, values, kind, sel, extra_vals, placeholder)
+        if not self._timer.isActive():
+            self._timer.start(SETTLE_MS)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self._pending is not None:
+            self._flush()
+
+    def _flush(self):
+        """모아 둔 새 값으로 곡면을 다시 만듭니다. 안 보이면 보일 때까지 미룹니다."""
+        if self._pending is None or not self.isVisible():
             return
-        self._key = key
+        key, values, kind, sel, extra_vals, placeholder = self._pending
+        self._pending = None
+        self._key, self._sel = key, sel
         if self.ax is not None:
             self.view = (self.ax.elev, self.ax.azim)       # 사용자가 돌린 각도는 그대로
         self.fig.clear()

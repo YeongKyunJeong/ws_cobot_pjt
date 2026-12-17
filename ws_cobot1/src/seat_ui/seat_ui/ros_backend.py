@@ -12,6 +12,8 @@ SimBackend(데모)와 같은 시그널 · 메서드라서 화면 코드는 어�
     joints           /dsr01/joint_states        JointState, sensor data (effort가 비거나 0 · NaN뿐이면
                                                 토크 서비스)
     gripper          /onrobot_joint_states      JointState, sensor data
+    motion           (서비스, motion_poll_hz)   손끝 속도 · 툴 외력: 두산 aux_control의
+                                                get_current_velx · get_tool_force (base 기준)
 
     메서드            서비스
     start · pause · resume · reset · emergency_stop   /cell/<이름>   std_srvs/Trigger
@@ -33,12 +35,12 @@ from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 
 from .constants import READY, STEP_NAMES
-from .convert import Converter, joint_torques, place_torques
+from .convert import Converter, joint_torques, place_torques, tcp_speed, tool_force
 
 try:
-    from dsr_msgs2.srv import GetJointTorque
-except ImportError:                 # 두산 패키지가 없는 PC (토크 서비스 대신 effort만)
-    GetJointTorque = None
+    from dsr_msgs2.srv import GetCurrentVelx, GetJointTorque, GetToolForce
+except ImportError:                 # 두산 패키지가 없는 PC (토크 서비스 대신 effort만, 속도 · 외력 없음)
+    GetCurrentVelx = GetJointTorque = GetToolForce = None
 
 TRIGGERS = {'start': '작업 시작', 'pause': '일시정지', 'resume': '재개', 'reset': '리셋',
             'emergency_stop': '비상정지'}
@@ -59,6 +61,7 @@ class RosBackend(QObject):
     joints = pyqtSignal(dict)
     gripper = pyqtSignal(dict)
     sheet_cleared = pyqtSignal(int)
+    motion = pyqtSignal(dict)       # {'speed_mm_s'} 또는 {'force_n', 'fz_n'} (오는 대로 따로)
 
     def __init__(self, node_name='ui_bridge'):
         super().__init__()
@@ -72,6 +75,9 @@ class RosBackend(QObject):
             'service_timeout_s': 6.0,       # task_manager의 resume · reset은 3초까지 기다림
             'robot_rate_hz': 10.0,          # 관절 · 그리퍼를 화면에 넘기는 최대 빈도
             'torque_poll_hz': 5.0,          # effort가 비었을 때(0 · NaN 포함) 토크 서비스 빈도
+            'velx_service': '/dsr01/dsr_controller2/aux_control/get_current_velx',
+            'tool_force_service': '/dsr01/dsr_controller2/aux_control/get_tool_force',
+            'motion_poll_hz': 5.0,          # 손끝 속도 · 툴 외력 서비스 빈도 (0이면 안 읽음)
             'web_port': 8080,               # 작업자용 웹 화면 포트 (0이면 끔)
         }
         self.params = {k: n.declare_parameter(k, v).value for k, v in p.items()}
@@ -105,6 +111,15 @@ class RosBackend(QObject):
                                                  self.params['joint_torque_service'])
             n.create_timer(1.0 / max(1.0, float(self.params['torque_poll_hz'])),
                            self._poll_torque)
+        self.motion_polls = []
+        hz = float(self.params['motion_poll_hz'])
+        if GetCurrentVelx is not None and hz > 0:
+            self.motion_polls = [
+                _Poll(n.create_client(GetCurrentVelx, self.params['velx_service']),
+                      lambda: GetCurrentVelx.Request(ref=0), self._on_velx),
+                _Poll(n.create_client(GetToolForce, self.params['tool_force_service']),
+                      lambda: GetToolForce.Request(ref=0), self._on_force)]
+            n.create_timer(1.0 / hz, self._poll_motion)
 
         self.executor = MultiThreadedExecutor(num_threads=2)
         self.executor.add_node(n)
@@ -237,6 +252,20 @@ class RosBackend(QObject):
         self._grip_t = now
         self.gripper.emit(self.conv.joint_state(m))
 
+    def _poll_motion(self):
+        for poll in self.motion_polls:
+            poll.call()
+
+    def _on_velx(self, res):
+        v = tcp_speed(getattr(res, 'vel', None))
+        if v is not None:
+            self.motion.emit({'speed_mm_s': v})
+
+    def _on_force(self, res):
+        f = tool_force(getattr(res, 'tool_force', None))
+        if f is not None:
+            self.motion.emit({'force_n': f[0], 'fz_n': f[1]})
+
     def _poll_torque(self):
         """joint_states의 effort가 비었거나 0 · NaN뿐일 때만 두산 토크 서비스를 읽습니다 (계약서)."""
         if self._effort_empty_t is None:
@@ -262,3 +291,30 @@ class RosBackend(QObject):
                 self._torque_t = time.monotonic()
 
         future.add_done_callback(done)
+
+
+class _Poll:
+    """
+    두산 서비스 하나를 주기적으로 묻습니다.
+
+    응답을 기다리는 동안은 다시 묻지 않고, TORQUE_CALL_TIMEOUT_S 넘게 걸린 호출은 버리고 다시
+    묻습니다. 실패 응답은 버립니다.
+    """
+
+    def __init__(self, client, request, on_result):
+        self.client, self.request, self.on_result = client, request, on_result
+        self.busy, self.t = False, 0.0
+
+    def call(self):
+        if self.busy and time.monotonic() - self.t < TORQUE_CALL_TIMEOUT_S:
+            return
+        if not self.client.service_is_ready():
+            return
+        self.busy, self.t = True, time.monotonic()
+        self.client.call_async(self.request()).add_done_callback(self._done)
+
+    def _done(self, f):
+        self.busy = False
+        res = f.result()
+        if res is not None and getattr(res, 'success', True):
+            self.on_result(res)

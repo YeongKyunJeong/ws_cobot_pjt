@@ -279,7 +279,7 @@ def _project(gx, gy, z, az, el):
     return a, b * math.sin(el) - z * math.cos(el), b * math.cos(el) + z * math.sin(el)
 
 
-def paint_heat3d(p, rect, values, kind, az, el, selected=None, n=46):
+def paint_heat3d(p, rect, values, kind, az, el, selected=None, n=30):
     """
     3D 히트맵 곡면을 rect 안에 그립니다. 색은 2D와 같고, 높이는 값 그대로입니다.
 

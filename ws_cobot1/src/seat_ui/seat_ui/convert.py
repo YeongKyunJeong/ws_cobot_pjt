@@ -178,3 +178,37 @@ def place_torques(m, torques):
     for k, i in enumerate(order):
         eff[i] = float(torques[k])
     return eff
+
+
+def tcp_speed(vel):
+    """두산 get_current_velx의 vel(x, y, z mm/s, rx, ry, rz deg/s) → 손끝 이동 속도 mm/s."""
+    if vel is None or len(vel) < 3:
+        return None
+    v = math.sqrt(sum(float(a) ** 2 for a in vel[:3]))
+    return v if math.isfinite(v) else None
+
+
+def tool_force(force):
+    """두산 get_tool_force 응답 값 [Fx, Fy, Fz N, ...] → (크기 N, Fz N). 못 쓰면 None."""
+    if force is None or len(force) < 3:
+        return None
+    f = [float(a) for a in force[:3]]
+    if not all(math.isfinite(a) for a in f):
+        return None
+    return math.sqrt(sum(a * a for a in f)), f[2]
+
+
+def speed_text(mm_s):
+    """속도 글: 10 mm/s 미만은 소수 한 자리, 1000 mm/s부터 m/s. 없으면 '-'."""
+    if mm_s is None:
+        return '-'
+    if mm_s >= 1000:
+        return f'{mm_s / 1000:.2f} m/s'
+    return f'{mm_s:.1f} mm/s' if mm_s < 10 else f'{mm_s:.0f} mm/s'
+
+
+def force_text(n):
+    """외력 글: 1000 N부터 kN. 없으면 '-'."""
+    if n is None:
+        return '-'
+    return f'{n / 1000:.2f} kN' if n >= 1000 else f'{n:.1f} N'

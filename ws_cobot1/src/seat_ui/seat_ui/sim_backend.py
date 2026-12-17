@@ -18,6 +18,7 @@ ros_backend.RosBackend와 같은 시그널 · 메서드입니다. dict의 키는
     alarm(dict|None)   /cell/alarm            Alarm (None = 리셋으로 지움)
     joints(dict)       /dsr01/joint_states    JointState (position rad, velocity, effort N·m)
     gripper(dict)      /onrobot_joint_states  JointState (손가락 관절 rad, 움직이는 동안 effort ≠ 0)
+    motion(dict)       (두산 서비스 흉내)      손끝 속도 mm/s · 툴 외력 N (10 Hz)
     sheet_cleared(id)  리셋으로 지금 시트의 측정값을 버림 (HMI 쪽 처리)
 
     start() · pause() · resume() · reset() · emergency_stop()   /cell/<이름>   std_srvs/Trigger
@@ -71,10 +72,12 @@ class SimBackend(QObject):
     joints = pyqtSignal(dict)
     gripper = pyqtSignal(dict)
     sheet_cleared = pyqtSignal(int)
+    motion = pyqtSignal(dict)       # 실제 셀: get_current_velx · get_tool_force
 
     TICK = 0.1
     PACE = 1.0          # 데모 진행 빠르기 배율 (시험용)
-    PRESS_S = 0.6       # 점 하나 누르는 시간 (데모 초). 그동안 실시간 힘 · 깊이를 보냄
+    PRESS_S = 1.0       # 점 하나 누르는 시간 (데모 초). 그동안 실시간 힘 · 깊이를 보냄
+    LIVE_S = 0.04       # 실시간 값 주기 (25 Hz, 검사 노드 LIVE_HZ와 같게)
     SLOTS = 2           # task_manager의 slot_count (투입대 2칸)
     CASES = ['normal', 'void', 'wide', 'manual']
     WEIGHTS = [5, 4, 1, 1]
@@ -92,9 +95,14 @@ class SimBackend(QObject):
         self.cur_xy = (150.0, 150.0)
         self.q, self.grip_mm = list(HOME), 85.0
         self.last_force, self.press_t = 0.0, 0.0
+        self.live_f, self.live_v, self.live_t = 0.0, 0.0, 0.0     # 누르는 중 힘 · 속도 (외력 흉내)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(int(self.TICK * 1000))
+        self.tick_wall = time.monotonic()         # 마지막 _tick 시각 (실시간 값 보간용)
+        self.live_timer = QTimer(self)
+        self.live_timer.timeout.connect(self._live_tick)
+        self.live_timer.start(int(self.LIVE_S * 1000))
         self.link_up = True                  # 데모: Ctrl+D로 통신 끊김 흉내
         self.beat = QTimer(self)             # /cell/state 주기 발행
         self.beat.timeout.connect(self._emit)
@@ -266,6 +274,7 @@ class SimBackend(QObject):
         return self.PACE
 
     def _tick(self):
+        self.tick_wall = time.monotonic()
         self._robot_step()
         if self.homing:
             self.homing = max(0.0, self.homing - self.TICK)
@@ -285,14 +294,18 @@ class SimBackend(QObject):
             self.fired += 1
             if self.st != RUNNING:
                 return
-        self._live(entry)
         if self.t >= entry['dur'] and self.fired == len(entry['ev']):
             if self.idx + 1 < len(self.plan):
                 self._enter(self.idx + 1)
             else:
                 self._finish_sheet()
 
-    def _live(self, entry):
+    def _live_tick(self):
+        if self.st == RUNNING and self.plan and not self.homing:
+            t = self.t + (time.monotonic() - self.tick_wall) * self._rate()   # _tick 사이 보간
+            self._live(self.plan[self.idx], t)
+
+    def _live(self, entry, now_t):
         """지금 누르는 점의 힘 · 깊이 (실제 셀의 /inspection/live). 다음 측정 이벤트까지가 한 번 누름."""
         if self.fired >= len(entry['ev']):
             return
@@ -310,12 +323,17 @@ class SimBackend(QObject):
         else:
             return
         t_prev = entry['ev'][self.fired - 1][0] if self.fired else t_next - self.PRESS_S
-        frac = min(1.0, max(0.0, (self.t - t_prev) / max(1e-6, t_next - t_prev)))
+        frac = min(1.0, max(0.0, (now_t - t_prev) / max(1e-6, t_next - t_prev)))
         g = max(0.0, (frac - 0.3) / 0.7)        # 앞 30 %는 내려가는 중 (접촉 전: 힘 · 깊이 0)
+        # 폼은 누를수록 단단해짐: F = 25 (d / D)^1.6. 무른 점은 D가 커서 같은 힘에 더 깊이 들어감
+        force = 25.0 * g ** 1.6 + (random.gauss(0.0, 0.12) if g > 0 else 0.0)
         rx, ry = to_robot(x, y)
+        # 누르는 속도 흉내: 내려가는 동안 30 mm/s, 닿은 뒤 4 mm/s (통합 셀 probe_speed)
+        self.live_f, self.live_t = max(0.0, force), time.time()
+        self.live_v = 4.0 if g > 0 else 30.0
         self._send(self.live, {'item_id': self.item, 'kind': kind, 'point_idx': idx, 'zone': zone,
-                               'x_mm': rx, 'y_mm': ry, 'force_n': round(25.0 * g ** 1.6, 1),
-                               'depth_mm': round(depth * g, 1)})
+                               'x_mm': rx, 'y_mm': ry, 'force_n': round(max(0.0, force), 2),
+                               'depth_mm': round(depth * g, 2)})
 
     def _finish_sheet(self):
         """11단계가 끝남 = 배출 후. 최종 InspectionResult를 1회 발행하고 수량을 올립니다."""
@@ -446,6 +464,11 @@ class SimBackend(QObject):
         diff = grip_target - self.grip_mm
         self.grip_mm += max(-step, min(step, diff))
         busy = abs(diff) > 0.05
+        live = time.time() - self.live_t < 0.2
+        arm = 550.0 * math.sqrt(sum(v * v for v in velocity[:3]))     # 관절 속도 → 손끝 대략
+        self._send(self.motion, {'speed_mm_s': self.live_v if live else arm})
+        f = self.live_f if live else 0.0
+        self._send(self.motion, {'force_n': abs(f + noise(0.4)), 'fz_n': f + noise(0.4)})
         self._send(self.gripper, {'stamp': stamp, 'name': ['finger_joint'],
                                   'position': [grip_joint(self.grip_mm)], 'velocity': [],
                                   'effort': [40.0 if busy else 0.0]})

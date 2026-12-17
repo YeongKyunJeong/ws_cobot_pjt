@@ -7,7 +7,8 @@ from seat_ui.constants import (
     grip_joint, grip_width_mm, POINTS, POINTS_ROBOT, to_robot, to_sheet,
 )
 from seat_ui.convert import (
-    Converter, estimate_stiffness, joint_order, joint_torques, place_torques, seconds,
+    Converter, estimate_stiffness, force_text, joint_order, joint_torques, place_torques, seconds,
+    speed_text, tcp_speed, tool_force,
 )
 
 # 팀 27점 표 (로봇 베이스 mm, z = 374). seat_motion 시험과 같은 표.
@@ -146,3 +147,14 @@ def test_place_service_torques_in_message_order():
     eff = place_torques(m, [11.0, 22.0, 33.0, 4.0, 5.0, 6.0])
     assert len(eff) == 7 and math.isnan(eff[0])
     assert joint_torques({'name': names, 'effort': eff}) == [11.0, 22.0, 33.0, 4.0, 5.0, 6.0]
+
+
+def test_motion_readouts():
+    assert tcp_speed([3.0, 4.0, 0.0, 90.0, 0.0, 0.0]) == 5.0     # 회전(deg/s)은 뺌
+    assert tcp_speed([]) is None and tcp_speed([float('nan')] * 6) is None
+    mag, fz = tool_force([0.0, 3.0, -4.0, 1.0, 1.0, 1.0])
+    assert mag == 5.0 and fz == -4.0
+    assert tool_force([1.0, float('nan'), 0.0]) is None and tool_force(None) is None
+    assert speed_text(None) == '-' and speed_text(4.04) == '4.0 mm/s'
+    assert speed_text(250.4) == '250 mm/s' and speed_text(1250.0) == '1.25 m/s'
+    assert force_text(None) == '-' and force_text(12.34) == '12.3 N'

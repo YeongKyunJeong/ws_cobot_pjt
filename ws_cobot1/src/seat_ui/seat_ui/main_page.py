@@ -23,9 +23,13 @@ from .constants import (
     STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG,
     TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
 )
-from .convert import estimate_stiffness, joint_order, joint_torques
+from .convert import (
+    estimate_stiffness, force_text, joint_order, joint_torques, speed_text,
+)
 from .drawing import flagged_points, render_heatmap, thick_text
 from .guide import guide
+from .judge_help import method_html, sheet_html
+from .plots import add_sample, CurvePlot, StiffPlot
 try:                                    # matplotlib 3D 히트맵 (없으면 QPainter로 그린 3D)
     from .heat3d import Heat3DView
 except ImportError:
@@ -39,10 +43,11 @@ def new_record(item):
     """시트 한 장의 화면 기록."""
     return {'item': item, 'slot': 0, 'measured': {}, 'extras': [], 'result': None,
             'final': False,
-            'heatmaps': {}, 'live_img': None,       # heatmaps = 최종 그림, live_img = 측정 중 그림
             'done': False, 'grade': None, 'finished': None,
             'step_times': {}, 'robot_times': {},   # 단계 → 초 (HMI 측정 / InspectionResult.step_times)
-            'check9': {}}       # PRESS27 점 번호(1~27) → '의심' · '이상' · '작은 기공' · '정상' · '애매'
+            'check9': {},       # PRESS27 점 번호(1~27) → '의심' · '이상' · '작은 기공' · '정상' · '애매'
+            # 그래프 (/inspection/live): 점 키(27점 = 번호 0부터, CHECK9 = 이름표) → 곡선
+            'curves': {}}
 
 
 HELP_TEXT = [
@@ -59,6 +64,7 @@ HELP_TEXT = [
 ]
 LIVE_STALE_S = 1.5      # 이만큼 /inspection/live가 안 오면 실시간 칸을 지움
 LIVE_TARGET_N = 25.0    # 실시간 힘 막대의 끝 (검사 target_force_n)
+MOTION_STALE_S = 2.0    # 속도 · 외력이 이만큼 안 오면 '-'
 SCROLL_BG = f'QScrollArea, QScrollArea > QWidget > QWidget {{background:{PANEL};}}'
 LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
 POINT_COLUMNS = ['번호', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
@@ -89,6 +95,7 @@ class MainPage(QWidget):
         self.alarms, self.logs, self.log_level = [], [], None
         self.current_pos, self.current_msg = None, None
         self.live_msg = None                  # 지금 누르는 점의 실시간 값 (/inspection/live)
+        self.live_buf = None                  # 지금 누르는 점의 곡선 (끝나면 rec['curves']로)
         self.view, self.kind = 0, STIFFNESS
         self.dim = 0                          # 히트맵 0 = 2D, 1 = 3D
         self.accum_ms = 0
@@ -112,7 +119,9 @@ class MainPage(QWidget):
         self._points_popup()
         self._times_popup()
         self._robot_popup()
-        self.popups = (self.help, self.points, self.times, self.robot_win)
+        self._judge_popup()
+        self.popups = (self.help, self.points, self.times, self.robot_win, self.judge_win)
+        self.heat_cache = None                # (키, 2D 히트맵 그림): 지금 보는 것 한 장만
         self.joint_msg, self.joint_rx, self.joint_moving = None, 0.0, False
         self.grip_msg, self.grip_rx = None, 0.0
 
@@ -123,6 +132,8 @@ class MainPage(QWidget):
         backend.result.connect(self.on_result)
         backend.joints.connect(self.on_joints)
         backend.gripper.connect(self.on_gripper)
+        if hasattr(backend, 'motion'):
+            backend.motion.connect(self.on_motion)
         backend.alarm.connect(self.on_alarm)
         backend.sheet_cleared.connect(self.on_sheet_cleared)
         self.tick = QTimer(self)
@@ -289,7 +300,19 @@ class MainPage(QWidget):
         side_scroll.setWidgetResizable(True)
         side_scroll.setWidget(self.side_text)
         side_scroll.setStyleSheet(SCROLL_BG)
-        self.side_stack.addWidget(side_scroll)
+        detail_page = QWidget()                 # 점 상세: 왼쪽 글, 오른쪽 그래프 2개 (위 · 아래)
+        dl = QHBoxLayout(detail_page)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(10)
+        dl.addWidget(side_scroll, 4)
+        graphs = QVBoxLayout()
+        graphs.setSpacing(8)
+        self.curve_plot = CurvePlot()
+        self.stiff_plot = StiffPlot()
+        graphs.addWidget(self.curve_plot, 1)
+        graphs.addWidget(self.stiff_plot, 1)
+        dl.addLayout(graphs, 5)
+        self.side_stack.addWidget(detail_page)
         self.side_stack.addWidget(alarm_scroll)
         self.side_stack.setStyleSheet(f'QStackedWidget {{background:{PANEL};}}')
         sl.addWidget(self.side_stack, 1)
@@ -335,6 +358,10 @@ class MainPage(QWidget):
         self.robot_btn.setObjectName('small')
         self.robot_btn.clicked.connect(self._toggle_robot)
         head.addWidget(self.robot_btn)
+        self.judge_btn = QPushButton('판정 방법')
+        self.judge_btn.setObjectName('small')
+        self.judge_btn.clicked.connect(self._toggle_judge)
+        head.addWidget(self.judge_btn)
         lay.addLayout(head)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -383,6 +410,17 @@ class MainPage(QWidget):
         self.help_btn.setObjectName('small')
         self.help_btn.clicked.connect(self._toggle_help)
         foot.addWidget(self.feedback, 1)
+        # 도움말 왼쪽: 로봇 손끝 속도 · 툴(그리퍼) 외력 실시간 (글자만, 누르는 곳 아님)
+        self.speed_text = QLabel()
+        self.force_text = QLabel()
+        for w, tip in ((self.speed_text, '로봇 손끝(TCP) 이동 속도 · 두산 get_current_velx (base 기준)'),
+                       (self.force_text, '툴(그리퍼)이 받는 외력 크기 √(Fx²+Fy²+Fz²) · 두산 get_tool_force\n'
+                                         '힘 센서 없이 관절 토크로 어림한 값이라 쉬고 있어도 몇 N 나올 수 있어요')):
+            w.setTextFormat(Qt.RichText)
+            w.setToolTip(tip)
+            w.setMinimumWidth(150)
+            foot.addWidget(w)
+        foot.addSpacing(8)
         foot.addWidget(self.help_btn)
         lay.addLayout(foot)
         return bar
@@ -462,6 +500,7 @@ class MainPage(QWidget):
         lay.addWidget(self.times_avg)
 
     def _robot_popup(self):
+        self.motion = {}                      # 'speed_mm_s' · 'force_n' · 'fz_n' → (값, 받은 시각)
         self.robot_win, lay, _t = self._popup_frame('로봇 상태', 620)
         self.robot_age = label('', 14, MUTED)
         lay.addWidget(self.robot_age)
@@ -500,6 +539,35 @@ class MainPage(QWidget):
         lay.addWidget(self.robot_note)
         self.robot_win.setToolTip('관절: /dsr01/joint_states (position rad → 도, effort N·m)\n'
                                   '그리퍼: /onrobot_joint_states')
+
+    def _judge_popup(self):
+        """판정 방법: 위 = 지금 보는 시트가 왜 그 등급인지, 아래 = 판정 순서 설명 (judge_help.py)."""
+        self.judge_win, lay, self.judge_title = self._popup_frame('판정 방법', 780)
+        self.judge_sheet = QLabel()
+        self.judge_sheet.setWordWrap(True)
+        self.judge_sheet.setTextFormat(Qt.RichText)
+        self.judge_sheet.setStyleSheet(f'background:#F5F9FF;border:1px solid {LINE};'
+                                       'border-radius:8px;padding:8px 12px;')
+        lay.addWidget(self.judge_sheet)
+        body = QLabel(method_html())
+        body.setWordWrap(True)
+        body.setTextFormat(Qt.RichText)
+        body.setStyleSheet('background:white;padding:0 6px 0 0;')
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet(SCROLL_BG)
+        scroll.setFixedHeight(560)
+        lay.addWidget(scroll)
+
+    def _refresh_judge(self):
+        if not self.judge_win.isVisible():
+            return
+        rec = self.records.get(self.view_item)
+        item = f' · 시트 #{self.view_item}' if rec else ''
+        self.judge_sheet.setText(f'<b style="font-size:16px;color:{TEXT}">지금 보는 시트{item}</b>'
+                                 + sheet_html(rec))
 
     # ================================================================ 팝업
     def resizeEvent(self, e):
@@ -540,6 +608,12 @@ class MainPage(QWidget):
         self._toggle(self.robot_win)
         self._refresh_robot()
 
+    def _toggle_judge(self):
+        self._toggle(self.judge_win)
+        self._refresh_judge()
+        if self.judge_win.isVisible():
+            self._place(self.judge_win)
+
     def _toggle_log(self):
         show = not self.log_view.isVisible()
         self.log_view.setVisible(show)
@@ -579,7 +653,8 @@ class MainPage(QWidget):
         """
         if rec['result'] or not (rec['measured'] or rec['extras']):
             return
-        rec.update(measured={}, extras=[], live_img=None, check9={})
+        rec.update(measured={}, extras=[], check9={}, curves={})
+        self.live_buf = None
         self.db.discard(rec['item'])
         self.current_pos = self.current_msg = self.live_msg = None
         self.log(INFO, '측정', f"시트 #{rec['item']} {why}: 1번 점부터 다시 재요 (이전 측정값은 버림)")
@@ -823,11 +898,50 @@ class MainPage(QWidget):
         if m['item_id'] != self.live_item:
             return
         new_point = not self._same_point(self.live_msg, m)
-        self.live_msg = dict(m, rx=time.monotonic())
+        now = time.monotonic()
+        self.live_msg = dict(m, rx=now)
+        self._rec(m['item_id'])                     # 시트 기록이 없으면 만듦
+        if new_point or self.live_buf is None:
+            name = self._live_items(m)[0][1].split(' · ')[-1]       # '7번' · '11-3'
+            self.live_buf = {'item': m['item_id'], 'msg': m, 'name': name,
+                             'group': self._group(m), 'samples': []}
+        add_sample(self.live_buf['samples'], now, max(0.0, m['depth_mm']), m['force_n'])
         if m['item_id'] == self.view_item:
             if new_point:
                 self._refresh_canvas()              # 누르는 위치 표시를 새 점으로
             self._refresh_side()
+
+    @staticmethod
+    def _group(m):
+        """가장자리 · 안쪽 그룹 (CHECK9는 출발 PRESS27 점의 그룹)."""
+        n = m['point_idx'] if m['kind'] == PRESS27 and m['point_idx'] > 0 else m['zone']
+        return 'EDGE' if 1 <= n <= len(POINTS) and POINTS[n - 1][2] else 'INNER'
+
+    def _refresh_plots(self):
+        """
+        옆 그래프 2개 (같은 점): 위 = 힘-깊이 곡선, 아래 = 실시간 강성 (접촉 뒤 시간축).
+
+        지금 누르는 점이 있으면 그 점(실시간), 없으면 고른 점 · 마지막 점. 회색 = 같은 그룹 다른 점.
+        """
+        rec = self.records.get(self.view_item)
+        curves = rec['curves'] if rec else {}
+        buf = self.live_buf if (self.live_buf and self._live_now() is not None
+                                and self.live_buf['item'] == self.view_item) else None
+        sel = self.canvas.selected
+        if buf is not None:
+            cur, group, live, what = buf['samples'], buf['group'], True, f"{buf['name']} 측정 중"
+        elif curves:
+            c = curves[sel] if sel in curves else list(curves.values())[-1]
+            cur, group, live = c['samples'], c['group'], False
+            what = c['label'] + (' (선택한 점)' if sel in curves else ' (마지막 점)')
+        else:
+            cur, group, live, what = [], None, False, ''
+        refs = [c['samples'] for c in curves.values()
+                if c['group'] == group and c['samples'] is not cur]
+        tail = f' · {what}' if what else ''
+        self.curve_plot.set_data(cur, refs, '힘-깊이 곡선' + tail, live)
+        sub = {'EDGE': '회색 = 가장자리 그룹', 'INNER': '회색 = 안쪽 그룹'}.get(group, '')
+        self.stiff_plot.set_data(cur, refs, '실시간 강성' + tail, live, sub)
 
     @staticmethod
     def _same_point(a, b):
@@ -876,6 +990,13 @@ class MainPage(QWidget):
             m = self._add_extra(rec, m)
         self.current_pos = (m['x_mm'], m['y_mm'])
         self.current_msg = m
+        buf = self.live_buf
+        if buf is not None and self._same_point(buf['msg'], m):
+            key = m['point_idx'] - 1 if m['kind'] == PRESS27 and m['point_idx'] > 0 else m['label']
+            name = f"{m['point_idx']}번" if isinstance(key, int) else m['label']
+            rec['curves'][key] = {'label': name, 'group': buf['group'],
+                                  'samples': buf['samples'], 'ok': m['ok']}
+            self.live_buf = None
         if self._same_point(self.live_msg, m):
             self.live_msg = None            # 누름이 끝남: 실시간 값 대신 최종값
         self.db.point(m)
@@ -935,9 +1056,8 @@ class MainPage(QWidget):
             if v > 0:
                 rec['robot_times'][k] = float(v)
         for kind, values in ((STIFFNESS, r['stiffness_map']), (THICKNESS, r['thickness_map'])):
-            image = render_heatmap(values, kind)
-            rec['heatmaps'][kind] = image
-            self.db.heatmap(r['item_id'], kind, image)
+            # 파일로만 저장합니다. 화면은 볼 때 값으로 다시 그림 (시트마다 그림을 쥐고 있지 않음)
+            self.db.heatmap(r['item_id'], kind, render_heatmap(values, kind))
         if r['item_id'] == self.view_item:
             self._refresh_view()
 
@@ -951,6 +1071,30 @@ class MainPage(QWidget):
         elif prev is not None:                         # velocity가 없으면 위치 변화로 판단
             self.joint_moving = any(abs(a - b) > 0.0005 for a, b in
                                     zip(self._joint_values(m)[0], self._joint_values(prev)[0]))
+
+    def on_motion(self, m):
+        """손끝 속도 · 툴 외력 (실제 셀 5 Hz, 데모 10 Hz). 아래 바 도움말 왼쪽에 바로 적습니다."""
+        now = time.monotonic()
+        for k, v in m.items():
+            self.motion[k] = (v, now)
+        self._refresh_motion()
+
+    def _motion_value(self, key):
+        v = self.motion.get(key)
+        return v[0] if v is not None and time.monotonic() - v[1] < MOTION_STALE_S else None
+
+    def _refresh_motion(self):
+        speed, force, fz = (self._motion_value(k) for k in ('speed_mm_s', 'force_n', 'fz_n'))
+
+        def readout(name, value, extra=''):
+            color = BAR_TEXT if value != '-' else BAR_MUTED
+            return (f'<span style="color:{BAR_MUTED};font-size:14px">{name}</span> '
+                    f'<b style="color:{color};font-size:17px">{value}</b>{extra}')
+
+        self.speed_text.setText(readout('속도', speed_text(speed)))
+        fz_note = (f' <span style="color:{BAR_MUTED};font-size:13px">(Fz {fz:+.1f})</span>'
+                   if force is not None and fz is not None else '')
+        self.force_text.setText(readout('외력', force_text(force), fz_note))
 
     def on_gripper(self, m):
         """/onrobot_joint_states."""
@@ -979,8 +1123,7 @@ class MainPage(QWidget):
     def on_sheet_cleared(self, item):
         rec = self.records.get(item)
         if rec is not None:
-            rec.update(measured={}, extras=[], result=None, final=False, heatmaps={},
-                       live_img=None,
+            rec.update(measured={}, extras=[], result=None, final=False, curves={},
                        done=False, grade=None)
             rec['step_times'].clear()       # 리셋: task_manager가 그 시트를 1단계부터 다시 하므로
             rec['robot_times'].clear()
@@ -1029,12 +1172,14 @@ class MainPage(QWidget):
         self._update_clock()
         if self.live_msg is not None and self._live_now() is None:
             self.live_msg = None                    # 실시간 값이 끊김 (일시정지 · 오류 등)
+            self.live_buf = None                    # 누르다 만 곡선은 버림 (재개하면 다시 잼)
             self._refresh_side()
             self._refresh_canvas()
         if self.times.isVisible() and self.view_item == self.live_item:
             self._refresh_times()
         if self.robot_win.isVisible():
             self._refresh_robot()
+        self._refresh_motion()                      # 끊기면 '-'
 
     def _apply_buttons(self):
         st, ok = self.cell['state'], self.link_ok
@@ -1232,17 +1377,13 @@ class MainPage(QWidget):
         """최종 그림이 있으면 그것을, 없으면 지금까지 받은 값으로 그립니다 (NaN은 건너뜀)."""
         if rec is None:
             return None
-        if self.kind in rec['heatmaps']:
-            return rec['heatmaps'][self.kind]
-        key = (self.kind, len(rec['measured']), id(rec['result']))
-        if rec['live_img'] and rec['live_img'][0] == key:
-            return rec['live_img'][1]
         values = self._heat_values(rec)
         if values is None:
             return None
-        image = render_heatmap(values, self.kind)
-        rec['live_img'] = (key, image)
-        return image
+        key = (rec['item'], self.kind, tuple(v if math.isfinite(v) else None for v in values))
+        if self.heat_cache is None or self.heat_cache[0] != key:
+            self.heat_cache = (key, render_heatmap(values, self.kind))   # 한 장만 들고 있음
+        return self.heat_cache[1]
 
     def _heat_values(self, rec):
         """히트맵에 쓸 27점 값: 판정이 오면 전체 지도, 아니면 지금까지 받은 값 (모두 NaN이면 None)."""
@@ -1338,6 +1479,7 @@ class MainPage(QWidget):
                     '보라 기호 = 펜으로 그릴 표시 · '
                     '강성 + = 단단함, - = 무름</p>')
         self.side_text.setText(''.join(rows))
+        self._refresh_plots()
 
     def _refresh_alarms(self):
         unresolved = sum(1 for a in self.alarms if not a['resolved'])
