@@ -347,3 +347,23 @@ def test_empty_hand_stays_low_at_the_holder():
     clear = S['free_z']
     first, last = robot.moves[0][1], robot.moves[-2][1]          # out of home / before home
     assert abs(first[2] - clear) < 0.1 and abs(last[2] - clear) < 0.1
+
+
+def test_log_keeps_drawing_and_insert_numbers(tmp_path):
+    import openpyxl
+    from seat_motion.marking_log import MarkingLog, RUN_COLUMNS, STROKE_COLUMNS
+    old = openpyxl.Workbook()                        # a log from before the new columns
+    old.active.title = 'runs'
+    old['runs'].append(RUN_COLUMNS[:5])
+    old.create_sheet('strokes').append(STROKE_COLUMNS[:5])
+    old.save(tmp_path / 'marking_log.xlsx')
+    robot = FakeRobot()
+    make(robot, logger=MarkingLog(str(tmp_path), echo=None)).run([mark(Mark.O)])
+    assert any(p.name.startswith('marking_log_old_') for p in tmp_path.iterdir())
+    wb = openpyxl.load_workbook(tmp_path / 'marking_log.xlsx')
+    run = dict(zip(RUN_COLUMNS, list(wb['runs'].iter_rows(values_only=True))[1]))
+    stroke = dict(zip(STROKE_COLUMNS, list(wb['strokes'].iter_rows(values_only=True))[1]))
+    assert run['반납 xy 어긋남(mm)'] is not None and run['반납 xy 어긋남(mm)'] < 1.0
+    assert stroke['그릴 때 평균 힘(N)'] is not None
+    assert stroke['그릴 때 z 최저(mm)'] <= stroke['그릴 때 z 최고(mm)']
+    assert stroke['접촉 끊김(s)'] is not None
