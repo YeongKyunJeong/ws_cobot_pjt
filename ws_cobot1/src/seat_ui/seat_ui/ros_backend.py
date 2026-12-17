@@ -121,7 +121,14 @@ class RosBackend(QObject):
                       lambda: GetToolForce.Request(ref=0), self._on_force)]
             n.create_timer(1.0 / hz, self._poll_motion)
 
-        self.executor = MultiThreadedExecutor(num_threads=2)
+        # 파이썬 MultiThreadedExecutor는 메시지가 올 때마다(관절 약 110Hz + 그리퍼) 대기 목록을
+        # 새로 만들어 CPU와 GIL을 오래 잡아서 화면이 0.7~3초씩 멈췄습니다 (12-17 bag 재생).
+        # C++로 도는 EventsExecutor를 쓰고, 없으면 예전 방식으로.
+        try:
+            from rclpy.experimental import EventsExecutor
+            self.executor = EventsExecutor()
+        except ImportError:
+            self.executor = MultiThreadedExecutor(num_threads=2)
         self.executor.add_node(n)
         self._spin = threading.Thread(target=self._spin_loop, daemon=True)
         self._spin.start()
