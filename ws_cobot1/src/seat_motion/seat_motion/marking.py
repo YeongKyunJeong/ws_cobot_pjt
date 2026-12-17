@@ -74,7 +74,8 @@ SETTINGS = {
     'pen_min_width_mm': 15.0,       # gripper narrower than this = no pen (pen is 15-20 mm)
 
     # Sheet: TCP z where the gripper tip touches the sponge top (taught day 1).
-    'sheet_top_z': 174.71,
+    # 2026-12-17: 30 mm lower than the taught 174.71 (strokes ran in the air).
+    'sheet_top_z': 144.71,
 
     # Home at the end of run(): joint pose [j1..j6] in degrees, or 'user' for
     # the user home set in DART.
@@ -97,6 +98,7 @@ SETTINGS = {
     'turn_vel': 60.0, 'turn_acc': 120.0,        # deg/s for turning in the air
     'free_z': 240.0,                # empty hand: move at this TCP z (base), not safe_z
     'pen_insert_mm': 30.0,          # last part of the pen return, under compliance
+    'pen_return_offset_mm': [-5.0, 0.0],  # return x, y vs the pick pose (pen slid -x on 12-17)
     'pen_insert_stiffness': [300, 300, 3000, 100, 100, 100],  # soft XY to find the hole
 
     'min_speed_scale': 0.1,         # speed_pct below 10 % still moves at 10 %
@@ -393,6 +395,9 @@ class Marking:
         """Down to just above the holder, then the last pen_insert_mm under compliance."""
         from DR_common2 import posx
         p = list(self.s['pen_pick_pose'])
+        dx, dy = self.s['pen_return_offset_mm']
+        p[0] += dx
+        p[1] += dy
         above = p[:2] + [p[2] + self.s['pen_insert_mm']] + p[3:]
         self._travel(above)
         self._call(self.dr.task_compliance_ctrl(stx=list(self.s['pen_insert_stiffness'])),

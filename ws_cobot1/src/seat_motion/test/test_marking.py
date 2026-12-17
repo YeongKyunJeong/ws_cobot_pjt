@@ -177,7 +177,7 @@ class FakeGripper:
             raise GripperError('no answer')
         self.cmd = width
         r = self.robot
-        at_holder = math.dist(r.pos[:3], PEN) < 1
+        at_holder = math.dist(r.pos[:3], PEN) < 6     # return is pen_return_offset_mm off
         if width <= 2.0 and r.pen and at_holder:
             r.holding, r.pen = True, False
         elif width >= 50.0 and r.holding:
