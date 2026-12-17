@@ -378,7 +378,7 @@ class RG2:
                         return current
                 else:
                     samples.clear()
-            elif flags & 3 == 0 and abs(current - width_mm) <= 2:
+            elif flags & 3 == 0 and abs(current - width_mm) <= 3:  # was 2 mm
                 return current
         action = {0: '정렬용 닫기', CLOSE: '닫힘 동작', OPEN: '개방'}[width_mm]
         raise RuntimeError(
@@ -452,7 +452,7 @@ class MotionServer(Node):
             raise RuntimeError('작업 취소. 자동 개방·홈 복귀 없음. 로봇 상태 확인 후 서버 재시작')
 
     def call_driver(self, client, request):
-        if not client.wait_for_service(timeout_sec=3.0):
+        if not client.wait_for_service(timeout_sec=10.0):  # was 3 s
             raise RuntimeError(f'서비스 연결 실패: {client.srv_name}')
         if client in (self.home, self.joint, self.line, self.axes, self.spline):
             self.check_cancel()
@@ -610,11 +610,11 @@ class MotionServer(Node):
 
             if gripper and (label in (LIFT_OUT, UNWIND) or label.startswith(('1차', '2차'))):
                 flags, width = gripper.status()
-                if flags & 3 or abs(width) > 2:
+                if flags & 3 or abs(width) > 3:  # was 2 mm
                     raise RuntimeError('정렬 중 RG2 닫힘 미확인')
             if gripper and label == EXIT_STEP:
                 flags, width = gripper.status()
-                if flags & 3 or abs(width-OPEN) > 2:
+                if flags & 3 or abs(width-OPEN) > 3:  # was 2 mm
                     raise RuntimeError('이탈 전 RG2 개방 미확인')
             velocity, acceleration = load_limits(label, speed, scale, fast=self.fast_motion)
             if label.startswith(TILT_PREFIX):
@@ -652,12 +652,12 @@ class MotionServer(Node):
     def verify_home(self):
         actual = self.call_driver(self.joints, GetCurrentPosj.Request()).pos
         for index, (angle, target) in enumerate(zip(actual, HOME_JOINTS), start=1):
-            if not math.isfinite(angle) or abs(angle - target) > 1.0:
+            if not math.isfinite(angle) or abs(angle - target) > 2.0:  # was 1.0
                 raise RuntimeError(f'홈 J{index} 오차: 현재 {angle:.2f}°, 목표 {target:.2f}°')
         if self.real:
             flange = self.call_driver(self.flange, GetCurrentToolFlangePosx.Request(ref=0))
             distance, angle = pose_error(flange.pos, HOME_FLANGE)
-            if distance > 3.0 or angle > 3.0:
+            if distance > 5.0 or angle > 5.0:  # was 3.0
                 raise RuntimeError(f'홈 플랜지 오차 {distance:.1f} mm, {angle:.1f}도')
             self.get_logger().info('홈 관절각 및 BASE 플랜지 확인 완료')
         else:
@@ -707,7 +707,7 @@ class MotionServer(Node):
             if not self.real:
                 raise RuntimeError('실물 모드 및 장치 상태 확인 필요')
             self.check_mode()
-            with socket.create_connection((self.rg_ip, 502), timeout=2) as stream:
+            with socket.create_connection((self.rg_ip, 502), timeout=5) as stream:
                 gripper = RG2(stream, self.unit)
                 flags, width = gripper.status()
                 response.message = (

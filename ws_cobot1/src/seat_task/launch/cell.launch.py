@@ -24,11 +24,23 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
+# Generous limits for the integrated cell (seat_scan.yaml values in brackets).
+# Force limits and grading thresholds are left as they are.
+LOOSE = {
+    'probe_rt_timeout_s': 1.0,       # [0.2] RT stream gap; the driver paused ~0.25 s
+    'probe_rt_queue_size': 500,      # [100] keep 5 s of 10 ms frames
+    'service_timeout_s': 5.0,        # [2.0]
+    'motion_timeout_s': 60.0,        # [30.0]
+    'grip_settle_timeout_s': 5.0,    # [2.0]
+    'grip_feedback_wait_s': 3.0,     # [1.0]
+}
+
+
 def inspect_server(context, scan):
     """inspect_server with seat_scan.yaml; scan_dir (if given) replaces output_dir."""
     folder = LaunchConfiguration('scan_dir').perform(context)
     return [Node(package='seat_inspection', executable='inspect_server', output='screen',
-                 parameters=[scan] + ([{'output_dir': folder}] if folder else []))]
+                 parameters=[scan, LOOSE] + ([{'output_dir': folder}] if folder else []))]
 
 
 def generate_launch_description():

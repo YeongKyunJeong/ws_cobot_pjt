@@ -71,7 +71,7 @@ class LoadServer:
             n.verify_home()
             if n.call_driver(n.state, GetRobotState.Request()).robot_state != 1:
                 raise RuntimeError('로봇 대기 상태 확인 필요')
-            with socket.create_connection((n.rg_ip, 502), timeout=2) as stream:
+            with socket.create_connection((n.rg_ip, 502), timeout=5) as stream:
                 grip = RG2(stream, n.unit)
                 grip.before_write = lambda: n.unload.running(handle)
                 flags, width = grip.status()

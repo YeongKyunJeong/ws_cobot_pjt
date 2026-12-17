@@ -88,7 +88,7 @@ def test_direct_gripper(rg, connect):
     driver = DirectGripper(node)
     rg.return_value.status.return_value = (0, 15.)
     driver.move(96., initial=True)
-    connect.assert_called_once_with((node.rg_ip, 502), timeout=2.)
+    connect.assert_called_once_with((node.rg_ip, 502), timeout=5.)
     rg.return_value.set_width.assert_called_once_with(96, grip_force_n=40, close_force_n=40)
     rg.return_value.status.return_value = (2, 20.)
     with pytest.raises(RuntimeError):

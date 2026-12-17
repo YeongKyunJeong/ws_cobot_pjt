@@ -89,7 +89,7 @@ class TaskManager(Node):
         self.next_item_id = p('first_item_id', 1).value
         self.load_retries = p('load_retries', 2).value
         self.unload_retries = p('unload_retries', 2).value
-        self.server_wait = p('server_wait_s', 5.0).value
+        self.server_wait = p('server_wait_s', 15.0).value
 
         cb = ReentrantCallbackGroup()
         self._lock = threading.RLock()
@@ -322,7 +322,7 @@ class TaskManager(Node):
         self._check()
         send = client.send_goal_async(goal, feedback_callback=feedback)
         try:
-            gh = self._wait(send, 10.0)
+            gh = self._wait(send, 30.0)
         except Interrupted:
             # the goal may still be accepted after we stop waiting: cancel it then
             send.add_done_callback(

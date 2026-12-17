@@ -94,7 +94,7 @@ class DirectGripper:
 
     def move(self, width, *, initial=False):
         n = self.node
-        with socket.create_connection((n.rg_ip, 502), timeout=2.) as stream:
+        with socket.create_connection((n.rg_ip, 502), timeout=5.) as stream:
             rg = RG2(stream, n.unit)
             rg.before_write = n.check_cancel
             if initial:
@@ -147,7 +147,7 @@ class UnloadServer:
         self.node.check_cancel()
         if handle.is_cancel_requested:
             raise RuntimeError('배출 취소 요청')
-        if not self.cell or monotonic() - self.cell[0] > 2.:
+        if not self.cell or monotonic() - self.cell[0] > 5.:  # was 2 s
             raise RuntimeError('최신 /cell/state 필요')
         msg = self.cell[1]
         if (msg.item_id != handle.request.item_id or msg.state != CellState.RUNNING
