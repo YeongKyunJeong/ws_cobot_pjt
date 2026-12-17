@@ -55,8 +55,9 @@ def generate_launch_description():
         DeclareLaunchArgument('mode', default_value='real', description='real | virtual'),
         DeclareLaunchArgument('ui', default_value='true'),
         DeclareLaunchArgument('rg2_ip', default_value='192.168.1.1'),
-        DeclareLaunchArgument('fast_motion', default_value='false',
-                              description='Trial Load and Unload speeds only'),
+        DeclareLaunchArgument('fast_motion', default_value='true',
+                              description='faster Load and Unload speeds (motion_server, '
+                                          'trial on the robot; false = previous speeds)'),
         DeclareLaunchArgument('speed', default_value='100',
                               description='start speed % (task_manager)'),
         DeclareLaunchArgument('scan_dir', default_value='',
