@@ -15,6 +15,8 @@ class Cell:
         self._speed_set = 50
         self._speed = 50
         self._homing = False
+        self._sheet = None
+        self._home_first = False
         self._interrupt = 'pause'
         self._wake = threading.Event()
         self._worker_idle = threading.Event()

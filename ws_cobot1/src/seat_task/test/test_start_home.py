@@ -43,3 +43,16 @@ def test_no_time_limit_on_actions():
     assert '_timeout_s' not in ins.getsource(TaskManager.__init__)
     src = ins.getsource(TaskManager._run_action)
     assert 'get_result_async())' in src and '시간 초과' not in src
+
+
+def test_resume_homes_after_a_cut_motion_but_not_after_mark():
+    """Unload paused mid-push left motion_server 'uncertain': resume must home first."""
+    from types import SimpleNamespace
+    for phase, home in (('load', True), ('inspect', True), ('unload', True), ('mark', False)):
+        c = cell()
+        c._state, c._homing, c._home_first = CellState.PAUSED, False, False
+        c._worker_idle = threading.Event()
+        c._worker_idle.set()
+        c._sheet = SimpleNamespace(phase=phase)
+        TaskManager._on_resume(c, Trigger.Request(), Trigger.Response())
+        assert c._state == CellState.RUNNING and c._home_first is home, phase

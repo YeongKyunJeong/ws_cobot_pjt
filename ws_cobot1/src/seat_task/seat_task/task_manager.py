@@ -43,6 +43,9 @@ from seat_task.steps import (INSPECT_STAGE_STEP, LOAD_STAGE_STEP, ON_BED_STAGES,
                              STEP_NAMES, UNLOAD_STAGE_STEP)
 from std_srvs.srv import Trigger
 
+# Phases after which resume sends the robot home before going on
+RESUME_HOME_PHASES = ('load', 'inspect', 'unload')
+
 R = InspectionResult
 
 
@@ -177,6 +180,12 @@ class TaskManager(Node):
                 return self._answer(res, False, 'resume: 기다리는 동안 상태가 바뀜, 재개 안 함')
             self._speed = self._speed_set
             self._interrupt = None
+            # A Load / Unload cut off mid-motion leaves motion_server 'uncertain'
+            # (it refuses Load / Unload until a home), and a cut inspection leaves
+            # the RG2 low and closed: home first. Not for mark: the pen is held.
+            phase = self._sheet.phase if self._sheet is not None else None
+            if phase in RESUME_HOME_PHASES:
+                self._home_first = True
             self._set_state(CellState.RUNNING)
         self._wake.set()
         return self._answer(res, True, 'RUNNING (멈춘 단계부터)')
