@@ -37,6 +37,8 @@ def default_dir():
     env = os.environ.get('SEAT_MARKING_RESULT_DIR')
     if env:
         return env
+    if os.environ.get('MARKING_LOG_DIR'):         # cell_run.sh: the run folder
+        return os.environ['MARKING_LOG_DIR']
     here = os.path.realpath(__file__)
     parts = here.split(os.sep)
     for key in ('install', 'build', 'src'):

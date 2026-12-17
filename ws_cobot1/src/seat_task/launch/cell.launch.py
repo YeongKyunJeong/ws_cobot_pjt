@@ -3,6 +3,7 @@ Start the whole cell except the robot drivers (run sodvir or sodreal first).
 
     ros2 launch seat_task cell.launch.py mode:=real              # real robot + RG2
     ros2 launch seat_task cell.launch.py mode:=virtual ui:=false # emulator, no HMI
+    ws_cobot1/tools/cell_run.sh real                             # same, with run records
 
 Nodes and what they serve:
     task_manager    /cell/* services, /cell/state, /inspection/judged, /inspection/result
@@ -15,11 +16,18 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+
+
+def inspect_server(context, scan):
+    """inspect_server with seat_scan.yaml; scan_dir (if given) replaces output_dir."""
+    folder = LaunchConfiguration('scan_dir').perform(context)
+    return [Node(package='seat_inspection', executable='inspect_server', output='screen',
+                 parameters=[scan] + ([{'output_dir': folder}] if folder else []))]
 
 
 def generate_launch_description():
@@ -33,13 +41,14 @@ def generate_launch_description():
         DeclareLaunchArgument('mode', default_value='real', description='real | virtual'),
         DeclareLaunchArgument('ui', default_value='true'),
         DeclareLaunchArgument('rg2_ip', default_value='192.168.1.1'),
+        DeclareLaunchArgument('scan_dir', default_value='',
+                              description='inspection scan folder (empty = seat_scan.yaml)'),
         Node(package='seat_task', executable='task_manager', output='screen'),
         Node(package='seat_motion', executable='motion_server', output='screen',
              parameters=[{'real': real, 'rg2_ip': LaunchConfiguration('rg2_ip')}]),
         Node(package='seat_motion', executable='mark_server', output='screen',
              parameters=[{'virtual': virtual}]),
-        Node(package='seat_inspection', executable='inspect_server', output='screen',
-             parameters=[scan]),
+        OpaqueFunction(function=inspect_server, args=[scan]),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(ui),
                                  condition=IfCondition(LaunchConfiguration('ui'))),
     ])
