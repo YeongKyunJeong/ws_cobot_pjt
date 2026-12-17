@@ -1,5 +1,5 @@
 diff --git a/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h b/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h
-index b9213f4..515479e 100755
+index b9213f4..75f0fe4 100755
 --- a/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h
 +++ b/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h
 @@ -20,6 +20,8 @@
@@ -15,7 +15,7 @@ index b9213f4..515479e 100755
  
      std::vector<int> hw_mapping_;   // URDF joints -> hardware joints mapping
      DRAFramework::CDRFLEx m_Drfl;
-+    // /rt_topic/seat_probe for the seat inspection: [time_stamp s, BASE TCP z mm,
++    // /rt_topic/seat_probe for the seat inspection: [PC time s, BASE TCP z mm,
 +    // external TCP Fz N], published from read() (the 100 Hz control loop), which
 +    // keeps running while motion services block the controller plugin.
 +    rclcpp::Node::SharedPtr probe_node_;
@@ -25,10 +25,10 @@ index b9213f4..515479e 100755
      double total_time_sec_{0.0};
      bool idle_{false};
 diff --git a/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp b/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp
-index b76a0d4..7c35da1 100755
+index b76a0d4..0bae735 100755
 --- a/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp
 +++ b/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp
-@@ -386,6 +386,20 @@ return_type DRHWInterface::read(const rclcpp::Time & /*time*/, const rclcpp::Dur
+@@ -386,6 +386,25 @@ return_type DRHWInterface::read(const rclcpp::Time & /*time*/, const rclcpp::Dur
              joint_velocities_[idx_ros] = static_cast<float>(data->actual_joint_velocity[idx_control] * (M_PI / 180.0f));
              idx_ros++;
          }
@@ -38,10 +38,15 @@ index b76a0d4..7c35da1 100755
 +            probe_pub_ = probe_node_->create_publisher<std_msgs::msg::Float64MultiArray>(
 +                "/rt_topic/seat_probe", rclcpp::SensorDataQoS());
 +        }
-+        if (data->time_stamp != probe_last_stamp_) {
-+            probe_last_stamp_ = data->time_stamp;
++        // Every control cycle, stamped with this PC's clock: the controller's own
++        // time_stamp froze for up to ~1 s during probing while joints kept updating,
++        // and the reader drops frames whose stamp did not advance.
++        const double now = std::chrono::duration<double>(
++            std::chrono::system_clock::now().time_since_epoch()).count();
++        if (now > probe_last_stamp_) {
++            probe_last_stamp_ = now;
 +            std_msgs::msg::Float64MultiArray probe;
-+            probe.data = {data->time_stamp,
++            probe.data = {now,
 +                          static_cast<double>(data->actual_tcp_position[2]),
 +                          static_cast<double>(data->external_tcp_force[2])};
 +            probe_pub_->publish(probe);

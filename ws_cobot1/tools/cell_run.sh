@@ -50,7 +50,7 @@ What happened / to improve:
 EOF
 
 ros2 bag record -o "$RUN/bag" --include-hidden-topics \
-    -e '^/(cell|inspection|motion)/.*|^/dsr01/joint_states$|^/onrobot_joint_states$' \
+    -e '^/(cell|inspection|motion)/.*|^/dsr01/joint_states$|^/onrobot_joint_states$|^/rt_topic/seat_probe$' \
     > "$RUN/bag_record.log" 2>&1 &
 BAG=$!
 
