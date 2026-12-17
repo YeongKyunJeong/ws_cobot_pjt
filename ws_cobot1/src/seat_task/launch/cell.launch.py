@@ -41,12 +41,24 @@ LOOSE = {
 # filled cell.log with over a million lines and held inspect_server for seconds.
 QUIET = {'print_result': False}
 
+# Faster inspection moves that leave the pressing stroke as measured
+# (seat_scan.yaml values in brackets). The stroke speed is the probe_speed
+# argument: the grading limits were set at 2.5 mm/s.
+FAST = {
+    'travel_velocity_mm_s': 200.0,       # [100] between points, in the air
+    'travel_acceleration_mm_s2': 200.0,  # [65]
+    'acceleration_mm_s2': 20.0,          # [10] stroke start ramp, precision moves
+    'probe_start_delay_s': 0.5,          # [1.0] settle before the start Fz reading
+    'compliance_transition_s': 0.3,      # [0.5] compliance on / off, twice a point
+}
+
 
 def inspect_server(context, scan):
     """inspect_server with seat_scan.yaml; scan_dir (if given) replaces output_dir."""
     folder = LaunchConfiguration('scan_dir').perform(context)
     return [Node(package='seat_inspection', executable='inspect_server', output='screen',
-                 parameters=[scan, LOOSE, QUIET]
+                 parameters=[scan, LOOSE, QUIET, FAST, {'probe_velocity_mm_s': ParameterValue(
+                     LaunchConfiguration('probe_speed'), value_type=float)}]
                  + ([{'output_dir': folder}] if folder else []))]
 
 
@@ -64,6 +76,8 @@ def generate_launch_description():
         DeclareLaunchArgument('fast_motion', default_value='true',
                               description='faster Load and Unload speeds (motion_server, '
                                           'trial on the robot; false = previous speeds)'),
+        DeclareLaunchArgument('probe_speed', default_value='2.5',
+                              description='inspection stroke mm/s (grading limits set at 2.5)'),
         DeclareLaunchArgument('speed', default_value='100',
                               description='start speed % (task_manager)'),
         DeclareLaunchArgument('scan_dir', default_value='',
