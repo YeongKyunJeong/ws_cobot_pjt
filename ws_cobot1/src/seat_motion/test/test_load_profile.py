@@ -47,3 +47,10 @@ def test_load_can_end_with_the_rg2_closed():
     assert vr.plan()[-1][0] == '다음 작업 준비'
     closed = vr.plan(open_at_end=False)
     assert closed[-1][0] != '다음 작업 준비' and len(closed) == len(vr.plan()) - 1
+
+
+def test_fast_motion_turns_faster_only_on_the_second_alignment_entry():
+    from seat_motion.motion_server_VR19 import line_rotation
+    assert line_rotation('2차 상공', 1.0, fast=True) == (60., 120.)
+    assert line_rotation('2차 상공', 0.5, fast=False) == (5., 10.)
+    assert line_rotation('2차 밀기', 1.0, fast=True) == (10., 20.)

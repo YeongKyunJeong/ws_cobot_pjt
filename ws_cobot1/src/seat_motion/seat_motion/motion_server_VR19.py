@@ -145,6 +145,17 @@ for _axis in ('1차', '2차'):
     })
 
 
+# Line moves turn the tool at 10 deg/s, 20 deg/s^2 (x scale). With fast_motion
+# '2차 상공' turns about 90 degrees around Z and took 9 s at that limit (joints
+# under 9 deg/s, 12-17 bag); 60 deg/s keeps the joints under ~55 deg/s.
+FAST_LINE_ROTATION = {'2차 상공': (60., 120.)}
+
+
+def line_rotation(label, scale, *, fast=False):
+    limits = FAST_LINE_ROTATION.get(label, (10., 20.)) if fast else (10., 20.)
+    return limits[0] * scale, limits[1] * scale
+
+
 def load_limits(label, speed, scale, optimized=True, *, fast=False):
     key = TILT_PREFIX if label.startswith(TILT_PREFIX) else label
     default_acc = 10. if label in ('픽 상공', SHIFT_STEP) else 30.
@@ -643,8 +654,9 @@ class MotionServer(Node):
                 self.call_driver(self.joint, MoveJointx.Request(
                     pos=list(target), sol=SOLUTION, ref=0, vel=velocity, acc=acceleration))
             else:
+                turn, turn_acc = line_rotation(label, scale, fast=self.fast_motion)
                 self.call_driver(self.line, MoveLine.Request(
-                    pos=list(target), ref=0, vel=[velocity, 10.0*scale], acc=[acceleration, 20.0*scale]))
+                    pos=list(target), ref=0, vel=[velocity, turn], acc=[acceleration, turn_acc]))
             self.verify_pose(label, target)
             if label in (*JOINT_STEPS, CARRY):
                 actual = self.call_driver(self.joints, GetCurrentPosj.Request()).pos
