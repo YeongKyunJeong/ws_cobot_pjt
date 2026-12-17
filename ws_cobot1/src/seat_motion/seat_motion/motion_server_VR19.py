@@ -217,7 +217,7 @@ def alignment_steps(label, start_key, end_key):
     ]
 
 
-def plan(carry_z=CARRY_Z, *, offset_mm=0.0):
+def plan(carry_z=CARRY_Z, *, offset_mm=0.0, open_at_end=True):
     x, y, z, a, b, c = P['pick']
     x += offset_mm
     pick = (x, y, z, a, b, c)
@@ -265,7 +265,9 @@ def plan(carry_z=CARRY_Z, *, offset_mm=0.0):
         (UNWIND, unwind, JOINT_PROFILE[UNWIND][0]),
         *alignment_steps('1차', 'x0', 'x1'),
         *alignment_steps('2차', 'y0', 'y1'),
-        ('다음 작업 준비', OPEN, 0),
+        # open_at_end=False (load_end_open): stay closed for the inspection, which
+        # presses with the closed RG2 next and opens it when it is done.
+        *([('다음 작업 준비', OPEN, 0)] if open_at_end else []),
     ]
 
 
@@ -406,6 +408,8 @@ class MotionServer(Node):
         self.joint = self.create_client(MoveJointx, prefix + 'motion/move_jointx')
         self.real = self.declare_parameter('real', False).value
         self.fast_motion = self.declare_parameter('fast_motion', False).value
+        # False: Load ends with the RG2 still closed from the alignment (cell.launch).
+        self.load_end_open = self.declare_parameter('load_end_open', True).value
         self.get_logger().info(f'Load/Unload fast_motion={self.fast_motion}')
         self.rg_ip = self.declare_parameter('rg2_ip', '').value
         self.unit = self.declare_parameter('rg2_unit', 65).value
@@ -507,7 +511,8 @@ class MotionServer(Node):
         steps = []
         previous = None
         before_shift = None
-        for label, pose, speed in plan(offset_mm=offset):
+        path = plan(offset_mm=offset, open_at_end=self.load_end_open)
+        for label, pose, speed in path:
             self.check_cancel()
             if speed:
                 if self.real:

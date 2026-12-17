@@ -74,7 +74,9 @@ def generate_launch_description():
         Node(package='seat_motion', executable='motion_server', output='screen',
              parameters=[{'real': real, 'rg2_ip': LaunchConfiguration('rg2_ip'),
                           'fast_motion': ParameterValue(LaunchConfiguration('fast_motion'),
-                                                        value_type=bool)}]),
+                                                        value_type=bool),
+                          # Load leaves the RG2 closed; inspect presses with it closed.
+                          'load_end_open': False}]),
         Node(package='seat_motion', executable='mark_server', output='screen',
              parameters=[{'virtual': virtual}]),
         OpaqueFunction(function=inspect_server, args=[scan]),
