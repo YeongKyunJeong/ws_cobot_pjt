@@ -70,7 +70,7 @@ SETTINGS = {
     'pen_abc': [5.65, 155.55, -80.76],
     'leave_sol': 2,                 # solution space of the joint move out of home
     'joint_vel': 30.0, 'joint_acc': 60.0,       # deg/s for leaving home
-    'pen_tip_mm': (50.0, 60.0),     # (min, max) pen tip below the gripper tip
+    'pen_tip_mm': (35.0, 45.0),     # (min, max) pen tip below the gripper tip (was 50-60)
     'pen_min_width_mm': 15.0,       # gripper narrower than this = no pen (pen is 15-20 mm)
 
     # Sheet: TCP z where the gripper tip touches the sponge top (taught day 1).
