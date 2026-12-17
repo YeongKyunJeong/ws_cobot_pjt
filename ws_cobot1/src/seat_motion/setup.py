@@ -27,6 +27,7 @@ setup(
             'motion_server = seat_motion.motion_server:main',
             'cancel_panel = seat_motion.vr16_cancel:main',
             'marking = seat_motion.marking:main',
+            'mark_server = seat_motion.mark_server:main',
         ],
     },
 )
