@@ -1,6 +1,6 @@
 # /cell/set_speed: 동작 속도 (%). task_manager.
 # READY · PAUSED에서만 받는다. 저장만 하고 다음 /cell/start · /cell/resume 때 적용한다 (동작 중에는 안 바뀜).
-# 0%와 100 초과는 거절한다. 처음 값은 50.
+# 0%와 100 초과는 거절한다. 처음 값은 100.
 # 각 노드는 Action을 시작할 때 /cell/state의 speed_pct를 읽어 측정하지 않는 이동의 vel · acc에 곱한다.
 # 눌러서 측정하는 속도(probe)에는 곱하지 않는다.
 uint8 speed_pct      # 1~100

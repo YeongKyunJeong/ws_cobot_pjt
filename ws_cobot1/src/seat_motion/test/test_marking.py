@@ -32,7 +32,7 @@ def no_sleep(monkeypatch):
 
 
 SAFE_Z = REAL['safe_z']        # heights follow marking.py, so tuning them keeps tests
-TIP = 55.0                     # pen tip below the gripper tip
+TIP = 40.0                     # pen tip below the gripper tip
 SETTINGS = {'retries': 2, 'start_wait_s': 0.0}  # else: the real SETTINGS in marking.py
 PEN = (296.86, 255.18, 111.52)
 
@@ -177,7 +177,7 @@ class FakeGripper:
             raise GripperError('no answer')
         self.cmd = width
         r = self.robot
-        at_holder = math.dist(r.pos[:3], PEN) < 1
+        at_holder = math.dist(r.pos[:3], PEN) < 6     # return is pen_return_offset_mm off
         if width <= 2.0 and r.pen and at_holder:
             r.holding, r.pen = True, False
         elif width >= 50.0 and r.holding:
@@ -338,7 +338,7 @@ def test_virtual_touch_draws_without_a_sheet():
     robot = FakeRobot()
     robot.get_tool_force = lambda: [0.0] * 6         # emulator: no contact force
     marks, tip, ok = make(robot, virtual_touch=True).run([mark(Mark.O)])
-    assert ok and marks[0].drawn == Mark.OK and tip == 55.0
+    assert ok and marks[0].drawn == Mark.OK and tip == 40.0
 
 
 def test_empty_hand_stays_low_at_the_holder():

@@ -55,6 +55,8 @@ def read_scan_settings(node):
     settings.update(execute=True, gripper_scan=True, use_indenter=False, force_test=False)
     # A point that fails (not on a force limit) is pressed once more before the scan stops.
     settings['point_retries'] = node.declare_parameter('point_retries', 1).value
+    # Print the whole scan JSON to stdout after each sheet (it is also saved to a file).
+    settings['print_result'] = node.declare_parameter('print_result', True).value
     if settings['point_retries'] not in (0, 1, 2):
         raise ValueError('point_retries must be 0, 1 or 2')
     if not settings['gripper_check9']:

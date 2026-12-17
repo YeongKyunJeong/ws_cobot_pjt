@@ -37,11 +37,29 @@ LOOSE = {
 }
 
 
+# The scan JSON (11-45 MB a sheet) is saved under scans/; printing it as well
+# filled cell.log with over a million lines and held inspect_server for seconds.
+QUIET = {'print_result': False}
+
+# Faster inspection moves that leave the pressing stroke as measured
+# (seat_scan.yaml values in brackets). The stroke speed is the probe_speed
+# argument: the grading limits were set at 2.5 mm/s.
+FAST = {
+    'travel_velocity_mm_s': 200.0,       # [100] between points, in the air
+    'travel_acceleration_mm_s2': 200.0,  # [65]
+    'acceleration_mm_s2': 20.0,          # [10] stroke start ramp, precision moves
+    'probe_start_delay_s': 0.5,          # [1.0] settle before the start Fz reading
+    'compliance_transition_s': 0.3,      # [0.5] compliance on / off, twice a point
+}
+
+
 def inspect_server(context, scan):
     """inspect_server with seat_scan.yaml; scan_dir (if given) replaces output_dir."""
     folder = LaunchConfiguration('scan_dir').perform(context)
     return [Node(package='seat_inspection', executable='inspect_server', output='screen',
-                 parameters=[scan, LOOSE] + ([{'output_dir': folder}] if folder else []))]
+                 parameters=[scan, LOOSE, QUIET, FAST, {'probe_velocity_mm_s': ParameterValue(
+                     LaunchConfiguration('probe_speed'), value_type=float)}]
+                 + ([{'output_dir': folder}] if folder else []))]
 
 
 def generate_launch_description():
@@ -58,6 +76,8 @@ def generate_launch_description():
         DeclareLaunchArgument('fast_motion', default_value='true',
                               description='faster Load and Unload speeds (motion_server, '
                                           'trial on the robot; false = previous speeds)'),
+        DeclareLaunchArgument('probe_speed', default_value='2.5',
+                              description='inspection stroke mm/s (grading limits set at 2.5)'),
         DeclareLaunchArgument('speed', default_value='100',
                               description='start speed % (task_manager)'),
         DeclareLaunchArgument('scan_dir', default_value='',
@@ -68,7 +88,9 @@ def generate_launch_description():
         Node(package='seat_motion', executable='motion_server', output='screen',
              parameters=[{'real': real, 'rg2_ip': LaunchConfiguration('rg2_ip'),
                           'fast_motion': ParameterValue(LaunchConfiguration('fast_motion'),
-                                                        value_type=bool)}]),
+                                                        value_type=bool),
+                          # Load leaves the RG2 closed; inspect presses with it closed.
+                          'load_end_open': False}]),
         Node(package='seat_motion', executable='mark_server', output='screen',
              parameters=[{'virtual': virtual}]),
         OpaqueFunction(function=inspect_server, args=[scan]),

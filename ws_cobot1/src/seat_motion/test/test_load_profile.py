@@ -40,3 +40,10 @@ def test_fast_load_covers_both_slots_and_scales():
         assert speeds == [
             80, 80, 80, 120, 80, 200, 80, 80, 80, 80, 80, 80, 80,
             80, 80, 80, 200, 150, 80, 80, 80, 85]
+
+
+def test_load_can_end_with_the_rg2_closed():
+    from seat_motion import motion_server_VR19 as vr
+    assert vr.plan()[-1][0] == '다음 작업 준비'
+    closed = vr.plan(open_at_end=False)
+    assert closed[-1][0] != '다음 작업 준비' and len(closed) == len(vr.plan()) - 1
