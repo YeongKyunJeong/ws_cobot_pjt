@@ -1,0 +1,45 @@
+"""
+Start the whole cell except the robot drivers (run sodvir or sodreal first).
+
+    ros2 launch seat_task cell.launch.py mode:=real              # real robot + RG2
+    ros2 launch seat_task cell.launch.py mode:=virtual ui:=false # emulator, no HMI
+
+Nodes and what they serve:
+    task_manager    /cell/* services, /cell/state, /inspection/judged, /inspection/result
+    motion_server   /motion/load, /motion/unload (real only), /motion/home
+    mark_server     /motion/mark
+    inspect_server  /inspection/inspect (+ /inspection/point while measuring)
+    ui_bridge       PyQt HMI (ui:=true)
+"""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    mode = LaunchConfiguration('mode')
+    real = PythonExpression(["'", mode, "' == 'real'"])
+    virtual = PythonExpression(["'", mode, "' != 'real'"])
+    scan = os.path.join(get_package_share_directory('seat_inspection'), 'config',
+                        'seat_scan.yaml')
+    ui = os.path.join(get_package_share_directory('seat_ui'), 'launch', 'ui_bridge.launch.py')
+    return LaunchDescription([
+        DeclareLaunchArgument('mode', default_value='real', description='real | virtual'),
+        DeclareLaunchArgument('ui', default_value='true'),
+        DeclareLaunchArgument('rg2_ip', default_value='192.168.1.1'),
+        Node(package='seat_task', executable='task_manager', output='screen'),
+        Node(package='seat_motion', executable='motion_server', output='screen',
+             parameters=[{'real': real, 'rg2_ip': LaunchConfiguration('rg2_ip')}]),
+        Node(package='seat_motion', executable='mark_server', output='screen',
+             parameters=[{'virtual': virtual}]),
+        Node(package='seat_inspection', executable='inspect_server', output='screen',
+             parameters=[scan]),
+        IncludeLaunchDescription(PythonLaunchDescriptionSource(ui),
+                                 condition=IfCondition(LaunchConfiguration('ui'))),
+    ])
