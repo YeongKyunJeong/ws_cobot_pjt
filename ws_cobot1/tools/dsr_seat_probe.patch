@@ -1,5 +1,57 @@
+diff --git a/doosan-robot2/dsr_description2/ros2_control/m0609.ros2_control.xacro b/doosan-robot2/dsr_description2/ros2_control/m0609.ros2_control.xacro
+index 57fa181..3d22faa 100755
+--- a/doosan-robot2/dsr_description2/ros2_control/m0609.ros2_control.xacro
++++ b/doosan-robot2/dsr_description2/ros2_control/m0609.ros2_control.xacro
+@@ -39,6 +39,7 @@
+           <param name="initial_value">0.0</param>
+         </state_interface>
+         <state_interface name="velocity"/>
++        <state_interface name="effort"/>
+       </joint>
+ 
+       <joint name="joint_2">
+@@ -54,6 +55,7 @@
+           <param name="initial_value">0.0</param>
+         </state_interface>
+         <state_interface name="velocity"/>
++        <state_interface name="effort"/>
+       </joint>
+ 
+       <joint name="joint_3">
+@@ -69,6 +71,7 @@
+           <param name="initial_value">0.0</param>
+         </state_interface>
+         <state_interface name="velocity"/>
++        <state_interface name="effort"/>
+       </joint>
+ 
+       <joint name="joint_4">
+@@ -84,6 +87,7 @@
+           <param name="initial_value">0.0</param>
+         </state_interface>
+         <state_interface name="velocity"/>
++        <state_interface name="effort"/>
+       </joint>
+ 
+       <joint name="joint_5">
+@@ -99,6 +103,7 @@
+           <param name="initial_value">0.0</param>
+         </state_interface>
+         <state_interface name="velocity"/>
++        <state_interface name="effort"/>
+       </joint>
+ 
+       <joint name="joint_6">
+@@ -114,6 +119,7 @@
+           <param name="initial_value">0.0</param>
+         </state_interface>
+         <state_interface name="velocity"/>
++        <state_interface name="effort"/>
+       </joint>
+ 
+ 
 diff --git a/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h b/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h
-index b9213f4..75f0fe4 100755
+index b9213f4..29a4db3 100755
 --- a/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h
 +++ b/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h
 @@ -20,6 +20,8 @@
@@ -11,6 +63,15 @@ index b9213f4..75f0fe4 100755
  #include "rclcpp/rclcpp.hpp"
  #define BOOST_BIND_GLOBAL_PLACEHOLDERS
  #include <boost/thread/thread.hpp>
+@@ -65,7 +67,7 @@ protected:
+     std::vector<double> pre_joint_position_command_;
+     std::vector<double> joint_position_;
+     std::vector<double> joint_velocities_;
+-    std::vector<double> joint_effort_; /* not used*/
++    std::vector<double> joint_effort_; /* joint torque [Nm], state only */
+ 
+     std::vector<double> ft_states_;
+     std::vector<double> ft_command_;
 @@ -79,6 +81,12 @@ protected:
  
      std::vector<int> hw_mapping_;   // URDF joints -> hardware joints mapping
@@ -25,11 +86,37 @@ index b9213f4..75f0fe4 100755
      double total_time_sec_{0.0};
      bool idle_{false};
 diff --git a/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp b/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp
-index b76a0d4..0bae735 100755
+index b76a0d4..ee05369 100755
 --- a/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp
 +++ b/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp
-@@ -386,6 +386,25 @@ return_type DRHWInterface::read(const rclcpp::Time & /*time*/, const rclcpp::Dur
+@@ -122,6 +122,7 @@ CallbackReturn DRHWInterface::on_init(const hardware_interface::HardwareInfo & i
+     // robot has 6 (or 5) joints and 2 interfaces
+     joint_position_.assign(expected_num_joints, 0);
+     joint_velocities_.assign(expected_num_joints, 0);
++    joint_effort_.assign(expected_num_joints, 0);
+     joint_position_command_.assign(expected_num_joints, 0);
+     joint_velocities_command_.assign(expected_num_joints, 0);
+ 
+@@ -144,11 +145,8 @@ CallbackReturn DRHWInterface::on_init(const hardware_interface::HardwareInfo & i
+             RCLCPP_DEBUG(rclcpp::get_logger("dsr_hw_interface2"), 
+                     "[on_init] joint state interface name : %s ", 
+                     interface.name.c_str());
+-            if(interface.name == "effort") {
+-                RCLCPP_INFO(rclcpp::get_logger("dsr_hw_interface2"), 
+-                    "[on_init] Not Implemented effort interface.. ignored");
+-                continue;
+-            }
++            // effort state: joint torque from the RT data (read() below);
++            // effort control stays unsupported.
+             joint_interfaces[interface.name].push_back(joint.name);
+         }
+         for (const auto & interface : joint.command_interfaces)
+@@ -384,8 +382,29 @@ return_type DRHWInterface::read(const rclcpp::Time & /*time*/, const rclcpp::Dur
+             }
+             joint_position_[idx_ros] = static_cast<float>(data->actual_joint_position[idx_control] * (M_PI / 180.0f));
              joint_velocities_[idx_ros] = static_cast<float>(data->actual_joint_velocity[idx_control] * (M_PI / 180.0f));
++            // Nm, the controller's estimated joint torque (joint_states effort).
++            joint_effort_[idx_ros] = static_cast<double>(data->actual_joint_torque[idx_control]);
              idx_ros++;
          }
 +        // Seat inspection probe stream (see probe_pub_ in the header).

@@ -58,3 +58,21 @@ def test_busy_rejects():
     s = server(z=350.)
     s.node.busy.acquire()
     assert s.goal(Home.Goal()) == GoalResponse.REJECT
+
+
+def test_real_robot_moves_home_by_joint_move_then_verifies():
+    from seat_motion.home_action import HOME_ACC, HOME_VEL
+    s = server(z=200.)
+    s.node.real = True
+    assert s.execute(MagicMock(is_cancel_requested=False)).ok
+    moves = [c.args[1] for c in s.node.call_driver.call_args_list if c.args[0] is s.node.axes]
+    assert len(moves) == 1 and list(moves[0].pos) == list(HOME_JOINTS)
+    assert (moves[0].vel, moves[0].acc) == (HOME_VEL, HOME_ACC)
+    s.node.move_home.assert_called_once()           # verify at home
+
+
+def test_no_joint_move_when_already_home():
+    s = server(z=200., joints=HOME_JOINTS)
+    s.node.real = True
+    assert s.execute(MagicMock(is_cancel_requested=False)).ok
+    assert not [c for c in s.node.call_driver.call_args_list if c.args[0] is s.node.axes]

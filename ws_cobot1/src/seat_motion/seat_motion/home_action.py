@@ -13,7 +13,7 @@ the server.
    It refuses while the RG2 reports a grip, so a held part is never dropped.
 5. uncertain = False.
 """
-from dsr_msgs2.srv import GetCurrentPosj, GetCurrentPosx, MoveLine
+from dsr_msgs2.srv import GetCurrentPosj, GetCurrentPosx, MoveJoint, MoveLine
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from seat_interfaces.action import Home
@@ -22,8 +22,16 @@ from .motion_server_VR19 import HOME_JOINTS
 
 OPEN_MM = 96               # RG2 open width Load checks
 LIFT_Z_MM = 300.0           # above the sheet (174.7) + pen (55) and the pen post
-LIFT_VEL = [50.0, 20.0]     # mm/s, deg/s
-LIFT_ACC = [50.0, 20.0]
+# Limits stay inside the joint speeds and accelerations of the robot-tested
+# fast Load / Unload (max 58-80 deg/s, 93-169 deg/s^2 per joint, cell_runs
+# 2026-12-17 bags). Joint torque is not recorded (joint_states effort is NaN).
+LIFT_VEL = [150.0, 30.0]    # mm/s, deg/s (was 50, 20): straight up in the air
+LIFT_ACC = [200.0, 40.0]    # (was 50, 20)
+# Joint move to HOME_JOINTS on the robot, instead of the controller's MoveHome
+# (fixed speed, about 7 s from the lift height; J3 peaked at 27 deg/s). Same
+# joint-space path.
+HOME_VEL = 50.0             # deg/s, under the 58 deg/s lowest joint peak above
+HOME_ACC = 90.0             # deg/s^2, under the 93 deg/s^2 lowest joint peak above
 
 
 class HomeServer:
@@ -56,7 +64,11 @@ class HomeServer:
             if handle.is_cancel_requested:
                 raise RuntimeError('홈 이동 취소')
             handle.publish_feedback(Home.Feedback(stage='move'))
-            n.move_home()                   # ends with verify_home()
+            if getattr(n, 'real', False) and not self.at_home():
+                n.call_driver(n.axes, MoveJoint.Request(
+                    pos=list(HOME_JOINTS), mode=0, vel=HOME_VEL, acc=HOME_ACC,
+                    radius=0., sync_type=0))
+            n.move_home()                   # at home now: only verify_home()
             unload = getattr(n, 'unload', None)     # real only: direct RG2 connection
             if unload is not None:
                 unload.gripper.move(OPEN_MM, initial=True)

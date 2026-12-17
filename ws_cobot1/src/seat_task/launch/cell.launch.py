@@ -44,6 +44,9 @@ QUIET = {'print_result': False}
 # Faster inspection moves that leave the pressing stroke as measured
 # (seat_scan.yaml values in brackets). The stroke speed is the probe_speed
 # argument: the grading limits were set at 2.5 mm/s.
+# Checked against the 2026-12-17 bags: at 100 mm/s, 65 mm/s^2 the scan peaked at
+# 21 deg/s and 35 deg/s^2 (J3); x2 speed and x3 acceleration stay under the
+# robot-tested fast Load / Unload peaks (58-80 deg/s, 93-169 deg/s^2).
 FAST = {
     'travel_velocity_mm_s': 200.0,       # [100] between points, in the air
     'travel_acceleration_mm_s2': 200.0,  # [65]
