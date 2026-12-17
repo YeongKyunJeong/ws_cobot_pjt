@@ -37,9 +37,9 @@ def test_failed_home_stops_with_error():
     assert c._home_first                           # tried again on the next start
 
 
-def test_each_action_has_its_own_timeout():
-    """Load took over 180 s on the robot: the slow actions get longer limits."""
+def test_no_time_limit_on_actions():
+    """Motion is slow (not tuned yet): an action may run as long as it needs."""
     import inspect as ins
-    src = ins.getsource(TaskManager.__init__)
-    for name in ('load', 'unload', 'inspect', 'mark', 'home'):
-        assert f"('{name}'," in src
+    assert '_timeout_s' not in ins.getsource(TaskManager.__init__)
+    src = ins.getsource(TaskManager._run_action)
+    assert 'get_result_async())' in src and '시간 초과' not in src

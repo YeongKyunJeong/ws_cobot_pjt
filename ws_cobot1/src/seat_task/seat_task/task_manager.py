@@ -89,11 +89,6 @@ class TaskManager(Node):
         self.next_item_id = p('first_item_id', 1).value
         self.load_retries = p('load_retries', 2).value
         self.unload_retries = p('unload_retries', 2).value
-        self.action_timeout = p('action_timeout_s', 180.0).value   # any other action
-        # Safety limits only: the robot moves slowly on purpose (load took > 180 s).
-        self.timeouts = {name: p(f'{name}_timeout_s', sec).value for name, sec in (
-            ('load', 600.0), ('unload', 600.0), ('inspect', 3600.0),
-            ('mark', 1200.0), ('home', 300.0))}
         self.server_wait = p('server_wait_s', 5.0).value
 
         cb = ReentrantCallbackGroup()
@@ -338,18 +333,11 @@ class TaskManager(Node):
             raise StepFailed(f'{name}: goal 거절')
         self._goals.append(gh)
         try:
-            limit = self.timeouts.get(name, self.action_timeout)
-            res = self._wait(gh.get_result_async(), limit)
+            # No time limit: motion is not tuned for speed yet. Stop with pause / E-stop.
+            res = self._wait(gh.get_result_async())
         except Interrupted:
             gh.cancel_goal_async()
             raise
-        except TimeoutError:
-            gh.cancel_goal_async()
-            try:     # let the server stop first, or the next goal finds it busy
-                self._wait(gh.get_result_async(), 30.0)
-            except TimeoutError:
-                pass
-            raise StepFailed(f'{name}: 시간 초과 ({limit:.0f}s)')
         finally:
             if gh in self._goals:
                 self._goals.remove(gh)
