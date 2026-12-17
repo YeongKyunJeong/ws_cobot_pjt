@@ -16,7 +16,7 @@ from .point_data import MeasurePoint, new_point, to_live_point, to_measure_point
 from .results import write_results
 from .stiffness import analyze_scan
 
-LIVE_HZ = 10.0      # /inspection/live: samples of the stroke in progress, per point
+LIVE_HZ = 25.0      # /inspection/live: samples of the stroke in progress (HMI graphs)
 
 
 def measurement_points(settings, item_id=None):
