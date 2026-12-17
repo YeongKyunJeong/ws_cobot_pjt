@@ -17,8 +17,8 @@ uint8   grade
 uint8   defect_type     # 대표 결함 (2곳이면 큰 쪽). 나머지는 marks에
 float32 defect_x_mm     # 로봇 베이스 좌표 mm
 float32 defect_y_mm
-float32 defect_d_mm     # 등가 지름 (보정식 적용 후)
-float32 defect_depth_mm # 덮개층 두께
+float32 defect_d_mm     # 지금은 NaN (지름을 재지 않음)
+float32 defect_depth_mm # 지금은 NaN
 uint8   defect_side
 float32[27] thickness_map   # mm, 점 번호 1~27 순서
 float32[27] stiffness_map   # 그룹 중앙값 대비 %, + = 단단함

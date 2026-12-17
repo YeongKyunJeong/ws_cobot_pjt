@@ -1,4 +1,4 @@
-# 7~9단계: 펜 집기 → 기호 그리기 → 펜 반납. 홈에서 시작해 홈에서 끝난다. motion_server (marking.py).
+# 7~9단계: 펜 집기 → 기호 그리기 → 펜 반납. 홈에서 시작해 홈에서 끝난다. mark_server (marking.py).
 uint32 item_id          #
 Mark[] marks
 ---
