@@ -157,6 +157,18 @@ def test_curve_message():
     assert list(msg.curve_disp_mm) == [0., 2.] and list(msg.curve_f_n) == [2., 6.]
 
 
+def test_stiffness_pct_message():
+    point = new_point([335., 0., 174.7], item_id=2, kind=MeasurePoint.CHECK9, zone=1)
+    point.update(status='OK', ok=True, contact_z_mm=60., depth_mm=2., force_n=6.)
+    assert isnan(to_measure_point(point).stiffness_pct)        # not known yet: NaN, not 0
+    point['physical_loss_pct'] = {'late_k': 12.5}                   # 12.5 % softer
+    assert to_measure_point(point).stiffness_pct == -12.5
+    point['physical_loss_pct'] = {'late_k': None}
+    assert isnan(to_measure_point(point).stiffness_pct)
+    point['relative_stiffness_pct'] = 8.0                           # indenter reference
+    assert to_measure_point(point).stiffness_pct == 8.0
+
+
 @pytest.mark.parametrize('complete', [True, False])
 def test_standalone_outputs(tmp_path, monkeypatch, complete):
     settings = config(output_dir=str(tmp_path))

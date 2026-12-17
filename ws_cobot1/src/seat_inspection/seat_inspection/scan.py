@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 
-from .bands import analyze_bands, validate_bands
+from .bands import analyze_bands, score_extra, validate_bands
 from .check9 import run_check9
 from .dsr_driver import DsrDriver
 from .measurement import ForceLimitError, measure_force_test, measure_point
@@ -150,10 +150,23 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None):
             if uncalibrated:
                 node.get_logger().warning('board_z_mm unset: contact_z_mm will be NaN')
 
+        def scored(point):
+            # CHECK9 points are published before run_check9 scores them; score a copy
+            # against the PRESS27 reference so stiffness_pct is known. PRESS27 points
+            # stay NaN: the reference needs all 27.
+            analysis = result.get('analysis') or {}
+            if (point['kind'] != MeasurePoint.CHECK9 or not point['ok']
+                    or analysis.get('method') != 'bands' or 'physical_loss_pct' in point):
+                return point
+            try:
+                return {**point, **score_extra(point, analysis['reference'], settings)}
+            except (KeyError, ValueError):
+                return point
+
         def log_point(point):
             if publisher is not None:
                 try:
-                    publisher.publish(to_measure_point(point, uncalibrated=uncalibrated))
+                    publisher.publish(to_measure_point(scored(point), uncalibrated=uncalibrated))
                 except (ValueError, RuntimeError, AssertionError) as exc:
                     node.get_logger().error(f'/inspection/point publish failed: {exc}')
             label = (f"CHECK9 #{point['parent_idx']} {point['phase']} "

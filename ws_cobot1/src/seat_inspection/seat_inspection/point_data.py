@@ -15,6 +15,18 @@ def new_point(pose, *, item_id, kind, point_idx=-1, zone=0):
     }
 
 
+def stiffness_pct(point):
+    """Stiffness %, + = harder. NaN until the reference is known, never 0."""
+    # Gripper scan: the 7-22 N band stiffness loss against the same-sheet group
+    # median (physical_loss_pct['late_k'], + = softer), sign flipped.
+    # Indenter scan: relative_stiffness_pct against the good-sheet reference.
+    value = point.get('relative_stiffness_pct')
+    if value is None:
+        loss = (point.get('physical_loss_pct') or {}).get('late_k')
+        value = None if loss is None else -loss
+    return float(value) if value is not None and isfinite(value) else float('nan')
+
+
 def to_measure_point(point, *, uncalibrated=False):
     """Convert a completed attempt. Missing thickness must never appear as valid zero."""
     msg = MeasurePoint()
@@ -37,6 +49,7 @@ def to_measure_point(point, *, uncalibrated=False):
         if value is None or not isfinite(value):
             raise ValueError(f'Missing or invalid {key}. Check board_z_mm and measurement.')
         setattr(msg, key, float(value))
+    msg.stiffness_pct = stiffness_pct(point)
     if msg.kind == MeasurePoint.CURVE and msg.ok:
         samples = point['samples']
         if not samples:
