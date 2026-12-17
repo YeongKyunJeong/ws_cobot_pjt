@@ -87,9 +87,10 @@ def generate_launch_description():
                                           'trial on the robot; false = previous speeds)'),
         # 4.0 on the 12-17 test sheet: same 30 mm void found, PRESS27 scores
         # matched the 2.5 mm/s runs (r 0.71), 14.7 s a point instead of 22.5,
-        # peak force 25.4 N (limit 30). 8.0 aims at a cycle under 10 min
-        # (about 9 s a point instead of 14.7): not yet checked on the robot.
-        DeclareLaunchArgument('probe_speed', default_value='8.0',
+        # peak force 25.4 N (limit 30). At 8.0 (12-17 16:08) the scores no
+        # longer matched any slower run (r -0.02 to 0.20) and both voids were
+        # missed, so back to 4.0, the fastest speed checked so far.
+        DeclareLaunchArgument('probe_speed', default_value='4.0',
                               description='inspection stroke mm/s (grading limits set at 2.5)'),
         DeclareLaunchArgument('speed', default_value='100',
                               description='start speed % (task_manager)'),
