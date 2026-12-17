@@ -147,4 +147,4 @@ def test_fast_unload_profile(slot):
         assert all(a > b for a, b in zip(fast, before))
         assert unload_limits(step, .5, True) == tuple(x / 2 for x in fast)
     assert [unload_limits(s, 1., True)[0] for s in moves] == [
-        55, 55, 26, 50, 50, 70, 50, 50, 55, 70, 60]
+        80, 80, 26, 80, 80, 80, 80, 80, 80, 80, 80]

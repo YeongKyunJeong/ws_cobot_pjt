@@ -38,5 +38,5 @@ def test_fast_load_covers_both_slots_and_scales():
             assert vr.load_limits(label, speed, .5, fast=True) == tuple(x / 2 for x in fast)
         assert keys == set(vr.FAST_LOAD)
         assert speeds == [
-            60, 50, 75, 70, 50, 200, 55, 50, 50, 6, 50, 65, 65,
-            65, 50, 50, 85, 150, 65, 50, 50, 85]
+            80, 80, 80, 80, 80, 200, 80, 80, 80, 80, 80, 80, 80,
+            80, 80, 80, 120, 150, 80, 80, 80, 85]
