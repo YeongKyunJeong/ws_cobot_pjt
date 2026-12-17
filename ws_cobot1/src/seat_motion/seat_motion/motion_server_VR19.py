@@ -101,6 +101,32 @@ LIFT_MM = 70.0
 PICK_FLOOR_DEG = 30.0
 SHIFT_STEP = 'MoveJX 쿠션 이송 (BASE Y +100 mm, Z +30 mm)'
 
+# Opt-in Load profile. Joint commands use degrees, Cartesian commands use mm.
+# Keep angular limits, contact moves, gripper timing and home unchanged.
+LOAD_TRANSFER = {
+    '픽 상공': (48., 30.),
+    '수직 인양 (+Z 70 mm)': (40., 75.),
+    TILT_PREFIX: (50., 75.),
+    SHIFT_STEP: (12., 25.),
+    CARRY: (160., 90.),
+    GUIDE_HIGH: (20., 30.),
+    UNWIND: (36., 50.),
+    ALIGN_ENTRY: (48., 45.),
+    '1차 이탈': (45., 90.),
+    '2차 상공': (100., 90.),
+    '2차 이탈': (45., 90.),
+}
+
+
+def load_limits(label, speed, scale, optimized):
+    key = TILT_PREFIX if label.startswith(TILT_PREFIX) else label
+    default_acc = 10. if label in ('픽 상공', SHIFT_STEP) else 30.
+    limits = JOINT_PROFILE.get(label, (speed, default_acc))
+    if optimized:
+        limits = LOAD_TRANSFER.get(key, limits)
+    return limits[0] * scale, limits[1] * scale
+
+
 
 # 기존 경로는 BASE에서 본 플랜지 자세다 (mm, ZYZ deg).
 PICK_JOINTS = (-55.53, 25.81, 46.58, -1.36, 105.89, 123.6)
@@ -349,6 +375,8 @@ class MotionServer(Node):
         prefix = '/dsr01/dsr_controller2/'
         self.system = self.create_client(GetRobotSystem, prefix + 'system/get_robot_system')
         self.joint = self.create_client(MoveJointx, prefix + 'motion/move_jointx')
+        self.optimize_load = self.declare_parameter('optimize_load', False).value
+        self.get_logger().info(f'Load 이송 최적화={self.optimize_load}')
         self.real = self.declare_parameter('real', False).value
         self.rg_ip = self.declare_parameter('rg2_ip', '').value
         self.unit = self.declare_parameter('rg2_unit', 65).value
@@ -559,11 +587,13 @@ class MotionServer(Node):
                 flags, width = gripper.status()
                 if flags & 3 or abs(width-OPEN) > 2:
                     raise RuntimeError('이탈 전 RG2 개방 미확인')
+            velocity, acceleration = load_limits(
+                label, speed, scale, self.optimize_load)
             if label.startswith(TILT_PREFIX):
                 self.get_logger().info(f'연속 기울임 MoveSX {len(tilt_points)}점')
                 self.call_driver(self.spline, MoveSplineTask.Request(
                     pos=tilt_points, pos_cnt=len(tilt_points), ref=0, mode=0,
-                    vel=[float(speed)*scale, 10.0*scale], acc=[30.0*scale, 20.0*scale], opt=0, sync_type=0))
+                    vel=[velocity, 10.0*scale], acc=[acceleration, 20.0*scale], opt=0, sync_type=0))
                 tilt_points = []
             elif label in JOINT_STEPS:
                 expected, goal = self.transitions[label]
@@ -571,7 +601,6 @@ class MotionServer(Node):
                 check_joint_step(label, current, goal)
                 if max(abs(a-b) for a,b in zip(current, expected)) > 3.:
                     raise RuntimeError(f'{label} 시작 관절각 또는 회전 방향 불일치')
-                velocity, acceleration = (x*scale for x in JOINT_PROFILE[label])
                 self.get_logger().info(
                     f'{label} MoveJ {velocity:g} deg/s, {acceleration:g} deg/s², '
                     f'J5={goal[4]:.3f}도')
@@ -579,10 +608,10 @@ class MotionServer(Node):
                     pos=list(goal), mode=0, vel=velocity, acc=acceleration, radius=0., sync_type=0))
             elif label in ('픽 상공', SHIFT_STEP):
                 self.call_driver(self.joint, MoveJointx.Request(
-                    pos=list(target), sol=SOLUTION, ref=0, vel=float(speed)*scale, acc=10.*scale))
+                    pos=list(target), sol=SOLUTION, ref=0, vel=velocity, acc=acceleration))
             else:
                 self.call_driver(self.line, MoveLine.Request(
-                    pos=list(target), ref=0, vel=[float(speed)*scale, 10.0*scale], acc=[30.0*scale, 20.0*scale]))
+                    pos=list(target), ref=0, vel=[velocity, 10.0*scale], acc=[acceleration, 20.0*scale]))
             self.verify_pose(label, target)
             if label in (*JOINT_STEPS, CARRY):
                 actual = self.call_driver(self.joints, GetCurrentPosj.Request()).pos

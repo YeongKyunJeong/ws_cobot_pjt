@@ -49,6 +49,7 @@ class LoadServer:
                 if stage:
                     report(stage)
 
+            load_start = monotonic()
             report('slot_check')
             # State is published at 5 Hz, the goal may arrive first.
             deadline = monotonic() + 1.5
@@ -83,6 +84,9 @@ class LoadServer:
             report('home')
             n.move_home()
             n.unload.running(handle)
+            n.get_logger().info(
+                f'Load 완료 slot={handle.request.slot} UI={scale:.0%} '
+                f'소요={monotonic() - load_start:.2f}초')
             handle.succeed()
             result.code = Load.Result.OK
             result.message = '정렬 및 홈 복귀 완료'
