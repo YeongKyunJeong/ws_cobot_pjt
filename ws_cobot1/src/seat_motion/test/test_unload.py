@@ -6,7 +6,7 @@ from rclpy.action import GoalResponse
 from seat_interfaces.action import Unload
 from seat_interfaces.msg import CellState, InspectionResult
 
-from seat_motion.unload.path import POINTS, pass_plan
+from seat_motion.unload.path import pass_plan, POINTS, SLOT_OF_GRADE
 from seat_motion.unload.server import UnloadServer, continuous_j6, verify_joints
 from seat_motion.motion_server_VR19 import HOME_JOINTS, check_joint_step
 
@@ -33,8 +33,9 @@ def server():
 
 
 def test_grades(server):
-    for grade in (1, 2, 3, 255):
-        assert server.goal(Unload.Goal(grade=grade)) == GoalResponse.REJECT
+    for grade in (1, 2, 3):
+        assert server.goal(Unload.Goal(grade=grade)) == GoalResponse.ACCEPT
+    assert server.goal(Unload.Goal(grade=255)) == GoalResponse.REJECT
     goal = Unload.Goal(grade=InspectionResult.PASS)
     assert server.goal(goal) == GoalResponse.ACCEPT
     server.node.uncertain = True
@@ -111,3 +112,24 @@ def test_open_during_push():
     grasp = next(i for i, s in enumerate(steps) if s.target == POINTS['grasp'][0])
     assert all(s.command != 'width' for s in steps[1:grasp+1])
     assert steps[grasp+1].target == 15.
+
+
+def test_sort_slots():
+    place = {slot: [s.target for s in pass_plan(slot) if s.reference == 'pass'][0]
+             for slot in (1, 2, 3)}
+    assert place[1] == POINTS['pass'][0]
+    for slot, dx in ((2, -250.), (3, -500.)):
+        assert place[slot][0] == pytest.approx(place[1][0] + dx)
+        assert place[slot][1:] == place[1][1:]
+    assert SLOT_OF_GRADE == {InspectionResult.PASS: 1, InspectionResult.REWORK: 2,
+                             InspectionResult.FAIL: 3, InspectionResult.MANUAL: 3}
+
+
+@patch('seat_motion.unload.server.validate',
+       return_value={s: (2, HOME_JOINTS, HOME_JOINTS) for s in pass_plan(3)})
+def test_fail_goes_to_slot_3(validate, server):
+    handle = MagicMock(request=Unload.Goal(item_id=1, grade=InspectionResult.FAIL),
+                       is_cancel_requested=False)
+    result = server.execute(handle)
+    assert result.ok and result.sort_slot == 3
+    assert validate.call_args.args[1] == 3

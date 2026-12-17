@@ -1,6 +1,8 @@
 """BASE poses at the active GripperDA_v1 TCP. Units are mm and degrees."""
 from typing import NamedTuple
 
+from seat_interfaces.msg import InspectionResult as R
+
 
 class Step(NamedTuple):
     stage: str
@@ -28,11 +30,17 @@ POINTS = {
 }
 
 
-def shift(p, y=0., z=0.):
-    return (p[0], p[1]+y, p[2]+z, *p[3:])
+# Sort slot by grade (Unload.action): 1 PASS, 2 REWORK, 3 FAIL and MANUAL.
+SLOT_OF_GRADE = {R.PASS: 1, R.REWORK: 2, R.FAIL: 3, R.MANUAL: 3}
+# REWORK / FAIL place = the PASS place moved along BASE -X (same height and tool angle).
+SLOT_DX_MM = {1: 0., 2: -250., 3: -500.}
 
 
-def pass_plan():
+def shift(p, y=0., z=0., x=0.):
+    return (p[0]+x, p[1]+y, p[2]+z, *p[3:])
+
+
+def pass_plan(slot=1):
     start = POINTS['push'][0]
     end = POINTS['push_end'][0]
     retreat = shift(end, y=30.)
@@ -51,7 +59,7 @@ def pass_plan():
         Step('grasp', 'width', 15.),
         Step('grasp', 'jx', POINTS['lift'][0], 'lift'),
         Step('place', 'jx', POINTS['transfer'][0], 'transfer'),
-        Step('place', 'jx', POINTS['pass'][0], 'pass'),
+        Step('place', 'jx', shift(POINTS['pass'][0], x=SLOT_DX_MM[slot]), 'pass'),
         Step('place', 'width', 96.),
         Step('place', 'home', ()),
     ]

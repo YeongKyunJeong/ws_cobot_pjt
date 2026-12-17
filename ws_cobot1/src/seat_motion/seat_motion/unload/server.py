@@ -1,4 +1,4 @@
-"""PASS-only Unload action hosted by the existing motion server."""
+"""Unload action hosted by the existing motion server: slot 1/2/3 by grade."""
 import math
 import socket
 from time import monotonic
@@ -9,11 +9,11 @@ from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.qos import qos_profile_sensor_data
 from seat_interfaces.action import Unload
-from seat_interfaces.msg import CellState, InspectionResult
+from seat_interfaces.msg import CellState
 from std_srvs.srv import Trigger
 
 from ..motion_server_VR19 import HOME_JOINTS, RG2, check_joint_step, pose_error
-from .path import POINTS, pass_plan
+from .path import pass_plan, POINTS, SLOT_OF_GRADE
 
 
 def match(label, actual, expected):
@@ -36,7 +36,7 @@ def continuous_j6(previous, q):
     return (*q[:5], previous[5] + math.remainder(q[5] - previous[5], 360.))
 
 
-def validate(node):
+def validate(node, slot=1):
     node.check_mode()
     node.verify_task_tcp('GripperDA_v1')
     solutions = {}
@@ -46,7 +46,7 @@ def validate(node):
             node.solution, GetSolutionSpace.Request(pos=list(joints))).sol_space
     moves = {}
     previous = HOME_JOINTS
-    for step in pass_plan():
+    for step in pass_plan(slot):
         if not step.reference:
             continue
         sol = solutions[step.reference]
@@ -98,8 +98,8 @@ class UnloadServer:
 
     def goal(self, request):
         if (self.node.uncertain or self.node.busy.locked()
-                or request.grade != InspectionResult.PASS):
-            self.node.get_logger().warning('배출 거부: PASS, 로봇 상태 확인')
+                or request.grade not in SLOT_OF_GRADE):
+            self.node.get_logger().warning('배출 거부: 등급, 로봇 상태 확인')
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
 
@@ -137,29 +137,30 @@ class UnloadServer:
             return result
         started = False
         try:
-            if n.uncertain or handle.request.grade != InspectionResult.PASS:
+            if n.uncertain or handle.request.grade not in SLOT_OF_GRADE:
                 raise RuntimeError('배출 불가')
+            slot = SLOT_OF_GRADE[handle.request.grade]
             with n.cycle_lock:
                 n.cancel_requested.clear()
                 n.cycle_active = True
             scale = self.running(handle)
-            solutions = validate(n)
+            solutions = validate(n, slot)
             n.verify_home()
             stage = None
-            for step in pass_plan():
+            for step in pass_plan(slot):
                 if n.call_driver(n.state, GetRobotState.Request()).robot_state != 1:
                     raise RuntimeError('로봇 대기 상태 확인 필요')
                 self.running(handle)
                 if stage != step.stage:
                     stage = step.stage
-                    n.get_logger().info(f'정상 배출 {stage}')
+                    n.get_logger().info(f'배출 칸 {slot} {stage}')
                     handle.publish_feedback(Unload.Feedback(stage=stage))
                 started = True
                 self.perform(step, solutions, scale)
             self.running(handle)
             handle.succeed()
             result.ok = True
-            result.sort_slot = 1
+            result.sort_slot = slot
         except Exception as exc:
             if started:
                 n.uncertain = True
