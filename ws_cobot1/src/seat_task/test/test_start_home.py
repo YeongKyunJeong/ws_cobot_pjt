@@ -53,6 +53,18 @@ def test_resume_homes_after_a_cut_motion_but_not_after_mark():
         c._state, c._homing, c._home_first = CellState.PAUSED, False, False
         c._worker_idle = threading.Event()
         c._worker_idle.set()
-        c._sheet = SimpleNamespace(phase=phase)
+        c._sheet = SimpleNamespace(phase=phase, stage='', slot=1)
         TaskManager._on_resume(c, Trigger.Request(), Trigger.Response())
         assert c._state == CellState.RUNNING and c._home_first is home, phase
+
+
+def test_resume_refused_while_the_sheet_is_held_or_already_on_the_bed():
+    from types import SimpleNamespace
+    from seat_task.task_manager import resume_blocked
+    cases = [('load', 'pick', ''), ('load', 'carry', '들고'), ('load', 'place', '들고'),
+             ('load', 'align', '검사대 위'), ('load', 'home', '검사대 위'),
+             ('inspect', '', ''), ('unload', 'push', ''), ('unload', 'place', '들고')]
+    for phase, stage, word in cases:
+        why = resume_blocked(SimpleNamespace(phase=phase, stage=stage, slot=2))
+        assert (word in why and why) if word else why == '', (phase, stage, why)
+    assert resume_blocked(None) == ''

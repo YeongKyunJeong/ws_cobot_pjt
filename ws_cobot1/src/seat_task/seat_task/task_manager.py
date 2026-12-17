@@ -43,6 +43,23 @@ from seat_task.steps import (INSPECT_STAGE_STEP, LOAD_STAGE_STEP, ON_BED_STAGES,
                              STEP_NAMES, UNLOAD_STAGE_STEP)
 from std_srvs.srv import Trigger
 
+
+def resume_blocked(sheet):
+    """Why resume cannot go on from where the pause cut the sheet ('' = it can)."""
+    if sheet is None:
+        return ''
+    if sheet.phase == 'load' and sheet.stage in ('carry', 'place'):
+        return (f'재개 불가: 로봇이 시트를 들고 있어요. 시트를 받친 채 RG2를 열어 빼고 '
+                f'투입대 {sheet.slot}번 칸에 둔 뒤 리셋하세요.')
+    if sheet.phase == 'load' and sheet.stage in ('align', 'home'):
+        return (f'재개 불가: 시트가 이미 검사대 위에 있어요. 시트를 투입대 {sheet.slot}번 칸에 '
+                '돌려놓고 리셋한 뒤 시작하세요.')
+    if sheet.phase == 'unload' and sheet.stage == 'place':
+        return ('재개 불가: 로봇이 시트를 들고 있어요. 시트를 받친 채 RG2를 열어 빼고 '
+                '등급 칸(1 합격 · 2 재작업 · 3 불합격/수작업)에 둔 뒤 리셋하세요.')
+    return ''
+
+
 # Phases after which resume sends the robot home before going on
 RESUME_HOME_PHASES = ('load', 'inspect', 'unload')
 
@@ -81,6 +98,7 @@ class Sheet:
         self.sort_slot = 0
         self.detail = ''
         self.phase = 'load'
+        self.stage = ''           # last Load / Unload feedback stage (for resume)
 
 
 class TaskManager(Node):
@@ -178,6 +196,9 @@ class TaskManager(Node):
             # overwrite it (a finished reset would otherwise start a new sheet).
             if self._state != CellState.PAUSED or self._homing:
                 return self._answer(res, False, 'resume: 기다리는 동안 상태가 바뀜, 재개 안 함')
+            why = resume_blocked(self._sheet)
+            if why:
+                return self._answer(res, False, why)
             self._speed = self._speed_set
             self._interrupt = None
             # A Load / Unload cut off mid-motion leaves motion_server 'uncertain'
@@ -455,10 +476,12 @@ class TaskManager(Node):
         def fb(msg):
             stage = msg.feedback.stage
             last_stage['v'] = stage
+            s.stage = stage
             if stage in LOAD_STAGE_STEP:
                 self._set_step(LOAD_STAGE_STEP[stage])
 
         goal = Load.Goal(item_id=s.item_id, slot=s.slot)
+        s.stage = ''
         self._publish_state()     # Load checks /cell/state's slot: send the new one first
         for attempt in range(self.load_retries + 1):
             self._set_step(1)
@@ -537,10 +560,12 @@ class TaskManager(Node):
     def _phase_unload(self, s):
         def fb(msg):
             stage = msg.feedback.stage
+            s.stage = stage
             if stage in UNLOAD_STAGE_STEP:
                 self._set_step(UNLOAD_STAGE_STEP[stage])
 
         goal = Unload.Goal(item_id=s.item_id, grade=s.grade)
+        s.stage = ''
         last = ''
         for attempt in range(self.unload_retries + 1):
             self._set_step(10)

@@ -23,6 +23,7 @@ from .constants import (
 )
 from .convert import joint_order, joint_torques
 from .drawing import is_flagged, render_heatmap
+from .guide import guide
 from .widgets import (
     dot_icon, GradeTile, label, Lamp, panel, ResultView, SheetCanvas, StageBar, StepBar,
 )
@@ -352,6 +353,12 @@ class MainPage(QWidget):
         self.pause_btn.clicked.connect(self._pause_or_resume)
         self.reset_btn.clicked.connect(self._reset)
         self.estop_btn.clicked.connect(self._estop)
+        # 일시정지 · 오류 · 비상정지 때 작업자가 할 일 (guide.py)
+        self.guide = QLabel()
+        self.guide.setWordWrap(True)
+        self.guide.setTextFormat(Qt.RichText)
+        self.guide.hide()
+        lay.addWidget(self.guide)
         lay.addLayout(grid)
         self.feedback = label('', 12, BAR_MUTED)
         self.feedback.setMinimumWidth(10)
@@ -539,7 +546,9 @@ class MainPage(QWidget):
 
     def _pause_or_resume(self):
         if self.cell['state'] == PAUSED:
-            self._call('재개', self.backend.resume)
+            if not self._call('재개', self.backend.resume):
+                # 예: 로봇이 시트를 들고 있음 · 시트가 이미 검사대 위 (task_manager가 이유를 줌)
+                QMessageBox.warning(self, '재개할 수 없어요', self.feedback.text())
         else:
             self._call('일시정지', self.backend.pause)
 
@@ -560,7 +569,7 @@ class MainPage(QWidget):
 
     def _reset(self):
         answer = QMessageBox.question(
-            self, '리셋', '리셋할까요?\n시트는 투입대 그 칸에, 펜과 압자는 거치대에 놓았는지 확인하세요.\n'
+            self, '리셋', '리셋할까요?\n시트는 투입대 그 칸(또는 등급 칸)에, 펜은 펜꽂이에 놓았는지 확인하세요.\n'
             '알람을 지우고 홈으로 간 뒤 대기하고, 시작하면 그 시트를 1단계부터 다시 '
             '검사합니다.')
         if answer == QMessageBox.Yes and self._call('리셋', self.backend.reset):
@@ -850,6 +859,7 @@ class MainPage(QWidget):
                 self._apply_buttons()
                 self._set_tab(1)
         self._refresh_alarms()
+        self._refresh_guide()
 
     def on_sheet_cleared(self, item):
         rec = self.records.get(item)
@@ -918,8 +928,25 @@ class MainPage(QWidget):
         tip = '리셋: 홈으로 가는 중이에요. 끝나면 작업 시작을 누르세요' if homing else ''
         self.pause_btn.setToolTip(tip)
         self.reset_btn.setToolTip(tip)
+        self._refresh_guide()
         self.logout_btn.setEnabled(st == READY)
         self.logout_btn.setToolTip('' if st == READY else '로봇 작동 중에는 로그아웃할 수 없습니다')
+
+    def _refresh_guide(self):
+        s = self.cell
+        open_ = [a for a in self.alarms if not a['resolved']]
+        alarm = open_[-1]['message'] if open_ else ''
+        g = guide(s['state'], s.get('step') or 0, s.get('slot') or 0, alarm)
+        self.guide.setVisible(g is not None)
+        if g is None:
+            return
+        title, text = g
+        color = AMBER if s['state'] == PAUSED else RED
+        body = text.replace('\n', '<br>')
+        self.guide.setText(f'<b style="color:{color}">{title}</b><br>'
+                           f'<span style="color:{TEXT}">{body}</span>')
+        self.guide.setStyleSheet(f'background:white;border:2px solid {color};border-radius:8px;'
+                                 'padding:8px 12px;font-size:14px;')
 
     def _refresh_link(self):
         if self.link_ok:
