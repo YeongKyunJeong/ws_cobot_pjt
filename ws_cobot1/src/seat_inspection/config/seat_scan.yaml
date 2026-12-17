@@ -20,32 +20,60 @@
     spacing_x_mm: 60.0
     spacing_y_mm: 48.0
     sheet_side_mm: 300.0
-    check9_step_mm: 20.0
+    check9_step_mm: 20.0  # Legacy calibrated indenter scans only
+    gripper_check9: true
+    check9_step_x_mm: 30.0
+    check9_step_y_mm: 24.0
+    gripper_footprint_x_mm: 30.0
+    gripper_footprint_y_mm: 20.0
+    check9_merge_mm: 35.0
+    check9_overlap_mm: 60.0
+    # Blind mode selects all PRESS27 suspects. Targeted mode still scans PRESS27 first.
+    check9_targeted: false
+    check9_targets: [6, 21]
+    band_forces_n: [1.0, 3.0, 7.0, 15.0, 22.0]
+    # Physical v1, calibrated on 7af85f4b92744b7b87896b917eac4299 only.
+    # Order: K7-22, W5, W15, slope(10-15) minus slope(0-5).
+    # Percent loss vs same-sheet group median. Scales = 1.4826 * MAD.
+    inner_scale_pct: [1.75383, 1.78671, 3.22986, 9.94942]
+    edge_scale_pct: [3.38061, 2.67703, 3.08764, 13.97660]
+    inner_normal_max_pct: [2.71748, 4.65637, 4.64918, 14.00920]
+    edge_normal_max_pct: [16.14534, 4.14552, 9.08709, 46.12856]
+    press_scale_multiplier: 2.0
+    check9_scale_multiplier: 3.0
+    work_depths_mm: [5.0, 10.0, 15.0]
+    slope_grid_mm: 0.1
+    height_deviation_mm: 2.5
+    height_slope_x: 0.005077742976472403
+    sample_bin_mm: 0.25
+    air_z_mm: [169.0, 172.0]
     # Suspect threshold = max(minimum %, MAD multiplier * robust spread %).
     stiffness_min_pct: 10.0
     stiffness_mad_multiplier: 3.0
     thickness_threshold_mm: 2.0
-    descent_depth_mm: 40.0
-    max_force_n: 20.0
+    descent_depth_mm: 65.0  # Total descent from the programmed start Z
+    max_force_n: 20.0  # Transfer, approach and standalone force test
+    probe_max_force_n: 30.0  # PRESS27 / CHECK9 loading and initial unloading
+    probe_rt_topic: /rt_topic/seat_probe
+    probe_rt_timeout_s: 0.2
+    probe_rt_queue_size: 100
     output_dir: '~/Project/Cobot1/ws_cobot_pjt/ws_cobot1/seat_test_results'
 
     # Initial trial settings. Tune after checking the first measurement.
     travel_rotation_deg_s: 60.0
     compliance_transition_s: 0.5
+    probe_start_delay_s: 1.0  # PRESS27 and CHECK9, before the single Fz reading
     travel_velocity_mm_s: 100.0
     travel_acceleration_mm_s2: 65.0
     probe_velocity_mm_s: 2.5
     compliance_stiffness: [3000.0, 3000.0, 1500.0, 200.0, 200.0, 200.0]
     acceleration_mm_s2: 10.0
-    # PRESS27 / CHECK9: unloaded reference after compliance settles.
-    baseline_samples: 5
-    baseline_interval_s: 0.03
-    contact_force_n: 2.0
-    target_force_n: 10.0
+    contact_force_n: 8.0
+    target_force_n: 25.0
     # Path to a 54- or 432-point reference JSON, empty for raw collection.
-    stiffness_reference_file: ''  # Set a valid reference to enable CHECK9 after PRESS27.
+    stiffness_reference_file: ''  # Optional legacy reference for indenter scans.
     # board_z_mm: set the taught BASE Z (mm) with the same TCP for thickness, otherwise NaN on /inspection/point
-    max_compliance_depth_mm: 15.0
+    max_compliance_depth_mm: 30.0  # Additional travel from the 8 N crossing
     depth_range_start_mm: 2.0
     depth_range_end_mm: 5.0
 
@@ -62,13 +90,17 @@
     release_only_limit_n: 15.0  # Standalone opening only, no pickup reference available
     pickup_only: false
     pickup_to_start: false  # stop at point 1 before pressing
-    pickup_scan_return: false  # pick, inspect, release and stop at holder clearance
+    gripper_scan: false  # Close empty RG2, scan directly, finish at last hover
+    gripper_scan_width_mm: 0.0
+    pickup_scan_return: false  # Legacy scan flag also follows use_indenter
+    use_indenter: false  # Only enable with pickup_scan_return to restore holder cycle
     # Initial test limits (mm/s). Final approach starts from a full stop.
     return_descent_mm_s: 100.0
     return_final_mm_s: 80.0
     # Leave untaught parameters commented out. Poses are BASE [x,y,z,a,b,c].
     pickup_home_pose: [367.110535, 6.266704, 214.441925, 171.025436, 179.878403, -8.952692]
-    # Away from home, pickup starts with controller joint motion (user home).
+    pickup_tcp_offset_mm: 208.0  # GripperDA_v1, local flange Z
+    # Pickup requests controller user home once when idle.
     # The Cartesian travel speed does not govern that move.
     # BASE XYZ only. Verify home and active TCP before use. ABC comes from measured home.
     indenter_pose: [471.19, 251.95, 51.42]

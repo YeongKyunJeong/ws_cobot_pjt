@@ -8,15 +8,20 @@ from .parameters import DEFAULTS
 
 
 SCAN_KEYS = """
+    gripper_check9 check9_step_x_mm check9_step_y_mm gripper_footprint_x_mm
+    gripper_footprint_y_mm check9_merge_mm check9_overlap_mm band_forces_n
+    check9_targeted check9_targets inner_scale_pct edge_scale_pct
+    inner_normal_max_pct edge_normal_max_pct press_scale_multiplier check9_scale_multiplier
+    work_depths_mm slope_grid_mm height_deviation_mm height_slope_x sample_bin_mm air_z_mm
     start_pose transfer_z_mm count_x count_y item_id spacing_x_mm spacing_y_mm
     robot_namespace controller_name output_dir descent_depth_mm max_compliance_depth_mm
     contact_force_n target_force_n stiffness_reference_file max_force_n travel_velocity_mm_s
     travel_acceleration_mm_s2 probe_velocity_mm_s acceleration_mm_s2 depth_range_start_mm
     depth_range_end_mm compliance_stiffness service_timeout_s motion_timeout_s
     motion_poll_s standby_poll_s feedback_poll_s
-    baseline_samples baseline_interval_s
     force_test_depth_mm sheet_side_mm check9_step_mm stiffness_min_pct
     stiffness_mad_multiplier thickness_threshold_mm travel_rotation_deg_s compliance_transition_s
+    probe_start_delay_s probe_max_force_n probe_rt_topic probe_rt_timeout_s probe_rt_queue_size
 """.split()
 
 
@@ -27,6 +32,11 @@ def read_settings(node, *, validate_motion=False):
         name: node.declare_parameter(name, DEFAULTS[name]).value
         for name in SCAN_KEYS
     }
+    require_positive(settings, 'probe_rt_timeout_s')
+    if type(settings['probe_rt_queue_size']) is not int or settings['probe_rt_queue_size'] < 2:
+        raise ValueError('Invalid probe_rt_queue_size')
+    if not settings['probe_rt_topic']:
+        raise ValueError('Missing probe_rt_topic')
     # Never activate motion implicitly from the packaged defaults.
     for mode in ('execute', 'force_test'):
         settings[mode] = node.declare_parameter(mode, False).value
@@ -37,12 +47,8 @@ def read_settings(node, *, validate_motion=False):
             raise ValueError(f'{key} must be positive and at most {upper} seconds')
     for name in ('force_test_depth_mm', 'sheet_side_mm', 'check9_step_mm', 'stiffness_min_pct',
                  'stiffness_mad_multiplier', 'thickness_threshold_mm', 'travel_rotation_deg_s',
-                 'compliance_transition_s'):
+                 'compliance_transition_s', 'probe_start_delay_s'):
         require_positive(settings, name)
-    require_positive(settings, 'baseline_interval_s')
-    count = settings['baseline_samples']
-    if type(count) is not int or count < 1:
-        raise ValueError('baseline_samples must be a positive integer')
     if settings['travel_rotation_deg_s'] > 60 or settings['force_test_depth_mm'] > 10:
         raise ValueError('Rotation speed or force test depth exceeds its limit')
     if not 0 <= settings['item_id'] <= 0xffffffff:
@@ -74,10 +80,11 @@ def read_settings(node, *, validate_motion=False):
             require_positive(settings, 'travel_acceleration_mm_s2')
         if settings['force_test']:
             return settings
-        for name in ('max_compliance_depth_mm', 'contact_force_n'):
+        for name in ('max_compliance_depth_mm', 'contact_force_n', 'probe_max_force_n'):
             require_positive(settings, name)
-        if not settings['contact_force_n'] < settings['target_force_n'] < settings['max_force_n']:
-            raise ValueError('Require contact_force_n < target_force_n < max_force_n')
+        if not (settings['contact_force_n'] < settings['target_force_n']
+                < settings['probe_max_force_n']):
+            raise ValueError('Require contact_force_n < target_force_n < probe_max_force_n')
         start = settings['depth_range_start_mm']
         end = settings['depth_range_end_mm']
         if not 0.0 <= start < end <= settings['max_compliance_depth_mm']:

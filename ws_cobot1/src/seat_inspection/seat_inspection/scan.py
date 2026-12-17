@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 
+from .bands import analyze_bands, validate_bands
 from .check9 import run_check9
 from .dsr_driver import DsrDriver
 from .measurement import ForceLimitError, measure_force_test, measure_point
@@ -38,10 +39,19 @@ class Check9Incomplete(Exception):
     """A CHECK9 stroke finished without a valid reading."""
 
 
-def run_scan(driver, settings, points, *, on_point=None, result=None):
+def run_scan(driver, settings, points, *, on_point=None, result=None, log=None):
     """Run one set of points without returning home or writing files."""
     if not settings['execute']:
         raise ValueError('Motion disabled (execute=false)')
+    direct = settings.get('gripper_scan', False)
+    adaptive = direct and settings.get('gripper_check9', False) and not settings['force_test']
+    if adaptive:
+        validate_bands(settings)
+        if (settings['count_x'], settings['count_y']) != (5, 6) or len(points) != 27:
+            raise ValueError('Gripper CHECK9 requires the PRESS27 grid')
+    if direct:
+        for point in points:
+            point['tool'] = MeasurePoint.FINGER
     first = points[0]['target_pose'].copy()
     hovers = []
     if not settings['force_test']:
@@ -78,26 +88,35 @@ def run_scan(driver, settings, points, *, on_point=None, result=None):
         if not press(point, hovers[index] if hovers else None, index > 0):
             return False
 
-    if len(points) == 27 and settings['stiffness_reference_file'] and not settings['force_test']:
+    legacy = not direct and settings['stiffness_reference_file'] and not settings['force_test']
+    if len(points) == 27 and (adaptive or legacy):
         if result is None:
             result = {}
-        analysis = analyze_scan({'settings': settings, 'points': points, 'status': 'COMPLETE'})
+        analyze = analyze_bands if adaptive else analyze_scan
+        analysis = analyze({'settings': settings, 'points': points, 'status': 'COMPLETE'})
         result['analysis'] = analysis
         extra = result['check9_points'] = []
 
-        zones = {p['point_idx']: i for i, p in enumerate(analysis['suspects'][:2], 1)}
+        if log:
+            queue = (analysis['check9_queue'] if adaptive else
+                     [p['point_idx'] for p in analysis['suspects']])
+            log(f"CHECK9 {analysis.get('selection', 'legacy')} priority: {queue}")
 
         def measure(x, y, parent, phase):
             pose = [x, y, *settings['start_pose'][2:]]
             point = new_point(pose, item_id=points[0]['item_id'], kind=MeasurePoint.CHECK9)
-            point.update(parent_idx=parent, phase=phase, zone=zones.get(parent, 0))
+            point.update(parent_idx=parent, phase=phase, zone=parent)
+            if direct:
+                point['tool'] = MeasurePoint.FINGER
             extra.append(point)
             if not press(point, pose, True):
                 raise Check9Incomplete
             return point
 
         try:
-            result['check9_regions'] = run_check9(analysis, measure, settings=settings)
+            result['check9_regions'] = []
+            run_check9(analysis, measure, settings=settings, regions=result['check9_regions'],
+                       log=log)
         except Check9Incomplete:
             return False
     return True
@@ -145,7 +164,8 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None):
                 f"BASE Z={point.get('contact_base_z_mm')}, depth={point.get('depth_mm')}"
             )
 
-        complete = run_scan(driver, settings, points, on_point=log_point, result=result)
+        complete = run_scan(driver, settings, points, on_point=log_point, result=result,
+                            log=node.get_logger().info)
         if not complete:
             result['status'] = 'INCOMPLETE'
             attempted = points + result.get('check9_points', [])
@@ -155,7 +175,7 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None):
         if after_scan is not None:
             last = (result.get('check9_points') or points)[-1]
             after_scan(last['target_pose'].copy())
-        elif not settings['force_test']:
+        elif not settings['force_test'] and not settings.get('gripper_scan'):
             try:
                 driver.return_to_user_home()
             except (Exception, KeyboardInterrupt):

@@ -10,6 +10,7 @@ from seat_motion.gripper import MAX_WIDTH_MM
 from .dsr_driver import pose_matches
 from .measurement import ForceLimitError
 from .parameters import DEFAULTS, value
+from .scan import measurement_points
 
 
 POSES = ('pickup_home_pose', 'indenter_pose')
@@ -29,7 +30,7 @@ def read_pickup_settings(node):
     for name in ('pickup_lift_mm_s', 'seating_press_s', 'release_only_limit_n',
                  'return_descent_mm_s', 'return_final_mm_s', 'holder_clearance_mm',
                  'release_approach_mm', 'grip_settle_timeout_s', 'grip_feedback_wait_s',
-                 'seating_release_timeout_s'):
+                 'seating_release_timeout_s', 'pickup_tcp_offset_mm'):
         params[name] = node.declare_parameter(name, DEFAULTS[name]).value
     for name in POSES + SCALARS:
         kind = Parameter.Type.DOUBLE_ARRAY if name in POSES else Parameter.Type.DOUBLE
@@ -297,31 +298,21 @@ def move_to_inspection(driver, path):
 
 
 def wait_for_pickup_home(driver, settings):
-    """Wait through intermediate idle reports until the controller is ready at home."""
-    taught = settings['pickup_home_pose']
+    """Wait for the controller, without comparing TCP coordinates to the preview pose."""
+    driver.wait_home_motion()
     deadline = monotonic() + settings['motion_timeout_s']
-    ready_count = 0
-    pose = state = status = None
+    state = status = None
     while monotonic() < deadline:
         state = driver.robot_state()
-        if state not in (1, 2, 7):  # STANDBY, MOVING, HOMMING
+        if state not in (1, 2, 7):
             raise RuntimeError(f'Controller not available for homing: state={state}')
         status = driver.request('motion/check_motion').status
         if status not in (0, 1, 2):
             raise RuntimeError(f'Unknown user home motion status: {status}')
         if state == 1 and status == 0:
-            pose = driver.position()
-            if pose_matches(pose, taught):
-                ready_count += 1
-                if ready_count >= 3 and monotonic() < deadline:
-                    return pose
-            else:
-                ready_count = 0
-        else:
-            ready_count = 0
+            return
         sleep(value(settings, 'standby_poll_s'))
-    raise TimeoutError(f'User home not confirmed: state={state}, motion={status}, '
-                       f'last standby pose={pose}, expected={taught}')
+    raise TimeoutError(f'Controller still busy after home: state={state}, motion={status}')
 
 
 def release_at_holder(driver, gripper, settings):
@@ -386,17 +377,36 @@ def recover_at_holder(driver, gripper, settings, log):
         retrace = not at_grip and not pose_matches(current, above)
         if retrace:
             end = settings['start_pose']
-            # Accept the same endpoint and tolerance as the outbound MoveLine.
-            if not pose_matches(current, end):
+
+            grid = measurement_points({**DEFAULTS, **settings})
+            xs, ys = zip(*((p['x_mm'], p['y_mm']) for p in grid))
+            cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+            half = value(settings, 'sheet_side_mm') / 2
+
+            def return_origin(actual):
+                # Recovery over the sheet does not depend on matching a sample point.
+                if (abs(actual[0] - cx) <= half and abs(actual[1] - cy) <= half
+                        and end[2] - 1.0 <= actual[2] <= max(end[2], above[2])
+                        and pose_matches(actual, actual[:3] + end[3:])):
+                    return 'scan area'
                 vector = [end[k] - above[k] for k in range(3)]
                 length2 = sum(v*v for v in vector)
-                along = sum((current[k] - above[k])*vector[k] for k in range(3))
-                if not 0 < along < length2:
-                    raise RuntimeError(
-                        f'Outside holder transfer segment: BASE {current}, start={end}')
-                expected = [above[k] + vector[k]*along/length2 for k in range(3)] + above[3:]
-                if not pose_matches(current, expected):
-                    raise RuntimeError('Outside holder transfer line or orientation')
+                along = sum((actual[k] - above[k])*vector[k] for k in range(3))
+                if 0 < along < length2:
+                    expected = [above[k] + vector[k]*along/length2 for k in range(3)] + above[3:]
+                    if pose_matches(actual, expected):
+                        return 'transfer line'
+                return None
+
+            origin = return_origin(current)
+            if origin is None:
+                sleep(value(settings, 'standby_poll_s'))
+                current = stationary()
+                origin = return_origin(current)
+            if origin is None:
+                raise RuntimeError(f'Outside holder return route after recheck: BASE {current}, '
+                                   f'scan Z={end[2]}, holder clearance={above}')
+            log(f'Return from {origin}')
             log(f'Return with grip closed: BASE {current} -> {above}')
         else:
             current = at_holder()
@@ -408,7 +418,8 @@ def recover_at_holder(driver, gripper, settings, log):
             route += '수직 하강 → '
         route += '거치대에서 그리퍼 개방 → 수직 상승'
         log(route)
-        if not pose_matches(stationary(), current):
+        confirmed = stationary()
+        if not pose_matches(confirmed, current) or (retrace and not return_origin(confirmed)):
             raise RuntimeError('Pose changed before return')
         if retrace:
             if gripper.grip_detected() is False:
@@ -507,13 +518,14 @@ def pick_indenter(driver, gripper, settings, *, stage=None):
         raise RuntimeError('Pickup cannot interrupt an active motion')
     limit = settings['pickup_approach_limit_n']
     try:
-        if state == 1 and not pose_matches(driver.position(), settings['pickup_home_pose']):
+        if state == 1:
             if stage:
                 stage('pickup_home: controller move_home(target=1), joint motion')
             driver.return_to_user_home()
-        # Even at home XYZ the controller may still be completing a joint motion.
-        home = wait_for_pickup_home(driver, settings)
-        # Sample only at confirmed home. This reference belongs to the first linear move.
+        wait_for_pickup_home(driver, settings)
+        if stage:
+            stage('pickup_home: controller motion complete')
+        home = driver.pickup_tcp_pose()
         baseline = median(driver.force_z() for _ in range(3))
         above, pose = pickup_path(settings, home)
         path = transfer_path(settings, home) if transfer else None

@@ -8,11 +8,14 @@ from time import monotonic, sleep
 from dsr_msgs2.srv import (
     CheckMotion,
     GetCurrentPosx,
+    GetCurrentTcp,
+    GetCurrentToolFlangePosx,
     GetRobotState,
     GetToolForce,
     MoveHome,
     MoveLine,
     MoveStop,
+    MoveWait,
     ReleaseComplianceCtrl,
     ReleaseForce,
     SetDesiredForce,
@@ -22,6 +25,7 @@ import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
 
 from .parameters import value
+from .rt_probe import ProbeStream
 
 
 SERVICES = {
@@ -52,16 +56,29 @@ class DsrDriver:
         prefix = '/'.join(part for part in (namespace, controller) if part)
         self.service_prefix = f'/{prefix}/' if prefix else '/'
         services = SERVICES.copy()
-        if settings.get('seating_force_control'):
+        recovery = any(settings.get(k) for k in (
+            'release_and_retreat', 'resume_to_start', 'release_at_holder_only'))
+        direct = settings.get('gripper_scan', False)
+        if (direct or settings.get('pickup_home_pose') is not None) and not recovery:
+            if not direct:
+                services['motion/move_wait'] = MoveWait
+            services['tcp/get_current_tcp'] = GetCurrentTcp
+            services['aux_control/get_current_tool_flange_posx'] = GetCurrentToolFlangePosx
+        if not direct and settings.get('seating_force_control'):
             services['force/set_desired_force'] = SetDesiredForce
             services['force/release_force'] = ReleaseForce
+        scanning = (direct or settings.get('pickup_scan_return')
+                    or 'pickup_home_pose' not in settings)
+        self.probe_stream = (ProbeStream(node, settings)
+                             if scanning and not settings['force_test'] else None)
         self.force_active = False
         self.clients = {
             path: node.create_client(service, self.service_prefix + path,
                                      callback_group=self.client_group)
             for path, service in services.items()
-            if (path != 'motion/move_home' or not settings['force_test'])
-            and (path != 'system/get_robot_state' or settings.get('pickup_home_pose') is not None)
+            if (path != 'motion/move_home' or (not direct and not settings['force_test']))
+            and (path != 'system/get_robot_state' or direct
+                 or settings.get('pickup_home_pose') is not None)
         }
         self.compliance_active = False
 
@@ -71,6 +88,11 @@ class DsrDriver:
         for path, client in self.clients.items():
             if not client.wait_for_service(timeout_sec=self.settings['service_timeout_s']):
                 raise RuntimeError(f'Doosan service unavailable: {self.service_prefix}{path}')
+
+        if self.probe_stream is not None:
+            self.probe_stream.read(fresh=True, timeout=self.settings['service_timeout_s'])
+            self.probe_stream.read()
+            self.node.get_logger().info(f'RT probe ready: {self.probe_stream.topic}')
 
     # 서비스 요청을 전송하고 제한 시간 안에 성공 응답이 왔는지 확인한다.
     def request(self, path, *, timeout_sec=None, **fields):
@@ -113,6 +135,26 @@ class DsrDriver:
         self.node.get_logger().info('Returning to user home')
         self.request('motion/move_home', target=1, timeout_sec=self.settings['motion_timeout_s'])
 
+    def wait_home_motion(self):
+        """Wait for controller motion completion without a Cartesian home target."""
+        self.request('motion/move_wait', timeout_sec=self.settings['motion_timeout_s'])
+
+    def pickup_tcp_pose(self):
+        """Read the departure pose and verify the tool transform independently of home."""
+        tcp = self.position()
+        flange = self.request('aux_control/get_current_tool_flange_posx', ref=0).pos
+        offset = self.settings['pickup_tcp_offset_mm']
+        if not math.isfinite(offset) or offset <= 0:
+            raise ValueError('Invalid pickup_tcp_offset_mm')
+        axes = zyz_axes(flange[3:])
+        expected = [flange[i] + axes[3*i + 2] * offset for i in range(3)] + list(flange[3:])
+        if not pose_matches(tcp, expected):
+            active = self.request('tcp/get_current_tcp').info
+            length = math.dist(flange[:3], tcp[:3])
+            raise RuntimeError(f'Pickup TCP mismatch: active={active!r}, flange to TCP='
+                               f'{length:.2f} mm, expected local Z offset={offset:.2f} mm')
+        return tcp
+
     # BASE 기준 외력의 Z 성분을 뉴턴 단위로 읽는다.
     def force_z(self):
         """Read the base-frame external Z force in newtons."""
@@ -132,31 +174,33 @@ class DsrDriver:
 
     # 현재 위치에 따라 경유점을 정해 첫 측정점 위로 접근한다.
     def move_to_scan_start(self, target, *, grid_hovers=()):
-        """Approach the first point via the configured base-frame transfer height."""
+        """Use a direct approach for RG2 scans and the transfer height for standalone scans."""
         if self.request('motion/check_motion').status != 0:
             raise RuntimeError('The robot is already moving')
         current = self.position()
         if pose_matches(current, target):
             return
 
-        transfer_z = max(current[2], self.settings['transfer_z_mm'])
-        raised = current[:2] + [transfer_z] + current[3:]
-        above_start = target[:2] + [transfer_z]
         waypoints = []
-        directly_above = target[:2] + [current[2]] + target[3:]
-        grid_hover = next((hover for hover in grid_hovers
-                           if current[2] <= hover[2] + 1.0 and
-                           pose_matches(current, hover[:2] + [current[2]] + hover[3:])), None)
-        if grid_hover is not None:
-            waypoints.append(('raise to grid clearance', grid_hover))
-        elif current[2] < target[2] or not pose_matches(current, directly_above):
-            waypoints.extend([
-                ('raise TCP', raised),
-                ('move above scan start', above_start + current[3:]),
-                ('align tool', above_start + target[3:]),
-            ])
-        stage_name = ('return across grid at clearance' if grid_hover is not None
-                      else 'move to scan start')
+        stage_name = 'direct to scan start'
+        if not self.settings.get('gripper_scan'):
+            transfer_z = max(current[2], self.settings['transfer_z_mm'])
+            raised = current[:2] + [transfer_z] + current[3:]
+            above_start = target[:2] + [transfer_z]
+            directly_above = target[:2] + [current[2]] + target[3:]
+            grid_hover = next((hover for hover in grid_hovers
+                               if current[2] <= hover[2] + 1.0 and
+                               pose_matches(current, hover[:2] + [current[2]] + hover[3:])), None)
+            if grid_hover is not None:
+                waypoints.append(('raise to grid clearance', grid_hover))
+            elif current[2] < target[2] or not pose_matches(current, directly_above):
+                waypoints.extend([
+                    ('raise TCP', raised),
+                    ('move above scan start', above_start + current[3:]),
+                    ('align tool', above_start + target[3:]),
+                ])
+            stage_name = ('return across grid at clearance' if grid_hover is not None
+                          else 'move to scan start')
         waypoints.append((stage_name, target))
         zero = median(self.force_z() for _ in range(3))
 
@@ -179,9 +223,53 @@ class DsrDriver:
             self.abort()
             raise
 
+    def monitor_probe(self, monitor, stop_when, deadline):
+        """Process each incoming RT sample without blocking on check_motion replies."""
+        client = self.clients['motion/check_motion']
+        pending = None
+        moving = False
+        start_deadline = monotonic() + self.settings['service_timeout_s']
+        next_poll = reply_deadline = 0.
+        stopping = False
+        try:
+            while True:
+                if self.check_interrupt:
+                    self.check_interrupt()
+                monitor()
+                if not stopping and stop_when():
+                    if pending is not None and not pending.done():
+                        pending.cancel()
+                    pending = None
+                    self.request('motion/move_stop', stop_mode=2)
+                    stopping = True
+                    next_poll = 0.
+                now = monotonic()
+                if now >= deadline:
+                    raise RuntimeError('Probe timed out')
+                if pending is not None and pending.done():
+                    response = pending.result()
+                    pending = None
+                    if not response or not response.success or response.status not in (0, 1, 2):
+                        raise RuntimeError('Invalid probe motion status')
+                    if response.status:
+                        moving = True
+                    elif stopping:
+                        return
+                    elif moving or now >= start_deadline:
+                        raise RuntimeError('Probe idle before target force or depth limit')
+                if pending is not None and now >= reply_deadline:
+                    raise TimeoutError('Probe check_motion timed out')
+                if pending is None and now >= next_poll:
+                    pending = client.call_async(client.srv_type.Request())
+                    reply_deadline = now + self.settings['service_timeout_s']
+                    next_poll = now + self.settings['motion_poll_s']
+        finally:
+            if pending is not None and not pending.done():
+                pending.cancel()
+
     # 비동기 직선 이동 중 측정 콜백을 실행하고 목표 도달, 조기 정지, 시간 초과를 판정한다.
     def move(self, target, *, probe=False, monitor, stop_when=None, speed_limit=None,
-             pickup_lift=False, seating=False, precision=False):
+             pickup_lift=False, seating=False, precision=False, on_probe_start=None):
         """Monitor a linear move and optionally request a soft stop on contact."""
         if seating and not (probe and self.compliance_active and stop_when is not None):
             raise ValueError('Timed seating requires a monitored compliant probe')
@@ -196,10 +284,18 @@ class DsrDriver:
         if not probe:
             travel_acc = self.settings.get('travel_acceleration_mm_s2') or acceleration
             acceleration = min(acceleration, travel_acc) if precision else travel_acc
-        monitor()
+        if on_probe_start is not None:
+            if not probe or seating or not self.compliance_active:
+                raise ValueError('Probe start sampling requires a compliant measurement')
+            start = self.position()
+            on_probe_start(start)
+        else:
+            monitor()
+            start = None
         if stop_when is not None and stop_when():
             return
-        start = self.position()
+        if start is None:
+            start = self.position()
         distance = math.dist(start[:3], target[:3])
         # Match DSR_ROBOT2.amovel's scalar speed/acceleration for a probing stroke.
         auto_rotation = -10000.0  # DR_COND_NONE
@@ -214,6 +310,9 @@ class DsrDriver:
         deadline = monotonic() + expected_duration + self.settings['motion_timeout_s']
         start_deadline = monotonic() + self.settings['service_timeout_s']
         stopped_early = False
+        if on_probe_start is not None:
+            self.monitor_probe(monitor, stop_when, deadline)
+            return
         saw_motion = False
         while True:
             monitor()

@@ -37,6 +37,15 @@ class Arm:
         self.contact = 0.7
         self.compliance_active = False
 
+    def return_to_user_home(self):
+        pass
+
+    def wait_home_motion(self):
+        pass
+
+    def pickup_tcp_pose(self):
+        return self.position()
+
     def robot_state(self):
         return 1
 
@@ -164,6 +173,8 @@ def test_sequence(params):
     grip.move.side_effect = lambda width: arm.actions.append(('close', width))
     pick_indenter(arm, grip, params, stage=arm.actions.append)
     assert arm.actions == [
+        'pickup_home: controller move_home(target=1), joint motion',
+        'pickup_home: controller motion complete',
         'indenter_pick: position control, home Z=200.00, Fz0=0.000 N',
         ('move', [0., 0., 250., 10., 20., 30.], False, None),
         ('move', [20., 40., 250., 10., 20., 30.], False, None),
@@ -214,7 +225,7 @@ def test_controller_home_before_pickup(params, start):
     arm.return_to_user_home.assert_called_once_with()
     assert arm.actions[0].startswith('pickup_home')
     assert arm.actions[1] == 'move_home'
-    assert arm.actions[2].startswith('indenter_pick:')
+    assert arm.actions[3].startswith('indenter_pick:')
     assert home == params['pickup_home_pose']
     grip.open_full.assert_called_once()
 
@@ -223,7 +234,7 @@ def test_home_waits_for_busy_and_idle(params):
     arm, grip = Arm(params), Mock(spec=Gripper)
     arm.pose[0] += 80.
     arm.return_to_user_home = Mock()
-    states = iter([0, 0, 1, 2, 2, 0, 0])
+    states = iter([0, 1, 2, 2, 0])
 
     def status(path):
         state = next(states, 0)
@@ -238,19 +249,14 @@ def test_home_waits_for_busy_and_idle(params):
     grip.open_full.assert_called_once()
 
 
-def test_home_intermediate_idle_and_early_pose(params, monkeypatch):
+def test_home_completion_uses_controller_only(params):
     from seat_inspection.indenter import wait_for_pickup_home
-
-    monkeypatch.setattr('seat_inspection.indenter.sleep', lambda _: None)
     arm = Arm(params)
-    home = [367.110535, 6.266704, 214.441925, 171.025436, 179.878403, -8.952692]
-    params['pickup_home_pose'] = home
-    intermediate = [367.4202, 6.1968, 422.9886, 157.0926, 179.9378, -22.8916]
-    arm.robot_state = Mock(side_effect=[2, 1, 7, 7, 7, 1, 1, 1])
-    arm.request = Mock(side_effect=[SimpleNamespace(status=s) for s in (2, 0, 0, 0, 0, 0, 0, 0)])
-    arm.position = Mock(side_effect=[intermediate, home, home, home])
-    assert wait_for_pickup_home(arm, params) == home
-    assert arm.robot_state.call_count == 8
+    arm.position = Mock(side_effect=AssertionError('Unexpected home pose check'))
+    arm.wait_home_motion = Mock()
+    wait_for_pickup_home(arm, params)
+    arm.wait_home_motion.assert_called_once()
+    arm.position.assert_not_called()
 
 
 @pytest.mark.parametrize('initial', [1, 7])
@@ -263,12 +269,12 @@ def test_home_xyz_before_controller_ready(params, monkeypatch, initial):
     arm.robot_state = Mock(side_effect=[initial] + [7] * 25 + [1] * 3)
 
     def force():
-        assert arm.robot_state.call_count == 29
+        assert arm.robot_state.call_count == 27
         return arm.load
 
     arm.force_z = force
     pick_indenter(arm, grip, params)
-    arm.return_to_user_home.assert_not_called()
+    assert arm.return_to_user_home.call_count == int(initial == 1)
     assert arm.actions[0][0] == 'move'
 
 
@@ -305,15 +311,26 @@ def test_home_before_first_force_sample(params, monkeypatch, departure):
     grip.open_full.assert_called_once()
 
 
-def test_recovery_missed_target(params):
+def test_changed_home_does_not_trigger_coordinate_wait(params):
     arm, grip = Arm(params), Mock(spec=Gripper)
     arm.pose[2] += 1.22
     arm.return_to_user_home = Mock()
-    params['motion_timeout_s'] = 0.05
-    with pytest.raises(TimeoutError, match='User home not confirmed'):
-        pick_indenter(arm, grip, params)
-    assert arm.actions == ['abort']
-    grip.open_full.assert_not_called()
+    home = pick_indenter(arm, grip, params)
+    arm.return_to_user_home.assert_called_once()
+    assert home[2] == pytest.approx(201.22)
+
+
+def test_tcp_check_is_relative_to_flange():
+    from seat_inspection.dsr_driver import DsrDriver
+    arm = Mock()
+    arm.settings = {'pickup_tcp_offset_mm': 208.}
+    flange = [367.52, 6.17, 422.69, 0., 180., 0.]
+    arm.request.return_value = SimpleNamespace(pos=flange, info='default')
+    arm.position.return_value = flange
+    with pytest.raises(RuntimeError, match='Pickup TCP mismatch'):
+        DsrDriver.pickup_tcp_pose(arm)
+    arm.position.return_value = [367.52, 6.17, 214.69, 0., 180., 0.]
+    assert DsrDriver.pickup_tcp_pose(arm) == arm.position.return_value
 
 
 def test_home_failure_prevents_pickup(params):
@@ -395,7 +412,7 @@ def test_close_failure(params):
 
 def test_seating_timeout(params, monkeypatch):
     arm, grip = Arm(params), Mock(spec=Gripper)
-    clock = iter([0.] * 9 + [2.])
+    clock = iter([0.] * 6 + [2.])
     monkeypatch.setattr('seat_inspection.indenter.monotonic', lambda: next(clock))
     with pytest.raises(TimeoutError):
         pick_indenter(arm, grip, params)
@@ -875,6 +892,8 @@ def test_logged_holder_top(params, monkeypatch, mode):
 
 @pytest.mark.parametrize('fault', [
     'none', 'endpoint', 'past_by_half_mm', 'past_by_two_mm', 'off_line', 'lost_grip',
+    'raised', 'past_old_limit', 'raised_off_xy', 'raised_rotated', 'below_start', 'lowered',
+    'latest', 'upward_drift', 'recheck', 'above_route', 'outside_sheet', 'point_ten',
 ])
 def test_interrupted_direct_return(params, monkeypatch, fault):
     params.update(release_and_retreat=True, travel_velocity_mm_s=60., seating_travel_mm=5.,
@@ -893,10 +912,40 @@ def test_interrupted_direct_return(params, monkeypatch, fault):
     monkeypatch.setattr('builtins.input', prompt)
     if fault == 'off_line':
         arm.pose[0] += 10.
+    if fault == 'outside_sheet':
+        arm.pose[0] = 290.
+    if fault == 'point_ten':
+        arm.pose = [334.837006, -2.584006, 174.167908, 168.020935, -179.819717, -11.976755]
     if fault in ('endpoint', 'past_by_half_mm', 'past_by_two_mm'):
         arm.pose = params['start_pose'].copy()
         arm.pose[1] -= {'endpoint': 0., 'past_by_half_mm': .5, 'past_by_two_mm': 2.}[fault]
-    if fault in ('none', 'endpoint', 'past_by_half_mm'):
+    if fault in ('raised', 'past_old_limit', 'raised_off_xy', 'raised_rotated', 'below_start'):
+        arm.pose = [334.605713, -98.321312, 176.02829, 146.282684, -179.789078, -33.655273]
+        if fault == 'past_old_limit':
+            arm.pose[2] += 0.3
+        if fault == 'raised_off_xy':
+            arm.pose[1] -= 0.3
+        if fault == 'raised_rotated':
+            arm.pose[3] += 10.
+        if fault == 'below_start':
+            arm.pose[2] = 173.
+    if fault == 'lowered':
+        arm.pose = [334.607605, -98.392426, 174.423172, 144.016296, -179.802780, -35.916412]
+    if fault in ('latest', 'upward_drift', 'recheck', 'above_route'):
+        arm.pose = [334.681030, -98.331306, 176.260498, 144.893829, -179.754242, -35.051697]
+        if fault == 'upward_drift':
+            arm.pose[2] = 180.
+        if fault == 'above_route':
+            arm.pose[2] = 260.
+        if fault == 'recheck':
+            original = arm.position
+            bad = arm.pose.copy()
+            bad[1] -= 40.
+            first = [bad]
+            arm.position = lambda: first.pop() if first else original()
+    if fault in ('none', 'endpoint', 'past_by_half_mm', 'raised', 'lowered', 'latest',
+                 'upward_drift', 'recheck', 'past_old_limit', 'past_by_two_mm', 'raised_off_xy',
+                 'off_line', 'point_ten'):
         run_cycle(Mock(), arm, grip, params)
         assert arm.actions[0][1][:3] == [471.19, 251.95, 251.42]
         assert [a if a == 'open' else a[1][2] for a in arm.actions] == [
@@ -931,3 +980,62 @@ def test_yaml_motion_speeds(options, speed, acc):
     command = arm.request.call_args_list[0].kwargs
     assert command['vel'][0] == speed
     assert command['acc'][0] == acc
+
+
+@pytest.mark.parametrize('xyz', [
+    [574.636963, -98.226425, 176.441757], [545., 142.5, 174.7],
+    [355., -77.5, 174.7], [375., -57.5, 174.7],
+])
+def test_return_after_interrupted_scan(params, xyz):
+    params.update(travel_velocity_mm_s=80.)
+    params.update(release_and_retreat=True, return_descent_mm_s=30., return_final_mm_s=10.,
+                  indenter_pose=[471.19, 251.95, 51.42],
+                  pickup_home_pose=[367.11, 6.27, 214.44, 171.025436, 179.878403, -8.952692],
+                  start_pose=[335., -97.5, 174.7, 47.85, 179.97, -132.18])
+    arm, grip = Arm(params), Mock(spec=Gripper)
+    arm.pose = xyz + [155.483246, -179.764526, -24.539879]
+    grip.grip_detected.return_value = True
+    grip.confirm_open.return_value = 110.
+    run_cycle(Mock(), arm, grip, params)
+    assert arm.actions[0][1][:3] == [471.19, 251.95, 251.42]
+    grip.open_full.assert_called_once()
+
+
+@pytest.mark.parametrize('mode', ['gripper_scan', 'pickup_scan_return'])
+def test_direct_rg2_scan(mode, monkeypatch, tmp_path):
+    from seat_inspection import inspection_node as entry
+    from seat_inspection.dsr_driver import DsrDriver
+
+    monkeypatch.setenv('ROS_LOG_DIR', str(tmp_path))
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'OFF')
+    config = Path(__file__).resolve().parents[1] / 'config' / 'seat_scan.yaml'
+    arm = Mock(compliance_active=False)
+    arm.robot_state.return_value = 1
+    arm.request.return_value.status = 0
+    arm.position.return_value = [367., 6., 214., 171., 179., -9.]
+    arm.force_z.return_value = 1.
+    grip = Mock(spec=Gripper)
+    events = []
+    grip.move.side_effect = lambda width: events.append(('close', width))
+    arm.move.side_effect = lambda pose, **kwargs: events.append(('move', pose))
+    monkeypatch.setattr(entry, 'DsrDriver', Mock(return_value=arm))
+    monkeypatch.setattr(entry, 'Gripper', Mock(return_value=grip))
+    monkeypatch.setattr(entry, 'pickup_path', Mock(side_effect=AssertionError('holder')))
+    monkeypatch.setattr('seat_inspection.scan.write_results', Mock())
+
+    def scan(driver, settings, points, **kwargs):
+        assert settings['gripper_scan'] and not settings['pickup_scan_return']
+        driver.settings = settings
+        DsrDriver.move_to_scan_start(driver, points[0]['target_pose'])
+        events.append(('scan', len(points)))
+        return True
+
+    monkeypatch.setattr('seat_inspection.scan.run_scan', scan)
+    args = ['--ros-args', '--params-file', str(config), '-p', mode + ':=true',
+            '-p', f'output_dir:={tmp_path}']
+    assert entry.main(args) == 0
+    assert not events
+    assert entry.main(args + ['-p', 'execute:=true']) == 0
+    assert events == [('close', 0.), ('move', arm.settings['start_pose']), ('scan', 27)]
+    grip.open_full.assert_not_called()
+    arm.return_to_user_home.assert_not_called()
