@@ -81,8 +81,9 @@ def generate_launch_description():
                               description='faster Load and Unload speeds (motion_server, '
                                           'trial on the robot; false = previous speeds)'),
         # 4.0 on the 12-17 test sheet: same 30 mm void found, PRESS27 scores
-        # matched the 2.5 mm/s runs (r 0.71), 14.7 s a point instead of 22.5.
-        DeclareLaunchArgument('probe_speed', default_value='4.0',
+        # matched the 2.5 mm/s runs (r 0.71), 14.7 s a point instead of 22.5,
+        # peak force 25.4 N (limit 30). Now trying 5.0.
+        DeclareLaunchArgument('probe_speed', default_value='5.0',
                               description='inspection stroke mm/s (grading limits set at 2.5)'),
         DeclareLaunchArgument('speed', default_value='100',
                               description='start speed % (task_manager)'),
