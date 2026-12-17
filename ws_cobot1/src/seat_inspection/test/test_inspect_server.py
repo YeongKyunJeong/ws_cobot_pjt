@@ -1,0 +1,67 @@
+from unittest.mock import MagicMock, patch
+
+import rclpy
+from seat_inspection import inspect_server
+from seat_inspection.inspect_server import InspectServer, read_scan_settings
+from seat_interfaces.action import Inspect
+from seat_interfaces.msg import InspectionResult as R, MeasurePoint
+
+
+def test_reads_gripper_scan_settings():
+    rclpy.init()
+    try:
+        node = rclpy.create_node('inspect_settings_test')
+        s = read_scan_settings(node)
+        assert s['execute'] and s['gripper_scan'] and s['gripper_check9']
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def server():
+    s = InspectServer.__new__(InspectServer)
+    s.node, s.gripper, s.cell = MagicMock(), MagicMock(), None
+    s.settings = {'check9_step_x_mm': 30., 'check9_step_y_mm': 24., 'height_deviation_mm': 2.5,
+                  'gripper_scan_width_mm': 0.0}
+    s.busy = inspect_server.Lock()
+    s.go_home = MagicMock()
+    return s
+
+
+def scan(*_, on_point=None, **__):
+    on_point({'kind': MeasurePoint.PRESS27, 'point_idx': 1})
+    return {'analysis': {'method': 'bands', 'points': []}, 'check9_regions': [],
+            'points': [{'contact_z_mm': 61.0}] * 27}
+
+
+@patch('seat_inspection.inspect_server.measurement_points', return_value=[])
+@patch('seat_inspection.inspect_server.save_scan', side_effect=scan)
+@patch('seat_inspection.inspect_server.DsrDriver')
+def test_scan_grade_and_home(driver, save, points):
+    driver.return_value.compliance_active = False
+    driver.return_value.robot_state.return_value = 1
+    driver.return_value.request.return_value.status = 0
+    s, h = server(), MagicMock(request=Inspect.Goal(item_id=4), is_cancel_requested=False)
+    r = s.execute(h)
+    assert r.ok and r.grade == R.PASS and r.thickness_map[0] == 61.0
+    s.go_home.assert_called_once()
+    assert [c.args[0] for c in s.gripper.move.call_args_list] == [0.0, 96.0]
+    assert h.publish_feedback.call_args_list[1].args[0].detail == 'PRESS27 1/27'
+    h.succeed.assert_called_once()
+
+
+@patch('seat_inspection.inspect_server.measurement_points', return_value=[])
+@patch('seat_inspection.inspect_server.save_scan', side_effect=RuntimeError('Point 5: NO_CONTACT'))
+@patch('seat_inspection.inspect_server.DsrDriver')
+def test_failed_scan_goes_home_and_reports_not_ok(driver, save, points):
+    driver.return_value.compliance_active = False
+    driver.return_value.robot_state.return_value = 1
+    driver.return_value.request.return_value.status = 0
+    s, h = server(), MagicMock(request=Inspect.Goal(item_id=4), is_cancel_requested=False)
+    r = s.execute(h)
+    assert not r.ok and 'Point 5' in r.note
+    h.succeed.assert_called_once()                  # home again: task_manager -> MANUAL
+    s.go_home.side_effect = RuntimeError('no home')
+    h2 = MagicMock(request=Inspect.Goal(item_id=5), is_cancel_requested=False)
+    s.execute(h2)
+    h2.abort.assert_called_once()                   # robot not home: stop the cell

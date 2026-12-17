@@ -123,8 +123,8 @@ def run_scan(driver, settings, points, *, on_point=None, result=None, log=None):
 
 
 # 측정점을 순서대로 실행하고 정상 종료 시 사용자 홈으로 복귀한다. 중단돼도 부분 결과를 저장한다.
-def save_scan(node, settings, points, *, driver=None, after_scan=None):
-    """Run the scan, then save and print the complete or partial result."""
+def save_scan(node, settings, points, *, driver=None, after_scan=None, on_point=None):
+    """Run the scan, save and print the result, return it (on_point: per finished point)."""
     scan_id = uuid4().hex
     result = {
         'scan_id': scan_id,
@@ -176,6 +176,8 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None):
                 f"{label} {point['status']} "
                 f"BASE Z={point.get('contact_base_z_mm')}, depth={point.get('depth_mm')}"
             )
+            if on_point is not None:
+                on_point(point)
 
         complete = run_scan(driver, settings, points, on_point=log_point, result=result,
                             log=node.get_logger().info)
@@ -200,3 +202,4 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None):
         raise
     finally:
         write_results(node, result, output)
+    return result

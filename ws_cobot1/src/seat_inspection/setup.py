@@ -27,6 +27,7 @@ setup(
     entry_points={
         'console_scripts': [
             'inspection_node = seat_inspection.inspection_node:main',
+            'inspect_server = seat_inspection.inspect_server:main',
             'csct_main = seat_inspection.csct_main:main',
         ],
     },
