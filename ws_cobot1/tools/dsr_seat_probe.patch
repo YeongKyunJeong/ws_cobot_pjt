@@ -15,11 +15,84 @@ index 9ab92a4..bc88844 100755
  
    dsr_position_controller:
      ros__parameters:
+diff --git a/doosan-robot2/dsr_controller2/include/dsr_controller2/dsr_controller2.hpp b/doosan-robot2/dsr_controller2/include/dsr_controller2/dsr_controller2.hpp
+index 0566e60..57a2b63 100644
+--- a/doosan-robot2/dsr_controller2/include/dsr_controller2/dsr_controller2.hpp
++++ b/doosan-robot2/dsr_controller2/include/dsr_controller2/dsr_controller2.hpp
+@@ -22,9 +22,11 @@
+ #ifndef DSR_CONTROLLER2__DSR_CONTROLLER2_HPP_
+ #define DSR_CONTROLLER2__DSR_CONTROLLER2_HPP_
+ 
++#include <atomic>
+ #include <chrono>
+ #include <memory>
+ #include <mutex>
++#include <thread>
+ #include <string>
+ #include <unordered_map>
+ #include <utility>
+@@ -546,6 +548,7 @@ class RobotController : public controller_interface::ControllerInterface
+ {
+ public:
+   RobotController();
++  ~RobotController() override;
+ 
+   controller_interface::InterfaceConfiguration command_interface_configuration() const override;
+ 
+@@ -771,6 +774,11 @@ protected:
+   std::unordered_map<std::string,
+       rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr>
+       rt_pub_map_;  rclcpp::TimerBase::SharedPtr rt_timer_;
++  // RT publishing runs in its own thread: a blocking motion service in the
++  // controller executor must not stall /rt_topic/* (seat inspection needs 10 ms).
++  std::thread rt_thread_;
++  std::atomic<bool> rt_thread_running_{false};
++  void stop_rt_thread();
+   void publish_read_data_rt_selected();
+   static bool extract_field(LPRT_OUTPUT_DATA_LIST temp,const std::string& key,std::vector<float>& out);
+ 
 diff --git a/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp b/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp
-index 31d9841..6972347 100644
+index 31d9841..a2b3bd6 100644
 --- a/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp
 +++ b/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp
-@@ -165,6 +165,17 @@ void RobotController::publish_read_data_rt_selected() {
+@@ -86,6 +86,14 @@ namespace dsr_controller2
+ {
+ RobotController::RobotController() : controller_interface::ControllerInterface() {}
+ 
++RobotController::~RobotController() { stop_rt_thread(); }
++
++void RobotController::stop_rt_thread()
++{
++  rt_thread_running_ = false;
++  if (rt_thread_.joinable()) rt_thread_.join();
++}
++
+ 
+ controller_interface::CallbackReturn RobotController::on_init()
+ {
+@@ -147,7 +155,20 @@ controller_interface::CallbackReturn RobotController::on_configure(const rclcpp_
+ 
+         // timer
+         const int rt_ms = get_node()->get_parameter(PARAM_RT_TIMER_MS).as_int();
+-        rt_timer_ = get_node()->create_wall_timer(std::chrono::milliseconds(rt_ms),std::bind(&RobotController::publish_read_data_rt_selected, this));
++        // Own thread, not a node timer: a blocking service call held the timer ~250 ms.
++        stop_rt_thread();
++        rt_thread_running_ = true;
++        rt_thread_ = std::thread([this, rt_ms]() {
++          const auto period = std::chrono::milliseconds(rt_ms);
++          auto next = std::chrono::steady_clock::now();
++          while (rt_thread_running_) {
++            publish_read_data_rt_selected();
++            next += period;
++            const auto now = std::chrono::steady_clock::now();
++            if (next < now) next = now;          // fell behind: do not burst
++            std::this_thread::sleep_until(next);
++          }
++        });
+     }
+ 
+   return CallbackReturn::SUCCESS;
+@@ -165,6 +186,17 @@ void RobotController::publish_read_data_rt_selected() {
      auto it = rt_pub_map_.find(key);
      if (it == rt_pub_map_.end()) continue;
  
@@ -37,3 +110,19 @@ index 31d9841..6972347 100644
      std::vector<float> vals;
      if (!extract_field(temp, key, vals)) {
        RCLCPP_WARN_THROTTLE(get_node()->get_logger(), *get_node()->get_clock(), 5000, "read_data_rt(): unsupported key '%s'", key.c_str());
+@@ -2769,6 +2801,7 @@ controller_interface::CallbackReturn RobotController::on_deactivate(const rclcpp
+ 
+ controller_interface::CallbackReturn RobotController::on_cleanup(const rclcpp_lifecycle::State &)
+ {
++    stop_rt_thread();
+     RCLCPP_INFO(rclcpp::get_logger("dsr_controller2"),"on deactivate");
+   return CallbackReturn::SUCCESS;
+ }
+@@ -2780,6 +2813,7 @@ controller_interface::CallbackReturn RobotController::on_error(const rclcpp_life
+ 
+ controller_interface::CallbackReturn RobotController::on_shutdown(const rclcpp_lifecycle::State &)
+ {
++    stop_rt_thread();
+     RCLCPP_INFO(rclcpp::get_logger("dsr_controller2"),"on deactivate");
+   return CallbackReturn::SUCCESS;
+ }
