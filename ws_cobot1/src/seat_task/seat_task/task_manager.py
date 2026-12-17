@@ -107,8 +107,9 @@ class TaskManager(Node):
         self._sheet = None
         self._slot = 1
         self._counts = {R.PASS: 0, R.REWORK: 0, R.FAIL: 0, R.MANUAL: 0}
-        self._speed_set = 50        # from /cell/set_speed, applied at start / resume
-        self._speed = 50            # applied now (CellState.speed_pct)
+        speed = p('speed_pct', 100).value     # start value; /cell/set_speed changes it
+        self._speed_set = speed     # from /cell/set_speed, applied at start / resume
+        self._speed = speed         # applied now (CellState.speed_pct)
 
         best_effort = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
