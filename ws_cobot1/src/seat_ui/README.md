@@ -30,7 +30,7 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 | 구독 | `/dsr01/joint_states` | JointState | 로봇 상태 창: 각도(rad → 도), 토크(effort) |
 | 구독 | `/onrobot_joint_states` | JointState | 그리퍼 폭 (`seat_motion/gripper.py`와 같은 환산) |
 | 호출 | `/cell/start` · `pause` · `resume` · `reset` · `emergency_stop` | std_srvs/Trigger | 하단 버튼 |
-| 호출 | `/cell/set_speed` | SetSpeed | 시작 · 재개 직전에 슬라이더 값 |
+| (호출 안 함) | `/cell/set_speed` | SetSpeed | 화면에서 속도 설정은 일단 뺐습니다 (백엔드 `set_speed()`는 남아 있음) |
 | 호출 | `/dsr01/dsr_controller2/aux_control/get_joint_torque` | dsr_msgs2/GetJointTorque | joint_states의 effort가 비었거나 0 · NaN뿐일 때만 5 Hz |
 
 서비스 응답은 최대 6초 기다리고, 기다리는 동안에도 화면은 움직입니다 (리셋 응답 중에도 비상정지가 눌림).
@@ -73,7 +73,7 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 - **재개:** 일시정지에서만. task_manager가 멈춘 Action을 같은 시트로 다시 보냅니다 (투입 · 표시 · 배출은 1 · 7 · 10단계부터, 측정을 이어서 할지는 inspection_node가 정함). 데모는 측정이면 멈춘 점부터 이어 갑니다.
 - **리셋:** 일시정지 · 오류 · 비상정지에서만. 알람을 지우고 지금 시트의 측정값 · 단계 시간을 버립니다. 홈에 닿을 때까지 상태는 그대로라 그동안 재개 · 리셋 버튼을 막습니다. READY가 되면 task_manager는 그 시트를 같은 번호로 1단계부터 다시 검사합니다.
 - **단계 시간:** 작동(RUNNING) 중인 시간만 단계별로 더합니다 (task_manager의 `step_times`와 같은 방식).
-- **속도:** 대기 · 일시정지에서만 슬라이더가 움직이고, 시작 · 재개 때 `/cell/set_speed`를 먼저 보냅니다. 0 %면 막습니다.
+- **속도:** 하단 바는 `/cell/state`의 `speed_pct`(지금 적용 중인 속도)를 읽기 전용으로 보여 줍니다. 화면에서 바꾸지 않으므로 task_manager의 값(처음 50 %)이 그대로 쓰입니다.
 - **로봇 상태 창:** 토크 막대는 URDF 관절 토크 한계(J1 · J2 163, J3 96, J4~J6 50 N·m) 대비입니다.
 - **재연결 (EX-12):** 셀이 도는 중에 HMI를 켜면 지금 상태를 받아 새 작업 기록으로 이어서 보여 줍니다.
 - **창 닫기:** 작동 중에는 막습니다. 연결이 끊겼으면 닫을 수 있습니다.

@@ -8,8 +8,8 @@ from PyQt5.QtCore import pyqtSignal, QElapsedTimer, Qt, QTimer
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QAbstractItemView, QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+    QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .constants import (
@@ -17,7 +17,7 @@ from .constants import (
     ERR, ERROR, ESTOP, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO,
     JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED,
     P_FAIL, P_MISS, P_NOW, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, POINTS,
-    POINTS_ROBOT, PRESS27, READY, RED, RED_SOFT, REWORK, RUNNING, SPEED_DEFAULT, STATE_COLOR_BAR,
+    POINTS_ROBOT, PRESS27, READY, RED, RED_SOFT, REWORK, RUNNING, STATE_COLOR_BAR,
     STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG,
     TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
 )
@@ -41,8 +41,8 @@ def new_record(item):
 HELP_TEXT = [
     ('작업 시작', '대기 상태에서 다음 칸의 시트부터 검사를 시작해요. 새 작업을 시작하면 화면의 '
               '시트 이력, 로그, 알람 이력이 비워져요 (기록은 DB에 남아요).'),
-    ('동작 속도', '0~100 % 슬라이더예요. 대기나 일시정지에서만 바꾸고, 작업 시작 · 재개를 누를 때 '
-              '적용돼요. 0 %에서는 시작 · 재개할 수 없어요. 누르며 재는 속도는 바뀌지 않아요 '
+    ('동작 속도', '로봇에 지금 적용 중인 동작 속도(%)를 보여줘요 (/cell/state의 speed_pct). '
+              '화면에서는 바꿀 수 없어요. 누르며 재는 속도는 이 값과 상관없어요 '
               '(측정값이 흔들리지 않게). 사이클 목표 시간은 속도 100 % 기준이에요.'),
     ('일시정지 / 재개', '동작을 멈추고 손을 위로 빼요. 재개하면 멈춘 단계부터 이어서 해요 '
                   '(측정 중이면 이어갈지 처음부터 할지 검사 노드가 정해요).'),
@@ -98,7 +98,6 @@ class MainPage(QWidget):
         self.popups = (self.help, self.points, self.times, self.robot_win)
         self.joint_msg, self.joint_rx, self.joint_moving = None, 0.0, False
         self.grip_msg, self.grip_rx = None, 0.0
-        self.speed_synced = False             # 첫 /cell/state를 받으면 슬라이더를 적용 중인 값에 맞춤
 
         backend.state.connect(self.on_state)
         backend.point.connect(self.on_point)
@@ -324,22 +323,15 @@ class MainPage(QWidget):
         foot = QHBoxLayout()
         foot.setSpacing(10)
         foot.addWidget(label('동작 속도', 13, BAR_MUTED))
-        self.speed_slider = QSlider(Qt.Horizontal)
-        self.speed_slider.setRange(0, 100)
-        self.speed_slider.setSingleStep(1)
-        self.speed_slider.setPageStep(10)
-        self.speed_slider.setTickPosition(QSlider.TicksBelow)
-        self.speed_slider.setTickInterval(10)
-        applied = self.cell.get('speed_pct')
-        self.speed_slider.setValue(SPEED_DEFAULT if applied is None else applied)
-        self.speed_slider.setFixedWidth(280)
-        self.speed_slider.setMinimumHeight(30)
-        self.speed_slider.valueChanged.connect(self._speed_changed)
+        self.speed_bar = QProgressBar()           # 읽기 전용: 지금 적용 중인 속도
+        self.speed_bar.setRange(0, 100)
+        self.speed_bar.setTextVisible(False)
+        self.speed_bar.setFixedSize(280, 12)
         self.speed_value = label('', 16, BAR_TEXT, True)
         self.speed_value.setMinimumWidth(48)
         self.speed_note = label('', 12, BAR_MUTED)
         self.speed_note.setMinimumWidth(190)
-        foot.addWidget(self.speed_slider)
+        foot.addWidget(self.speed_bar)
         foot.addWidget(self.speed_value)
         foot.addWidget(self.speed_note)
         grid = QGridLayout()
@@ -370,7 +362,7 @@ class MainPage(QWidget):
         foot.addWidget(self.feedback, 1)
         foot.addWidget(self.help_btn)
         lay.addLayout(foot)
-        self._speed_changed(self.speed_slider.value())
+        self._refresh_speed()
         return bar
 
     def _popup_frame(self, title, width):
@@ -540,55 +532,31 @@ class MainPage(QWidget):
         self.log(INFO if ok else ERR, '명령', f'{name} → {"성공" if ok else "실패"}: {message}')
         return ok
 
-    def _send_speed(self):
-        """
-        /cell/set_speed로 슬라이더 값을 보냅니다 (저장만, 적용은 시작 · 재개에서).
-
-        0 %면 보내지 않고 시작 · 재개를 막습니다. 서버도 0 %면 거절합니다.
-        """
-        v = self.speed_slider.value()
-        if v == 0:
-            what = '재개' if self.cell['state'] == PAUSED else '시작'
-            self.feedback.setText(f'속도가 0%입니다. 슬라이더를 올린 뒤 {what}하세요')
-            self.feedback.setStyleSheet(f'color:{BAR_ERR};font-size:12px;')
-            return False
-        ok, message = self.backend.set_speed(v)
-        if ok is None:                              # 속도 서비스가 아직 없는 셀: 건너뛰고 진행
-            self.log(WARN, '명령', f'속도 설정 건너뜀: {message}')
-            return True
-        return self._call('속도 설정', lambda: (ok, message))
-
     def _start(self):
-        if not self._send_speed():
-            return
         if not self.run_open and self.cell['state'] == READY:
             self._new_run()
         self._call('작업 시작', self.backend.start)
 
     def _pause_or_resume(self):
         if self.cell['state'] == PAUSED:
-            if self._send_speed():
-                self._call('재개', self.backend.resume)
+            self._call('재개', self.backend.resume)
         else:
             self._call('일시정지', self.backend.pause)
 
-    def _speed_changed(self, v):
-        self.speed_value.setText(f'{v}%')
-        self._refresh_speed_note()
-
-    def _refresh_speed_note(self):
-        st, applied = self.cell['state'], self.cell.get('speed_pct')
-        v = self.speed_slider.value()
-        now = f' (지금 {applied}%)' if applied is not None and v != applied else ''
-        if st == READY:
-            text = '시작할 때 적용' + now
-        elif st == PAUSED:
-            text = '재개할 때 적용' + now
+    def _refresh_speed(self):
+        """하단 바의 동작 속도: /cell/state의 speed_pct (지금 적용 중인 값). 화면에서는 바꾸지 않습니다."""
+        applied = self.cell.get('speed_pct')
+        if applied is None:
+            self.speed_bar.setValue(0)
+            self.speed_value.setText('-')
+            text = '속도 정보 없음'
         else:
-            text = '동작 중 · 일시정지에서 변경'
+            self.speed_bar.setValue(max(0, min(100, applied)))
+            self.speed_value.setText(f'{applied}%')
+            text = '현재 적용 중' if self.link_ok else '연결 끊김 · 마지막 값'
         self.speed_note.setText(text)
-        self.speed_slider.setToolTip(f'로봇 동작 속도 0~100 %. 대기 · 일시정지에서만 바꾸고 시작 · 재개할 때 적용해요 '
-                                     f'(지금 적용 중: {applied}%)' if applied is not None else '')
+        self.speed_bar.setEnabled(self.link_ok and applied is not None)
+        self.speed_bar.setToolTip('로봇에 지금 적용 중인 동작 속도 (%) · /cell/state speed_pct')
 
     def _reset(self):
         answer = QMessageBox.question(
@@ -765,12 +733,6 @@ class MainPage(QWidget):
         if applied is not None and before is not None and applied != before:
             self.log(INFO, '상태', f'적용 속도 {before}% → {applied}%')
         self.cell = s
-        if applied is not None and (new not in (READY, PAUSED) or not self.speed_synced):
-            self.speed_synced = True                     # 작동 중에는 실제 적용 중인 속도를 보여줌
-            self.speed_slider.blockSignals(True)
-            self.speed_slider.setValue(applied)
-            self.speed_slider.blockSignals(False)
-            self.speed_value.setText(f'{applied}%')
         rec = self.records.get(self.live_item)
         if new == RUNNING and rec is not None and applied is not None \
                 and (not rec['speeds'] or rec['speeds'][-1] != applied):
@@ -801,7 +763,7 @@ class MainPage(QWidget):
         self._refresh_link()
         self._refresh_side()
         self._refresh_times()
-        self._refresh_speed_note()
+        self._refresh_speed()
 
     def on_point(self, m):
         rec = self._rec(m['item_id'])
@@ -938,6 +900,7 @@ class MainPage(QWidget):
                 self.log(INFO, '통신', '연결 복구')
             self._apply_buttons()
             self._refresh_strip()
+            self._refresh_speed()
         self._refresh_link()
         self._update_clock()
         if self.times.isVisible() and self.view_item == self.live_item:
@@ -955,7 +918,6 @@ class MainPage(QWidget):
         tip = '리셋: 홈으로 가는 중이에요. 끝나면 작업 시작을 누르세요' if homing else ''
         self.pause_btn.setToolTip(tip)
         self.reset_btn.setToolTip(tip)
-        self.speed_slider.setEnabled(ok and st in (READY, PAUSED))
         self.logout_btn.setEnabled(st == READY)
         self.logout_btn.setToolTip('' if st == READY else '로봇 작동 중에는 로그아웃할 수 없습니다')
 

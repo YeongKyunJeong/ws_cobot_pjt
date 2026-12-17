@@ -15,7 +15,7 @@ SimBackend(데모)와 같은 시그널 · 메서드라서 화면 코드는 어�
 
     메서드            서비스
     start · pause · resume · reset · emergency_stop   /cell/<이름>   std_srvs/Trigger
-    set_speed(pct)   /cell/set_speed            seat_interfaces/SetSpeed
+    set_speed(pct)   /cell/set_speed            seat_interfaces/SetSpeed (지금 화면에서는 부르지 않음)
 
 토픽 · 서비스 이름은 ROS 파라미터로 바꿀 수 있습니다 (README 참고).
 """

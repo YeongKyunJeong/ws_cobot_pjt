@@ -17,7 +17,7 @@ ros_backend.RosBackend와 같은 시그널 · 메서드입니다. dict의 키는
 
     start() · pause() · resume() · reset() · emergency_stop()   /cell/<이름>   std_srvs/Trigger
     set_speed(pct)     /cell/set_speed        SetSpeed. 대기 · 일시정지에서만, 저장만 하고
-                                              시작 · 재개할 때 적용
+                                              시작 · 재개할 때 적용 (지금 화면에서는 부르지 않음)
 
 서비스 메서드는 모두 (success, message)를 돌려줍니다.
 """

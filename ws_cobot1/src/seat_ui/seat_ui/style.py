@@ -9,7 +9,6 @@ from .constants import (
 STYLE = f"""
 QWidget {{ background:{BG}; color:{TEXT}; font-size:14px; }}
 QLabel {{ background:transparent; }}
-QSlider {{ background:transparent; }}
 QFrame#panel {{ background:{PANEL}; border:1px solid {LINE}; border-radius:10px; }}
 QFrame#topbar {{ background:{BAR}; border:none; border-bottom:1px solid {BAR_LINE}; }}
 QFrame#drawer {{ background:#E3EEFD; border:none; border-top:1px solid {LINE}; }}
@@ -60,13 +59,9 @@ QTableWidget {{ background:{PANEL}; alternate-background-color:#F1F6FE; gridline
 QTableWidget::item:selected {{ background:{BLUE}; color:white; }}
 QHeaderView::section {{ background:{PANEL2}; color:{MUTED}; border:none;
                        border-bottom:1px solid {LINE}; padding:5px; font-size:12px; }}
-QSlider::groove:horizontal {{ height:8px; background:{BAR_CHIP}; border:1px solid #4C7BE0;
-    border-radius:4px; }}
-QSlider::sub-page:horizontal {{ background:#93C5FD; border-radius:4px; }}
-QSlider::handle:horizontal {{ background:#FFFFFF; border:2px solid #93C5FD; width:22px;
-                             height:22px; margin:-9px 0; border-radius:12px; }}
-QSlider::sub-page:horizontal:disabled {{ background:#6F93D8; }}
-QSlider::handle:horizontal:disabled {{ background:#BBD4F8; border-color:#6F93D8; }}
+QProgressBar {{ background:{BAR_CHIP}; border:1px solid #4C7BE0; border-radius:6px; }}
+QProgressBar::chunk {{ background:#93C5FD; border-radius:5px; }}
+QProgressBar::chunk:disabled {{ background:#6F93D8; }}
 QScrollBar:vertical {{ background:transparent; width:10px; margin:2px; }}
 QScrollBar:horizontal {{ background:transparent; height:10px; margin:2px; }}
 QScrollBar::handle:vertical {{ background:{PANEL2}; border-radius:4px; min-height:30px; }}
