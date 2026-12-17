@@ -54,10 +54,14 @@ SMALL_VOID = {'check9_center_repeat': True}
 FAST = {
     'travel_velocity_mm_s': 200.0,       # [100] between points, in the air
     'travel_acceleration_mm_s2': 200.0,  # [65]
-    # acceleration_mm_s2 (stroke start ramp), probe_start_delay_s (settle before
-    # the start Fz) and compliance_transition_s stay as in seat_scan.yaml: they
-    # shape the start of every stroke. Shortened (20, 0.5, 0.3) on 12-17 the
-    # PRESS27 scores stopped matching earlier runs of the same sheet.
+    # Waits at each point, about 1.2 s a point. The force zero is the first
+    # falling sample of the stroke, not the reading after this settle.
+    'probe_start_delay_s': 0.5,          # [1.0] settle before the start Fz reading
+    'compliance_transition_s': 0.3,      # [0.5] compliance on / off, twice a point
+    # acceleration_mm_s2 (stroke start ramp) stays 10 as in seat_scan.yaml. The
+    # 12-17 15:01 run with (20, 0.5, 0.3) matched no other run, but its #13 jump
+    # came back at 16:21 with (10, 1.0, 0.5), and 8 mm/s showed that the stroke
+    # shape (speed, ramp) moves the scores: so only the waits are shortened.
 }
 
 
