@@ -64,6 +64,7 @@ class FakeRobot:
         self.vels = []               # vel of every amovel
         self.draw_vels = []          # vel of every amovec
         self.drop_after = None       # drop the pen after this many strokes
+        self.touched = False         # the pen touched the sheet since the last release
 
     def surface(self):
         x, y = self.pos[:2]
@@ -131,12 +132,16 @@ class FakeRobot:
             self.target = None
         else:
             self.pos[:3] = [c + v / n * step for c, v in zip(self.pos[:3], d)]
-        if self.force_on:
+        if self.holding and self.surface() > self.pos[2] - TIP:
             self.drawn.append(tuple(self.pos[:2]))
+            self.touched = True
         return 2
 
     def get_tool_force(self):
         dz = self.surface() - (self.pos[2] - (TIP if self.holding else 0.0))
+        in_holder = math.dist(self.pos[:2], PEN[:2]) < 8 and self.pos[2] < PEN[2]
+        if self.holding and in_holder:
+            dz = PEN[2] - self.pos[2]        # the pen sits on the holder's bottom
         return [0.0, 0.0, 5.0 * dz if dz > 0 else 0.0]
 
     def get_current_posx(self):
@@ -150,10 +155,11 @@ class FakeRobot:
         return 0
 
     def release_force(self):
-        if self.force_on and self.drop_after is not None:
+        if self.touched and self.drop_after is not None:
             self.drop_after -= 1
             if self.drop_after == 0:
                 self.holding = False
+        self.touched = False
         self.force_on = False
 
     def release_compliance_ctrl(self):
@@ -177,7 +183,7 @@ class FakeGripper:
             raise GripperError('no answer')
         self.cmd = width
         r = self.robot
-        at_holder = math.dist(r.pos[:3], PEN) < 6     # return is pen_return_offset_mm off
+        at_holder = math.dist(r.pos[:3], PEN) < 9     # return is pen_return_offset_mm off
         if width <= 2.0 and r.pen and at_holder:
             r.holding, r.pen = True, False
         elif width >= 50.0 and r.holding:
@@ -391,3 +397,43 @@ def test_a_force_spike_in_the_air_is_not_a_touch():
     robot = SpikyRobot()
     marks, tip, ok = make(robot).run([mark(Mark.X)])
     assert ok and abs(tip - TIP) < 2.5               # touched the sheet, not the spike
+
+
+def test_drawing_presses_into_the_sheet_without_force_control():
+    robot = FakeRobot()
+    _, _, ok = make(robot).run([mark(Mark.X)])
+    assert ok and robot.drawn and not robot.force_on
+    assert min(z for _, (_, _, z, *_) in robot.moves) < REAL['sheet_top_z'] + TIP
+
+
+def test_pen_is_let_go_only_once_it_sits_in_the_holder():
+    robot = FakeRobot()
+    _, _, ok = make(robot).run([mark(Mark.X)])
+    assert ok and robot.pen
+    seat = [b for a, b in robot.moves if math.dist(b[:2], PEN[:2]) < 8 and b[2] < PEN[2]]
+    assert seat and seat[-1][2] == pytest.approx(PEN[2] - 5.0)   # aimed 5 mm lower
+
+
+def test_air_force_offset_is_not_a_touch():
+    # Fz reads up to +3 N over the zero while the pen goes down in the air (12-17)
+    robot = FakeRobot()
+    real = robot.get_tool_force
+    robot.get_tool_force = lambda: [0.0, 0.0, real()[2] + (2.9 if robot.target else 0.0)]
+    m = make(robot)
+    _, _, ok = m.run([mark(Mark.X)])
+    assert ok and m._tip == pytest.approx(TIP, abs=2.5)
+
+
+def test_insert_that_never_moves_keeps_the_pen():
+    # 12-17: the insert did not run and the pen was let go 30 mm above the holder
+    robot = FakeRobot()
+    real = robot.amovel
+
+    def amovel(p, vel=None, acc=None):
+        if math.dist(p[:2], PEN[:2]) < 8 and p[2] < PEN[2]:
+            return 0                         # accepted, but the arm never moves
+        return real(p, vel=vel, acc=acc)
+    robot.amovel = amovel
+    with pytest.raises(MarkingError):
+        make(robot).run([mark(Mark.X)])
+    assert robot.holding and not robot.pen

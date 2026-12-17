@@ -38,9 +38,9 @@ Action starts). Every move and the pen drawing are scaled by speed_pct / 100
 (vel and acc, never below min_speed_scale); the probe that finds the sheet is
 not scaled, so the touch force stays the same at any speed.
 
-Per stroke: probe down until the pen touches, then draw under force control
-(soft in Z, pressing down with draw_force_n) so the pressure stays even on
-the sponge, then release and lift.
+Per stroke: probe down until the pen touches, then draw in position control
+draw_press_mm below the touch height (the sponge gives under the pen), then
+lift. (Force control lifted the pen 5-7 mm off the sponge on 12-17.)
 
 Failures (a robot call that fails, a move that times out, a gripper that does
 not answer, a stroke that never touches) are retried up to `retries` times
@@ -89,14 +89,16 @@ SETTINGS = {
     'probe_depth_mm': 20.0,         # no touch within this depth = failed stroke
     'stroke_lift_mm': 15.0,         # lift between strokes of one symbol
 
-    'touch_n': 1.5,                 # contact = force change above this (was 1.0)
+    # Contact = force change above this. While the pen goes down in the air Fz reads
+    # +1.5-2 N (up to +2.95 N) over the zero (12-17 bag), and that offset stays after
+    # contact, so 3.5 N here is about 1.5 N on the sponge.
+    'touch_n': 3.5,                 # (was 1.0, then 1.5: the air offset set it off)
     'touch_polls': 3,               # ... in this many polls in a row (20 ms each)
     'touch_settle_s': 0.5,          # wait after the move before the zero force (was 0.2):
     'touch_zero_n': 10,             # Fz swings by 1-3 N right after a fast move;
                                     # the zero is the median of this many readings
     'contact_lost_n': 0.3,          # while drawing, below this = pen off the sheet (logged)
-    'draw_force_n': 1.0,            # pressing force while drawing (plan: 1 N)
-    'draw_z_stiffness': 200.0,      # N/m in Z under compliance (X, Y stay 3000)
+    'draw_press_mm': 1.0,           # draw this far below the touch height
 
     # Speeds raised within the joint speeds of the robot-tested fast Load / Unload
     # (max 58-80 deg/s); accelerations kept: marking already peaks near their max
@@ -107,6 +109,8 @@ SETTINGS = {
     'turn_vel': 80.0, 'turn_acc': 120.0,        # deg/s for turning in the air (vel was 60)
     'free_z': 240.0,                # empty hand: move at this TCP z (base), not safe_z
     'pen_insert_mm': 30.0,          # last part of the pen return, under compliance
+    'pen_insert_extra_mm': 5.0,     # aim this far below the pick height ...
+    'pen_insert_n': 5.0,            # ... and stop there or at this force (pen seated)
     'pen_return_offset_mm': [5.0, 0.0],   # return x, y vs the pick pose (12-17: -5, then +10)
     'pen_insert_stiffness': [300, 300, 3000, 100, 100, 100],  # soft XY to find the hole
 
@@ -402,24 +406,38 @@ class Marking:
         self._move_z(self.s['safe_z'])        # straight up with the pen
 
     def _return_pen(self):
-        """Down to just above the holder, then the last pen_insert_mm under compliance."""
+        """
+        Down to just above the holder, then the last part under compliance.
+
+        It aims pen_insert_extra_mm below the pick height and stops there or once
+        the force passes pen_insert_n (the pen sits in the holder); only then the
+        gripper opens. A move that never starts is sent once more, then it fails
+        with the pen still held (12-17: the pen was let go 30 mm above the holder).
+        """
         from DR_common2 import posx
-        p = list(self.s['pen_pick_pose'])
-        dx, dy = self.s['pen_return_offset_mm']
+        s = self.s
+        p = list(s['pen_pick_pose'])
+        dx, dy = s['pen_return_offset_mm']
         p[0] += dx
         p[1] += dy
-        above = p[:2] + [p[2] + self.s['pen_insert_mm']] + p[3:]
+        above = p[:2] + [p[2] + s['pen_insert_mm']] + p[3:]
+        low = p[:2] + [p[2] - s['pen_insert_extra_mm']] + p[3:]
         self._travel(above)
-        self._call(self.dr.task_compliance_ctrl(stx=list(self.s['pen_insert_stiffness'])),
+        self._call(self.dr.task_compliance_ctrl(stx=list(s['pen_insert_stiffness'])),
                    'task_compliance_ctrl')
-        self._f0 = self._fz()
+        self._zero_force()
         self._track = []
         try:
             vel, acc = self._va('probe')
-            self._call(self.dr.amovel(posx(p), vel=vel, acc=acc), 'amovel')
-            self._wait()
+            for _ in range(2):
+                self._call(self.dr.amovel(posx(low), vel=vel, acc=acc), 'amovel')
+                self._wait(touch=True, touch_n=s['pen_insert_n'])
+                if self._now()[2] < above[2] - s['pen_insert_mm'] / 2:
+                    break                     # went down: seated or at the low point
+            else:
+                raise StepError('펜 꽂기 하강이 시작되지 않음 (펜은 쥔 채)')
             self._log_insert(p)
-            self._grip(self.s['pen_open_mm'])
+            self._grip(s['pen_open_mm'])
         finally:
             self._track = None
             self._safe(self._release)
@@ -521,13 +539,8 @@ class Marking:
         if z is None:
             raise StepError('시트에 펜이 안 닿음')
         self._tip = z - s['sheet_top_z']          # measured pen tip below the gripper
-        if not s['virtual_touch']:            # emulator: no sheet to push on, so the
-            # force would drag the arm away; draw at the fixed height instead
-            self._call(dr.task_compliance_ctrl(stx=[3000, 3000, s['draw_z_stiffness'],
-                                                    200, 200, 200]), 'task_compliance_ctrl')
-            self._call(dr.set_desired_force(fd=[0, 0, -s['draw_force_n'], 0, 0, 0],
-                                            dir=[0, 0, 1, 0, 0, 0], mod=dr.DR_FC_MOD_REL),
-                       'set_desired_force')
+        if not s['virtual_touch']:            # emulator: no sheet, draw at the touch height
+            z -= s['draw_press_mm']
         draw_v, draw_a = self._va('draw')
         self._track = []
         try:
@@ -643,19 +656,24 @@ class Marking:
             z = s['sheet_top_z'] + (lo + hi) / 2
             self._move(self._pose(x, y, z), 'probe')
             return z
-        time.sleep(s['touch_settle_s'])
-        zero = []
-        for _ in range(s['touch_zero_n']):
-            zero.append(self._fz())
-            time.sleep(0.02)
-        self._f0 = sorted(zero)[len(zero) // 2]
+        self._zero_force()
         self._call(self.dr.amovel(self._posx(x, y, z_to), vel=s['probe_vel'],
                                   acc=s['probe_acc']), 'amovel')
         touched = self._wait(touch=True)
         return self._touch_z if touched else None
 
-    def _wait(self, touch=False):
-        """Poll the running move. touch=True: stop at contact, return True."""
+    def _zero_force(self):
+        """Settle, then the median Fz as the zero (Fz swings 1-3 N after a fast move)."""
+        time.sleep(self.s['touch_settle_s'])
+        zero = []
+        for _ in range(self.s['touch_zero_n']):
+            zero.append(self._fz())
+            time.sleep(0.02)
+        self._f0 = sorted(zero)[len(zero) // 2]
+
+    def _wait(self, touch=False, touch_n=None):
+        """Poll the running move. touch=True: stop at contact (touch_n), return True."""
+        touch_n = self.s['touch_n'] if touch_n is None else touch_n
         t0 = time.monotonic()
         fails = 0
         started = False
@@ -690,7 +708,7 @@ class Marking:
                 self._track.append((time.monotonic(), fz, self._now()[2]))
             if self._feedback:
                 self._feedback(self._index, fz)
-            over = over + 1 if fz > self.s['touch_n'] else 0
+            over = over + 1 if fz > touch_n else 0
             if over == 1:                             # touch height: the first poll over
                 self._touch_z = self._now()[2]        # touch_n, not where it stopped
             if touch and over >= self.s['touch_polls']:
