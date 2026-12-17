@@ -20,8 +20,15 @@
 set -u
 MODE=${1:-real}
 UI=true
-[ "${2:-}" = "--no-ui" ] && UI=false
-case "$MODE" in real|virtual) ;; *) echo "usage: $0 real|virtual [--no-ui]"; exit 2;; esac
+EXTRA=()                    # name:=value launch arguments, e.g. probe_speed:=4.0
+for arg in "${@:2}"; do
+    case "$arg" in
+        --no-ui) UI=false ;;
+        *:=*) EXTRA+=("$arg") ;;
+        *) echo "usage: $0 real|virtual [--no-ui] [name:=value ...]"; exit 2 ;;
+    esac
+done
+case "$MODE" in real|virtual) ;; *) echo "usage: $0 real|virtual [--no-ui] [name:=value ...]"; exit 2;; esac
 if [ "${ROS_DOMAIN_ID:-}" = "77" ]; then
     echo "ROS_DOMAIN_ID=77 is another team's. export ROS_DOMAIN_ID=52"; exit 2
 fi
@@ -33,7 +40,7 @@ RUN=${CELL_RUNS:-$HOME/ws_cobot_pjt/cell_runs}/$(date +%Y%m%d_%H%M%S)
 mkdir -p "$RUN"/{scans,marking,ros_log,report}
 {
     echo "start   $(date '+%F %T')"
-    echo "mode    $MODE  ui=$UI  ROS_DOMAIN_ID=$ROS_DOMAIN_ID"
+    echo "mode    $MODE  ui=$UI  ROS_DOMAIN_ID=$ROS_DOMAIN_ID  ${EXTRA[*]}"
     echo "commit  $(git -C "$REPO" log -1 --format='%h %s')"
     echo "changes:"
     git -C "$REPO" status --short | sed 's/^/  /'
@@ -68,5 +75,5 @@ trap 'exit 130' INT TERM
 echo "run folder: $RUN"
 sleep 2
 ROS_LOG_DIR="$RUN/ros_log" MARKING_LOG_DIR="$RUN/marking" \
-    ros2 launch seat_task cell.launch.py mode:="$MODE" ui:="$UI" scan_dir:="$RUN/scans" \
+    ros2 launch seat_task cell.launch.py mode:="$MODE" ui:="$UI" scan_dir:="$RUN/scans" "${EXTRA[@]}" \
     2>&1 | tee -i "$RUN/cell.log"
