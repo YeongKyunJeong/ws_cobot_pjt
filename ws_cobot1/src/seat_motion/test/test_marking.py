@@ -46,7 +46,7 @@ class FakeRobot:
     DR_HOME_TARGET_USER = 1
     DR_BASE = 0
     ROBOT_MODE_AUTONOMOUS = 1
-    HOME = [368.0, 6.2, 217.0, 45.0, 180.0, 45.0]        # fkin of J3 = J5 = 90 (TCP 208)
+    HOME = [368.0, 6.2, 217.0, 45.0, 180.0, -135.0]      # fkin of J3 = J5 = 90, J6 180 (TCP 208)
 
     def __init__(self, pen=True):
         self.pos = list(self.HOME)
@@ -114,7 +114,7 @@ class FakeRobot:
         return list(self.HOME)
 
     def amovej(self, j, vel=None, acc=None):
-        assert list(j) == [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]
+        assert list(j) == REAL['home']
         self.homed += 1
         self.moves.append((list(self.pos), list(self.HOME)))
         self.target = list(self.HOME)

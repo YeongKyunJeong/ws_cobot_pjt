@@ -78,7 +78,7 @@ SETTINGS = {
 
     # Home at the end of run(): joint pose [j1..j6] in degrees, or 'user' for
     # the user home set in DART.
-    'home': [0.0, 0.0, 90.0, 0.0, 90.0, 0.0],
+    'home': [0.0, 0.0, 90.0, 0.0, 90.0, 180.0],   # = motion_server HOME_JOINTS (J6 180)
     'home_vel': 30.0, 'home_acc': 60.0,         # deg/s, deg/s^2
 
     'safe_z': 274.71,               # travel height = sponge top + 100 mm (TCP)
