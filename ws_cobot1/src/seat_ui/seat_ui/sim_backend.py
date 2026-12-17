@@ -5,10 +5,14 @@ ros_backend.RosBackend와 같은 시그널 · 메서드입니다. dict의 키는
 좌표는 ROS와 같이 로봇 베이스 mm입니다 (내부 계산은 시트 좌표로 하고 보낼 때 바꿉니다).
 
     시그널 / 메서드     ROS 인터페이스
-    state(dict)        /cell/state            CellState. speed_pct = 지금 적용 중인 속도 %
-    point(dict)        /inspection/point      MeasurePoint. stiffness_pct (NaN = 계산 불가), zone
+    state(dict)        /cell/state            CellState (speed_pct는 화면에서 쓰지 않아 보내지 않음)
+    point(dict)        /inspection/point      MeasurePoint. PRESS27 27점 → 의심점마다 CHECK9
+                                              (30 × 24 mm 3×3 둘레 8점, zone = 출발 점 번호).
+                                              stiffness_pct (NaN = 계산 불가)
     judged(dict)       /inspection/judged     InspectionResult. 측정이 끝나는 순간 1회,
-                                              step_times 모두 -1, 실패면 MANUAL + note
+                                              step_times 모두 -1, 실패면 MANUAL + note.
+                                              지름 · 깊이는 재지 않으므로 defect_d_mm ·
+                                              defect_depth_mm = NaN, defect_side = 알 수 없음
     result(dict)       /inspection/result     InspectionResult. 11단계 끝(배출 후) 1회. 최종 기록
     alarm(dict|None)   /cell/alarm            Alarm (None = 리셋으로 지움)
     joints(dict)       /dsr01/joint_states    JointState (position rad, velocity, effort N·m)
@@ -16,8 +20,6 @@ ros_backend.RosBackend와 같은 시그널 · 메서드입니다. dict의 키는
     sheet_cleared(id)  리셋으로 지금 시트의 측정값을 버림 (HMI 쪽 처리)
 
     start() · pause() · resume() · reset() · emergency_stop()   /cell/<이름>   std_srvs/Trigger
-    set_speed(pct)     /cell/set_speed        SetSpeed. 대기 · 일시정지에서만, 저장만 하고
-                                              시작 · 재개할 때 적용 (지금 화면에서는 부르지 않음)
 
 서비스 메서드는 모두 (success, message)를 돌려줍니다.
 """
@@ -29,8 +31,8 @@ import time
 from PyQt5.QtCore import pyqtSignal, QObject, QTimer
 
 from .constants import (
-    CHECK9, DETAIL, ERR, ERROR, ESTOP, FAIL, grip_joint, INFO, JOINT_NAMES, MANUAL, MARK_TRI,
-    MARK_X, PASS, PAUSED, POINTS, PRESS27, READY, REWORK, RUNNING, SPEED_DEFAULT, STEP_NAMES,
+    CHECK9, CHECK9_STEP_X, CHECK9_STEP_Y, ERR, ERROR, ESTOP, FAIL, grip_joint, INFO, JOINT_NAMES,
+    MANUAL, MARK_TRI, MARK_X, PASS, PAUSED, POINTS, PRESS27, READY, REWORK, RUNNING, STEP_NAMES,
     to_robot, TORQUE_REF, WARN,
 )
 
@@ -44,11 +46,16 @@ POSE[8] = POSE[9] = POSE[7]
 POSE[11] = POSE[10]
 GRIP = {1: 45.0, 2: 85.0, 3: 85.0, 4: 20.0, 5: 20.0, 6: 20.0, 7: 12.0, 8: 12.0, 9: 85.0,
         10: 60.0, 11: 85.0}   # RG2 폭 (mm, 데모용 값)
-GRIP_SPEED = 80.0             # mm/s. 그리퍼는 동작 속도 설정과 상관없음
+GRIP_SPEED = 80.0             # mm/s (데모 그리퍼 움직임)
 MEASURE_STEPS = (4, 5, 6)
 PHASES = ((1, 3), (4, 6), (7, 9), (10, 11))   # Action 단위: load · inspect · mark · unload
 HOMING_S = 1.5                # 리셋 뒤 홈까지 가는 시간 (데모)
 FAIL_AT = 14                  # 수작업 시나리오: 15번 점에서 접촉 없음 (EX-05)
+# CHECK9 둘레 8점 (가운데는 PRESS27 값 재사용). check9.py의 NEIGHBORS와 같은 순서
+RING = [(i, j) for j in (-1, 0, 1) for i in (-1, 0, 1) if i or j]
+# CHECK9를 할 수 있는 범위: 시트 가운데에서 (150 - 손끝 30 × 20 mm의 반) 안 (check9.py와 같게)
+CHECK9_BOUND = (150.0 - 30.0 / 2, 150.0 - 20.0 / 2)
+MARK_SIZE = 30.0              # grading.py의 MARK_SIZE_MM
 
 
 class SimBackend(QObject):
@@ -64,9 +71,9 @@ class SimBackend(QObject):
     sheet_cleared = pyqtSignal(int)
 
     TICK = 0.1
-    PACE = 1.0          # 데모 진행 빠르기 배율 (시험용). 속도 50 % = 1배
-    SLOTS = 6
-    CASES = ['normal', 'void', 'soft', 'manual']
+    PACE = 1.0          # 데모 진행 빠르기 배율 (시험용)
+    SLOTS = 2           # task_manager의 slot_count (투입대 2칸)
+    CASES = ['normal', 'void', 'wide', 'manual']
     WEIGHTS = [5, 4, 1, 1]
 
     def __init__(self):
@@ -78,8 +85,6 @@ class SimBackend(QObject):
         self.plan, self.idx, self.t, self.fired = [], 0, 0.0, 0
         self.sheet, self.resume_from = None, None
         self.homing = 0.0                    # > 0: 리셋 뒤 홈으로 가는 중 (남은 초)
-        self.speed_req = SPEED_DEFAULT       # /cell/set_speed로 받은 값 (저장만)
-        self.speed_pct = SPEED_DEFAULT       # 지금 적용 중인 값 (CellState.speed_pct)
         self.acc = {}                        # 단계 → 지금 시트에서 작동한 시간 (InspectionResult.step_times)
         self.depths, self.cur_xy = [], (150.0, 150.0)
         self.q, self.grip_mm = list(HOME), 85.0
@@ -93,22 +98,9 @@ class SimBackend(QObject):
         self.beat.start(200)                 # task_manager처럼 5 Hz
 
     # ================================================================ 서비스
-    def set_speed(self, pct):
-        """/cell/set_speed. 대기 · 일시정지에서만 받고 저장만 합니다. 적용은 start · resume에서."""
-        if self.st not in (READY, PAUSED):
-            return False, '대기 · 일시정지에서만 속도를 바꿀 수 있습니다'
-        pct = int(round(pct))
-        if not 1 <= pct <= 100:
-            return False, '속도는 1~100 % 범위여야 합니다 (0 %는 거절)'
-        self.speed_req = pct
-        return True, f'속도 {pct}% 저장 (시작 · 재개할 때 적용)'
-
     def start(self):
         if self.st != READY:
             return False, '대기 상태에서만 시작할 수 있습니다'
-        if self.speed_req == 0:
-            return False, '속도가 0%라 시작할 수 없습니다'
-        self.speed_pct = self.speed_req
         if self.sheet is None:
             self._new_sheet()
         else:
@@ -116,7 +108,7 @@ class SimBackend(QObject):
             self.resume_from = None
         self.st = RUNNING
         self._enter(0)
-        return True, f'작업을 시작했습니다 (속도 {self.speed_pct}%)'
+        return True, '작업을 시작했습니다'
 
     def pause(self):
         if self.st != RUNNING:
@@ -131,19 +123,14 @@ class SimBackend(QObject):
             return False, '일시정지 상태에서만 재개할 수 있습니다'
         if self.homing:
             return False, '리셋으로 홈에 가는 중입니다. 끝나면 작업 시작을 누르세요'
-        if self.speed_req == 0:
-            return False, '속도가 0%라 재개할 수 없습니다'
-        self.speed_pct = self.speed_req
         self.st = RUNNING
+        # task_manager는 멈춘 Action을 같은 시트로 다시 보냅니다. 측정(inspect)은 홈을 거쳐
+        # 1번 점부터 다시 잽니다 (데모는 홈 이동을 생략하고 4단계 처음으로)
         if self.step in MEASURE_STEPS:
-            # 측정(inspect)을 이어서 할지는 inspection_node가 정합니다. 데모는 멈춘 점부터 이어 갑니다
-            self.detail = STEP_NAMES[self.step]
-            self._emit()
-        else:
-            # task_manager는 멈춘 Action(load · mark · unload)을 같은 시트로 다시 보냅니다
-            first = next(a for a, b in PHASES if a <= self.step <= b)
-            self._enter(next(i for i, e in enumerate(self.plan) if e['step'] >= first))
-        return True, f'재개했습니다 (속도 {self.speed_pct}%, 멈춘 단계부터)'
+            self.depths = []
+        first = next(a for a, b in PHASES if a <= self.step <= b)
+        self._enter(next(i for i, e in enumerate(self.plan) if e['step'] >= first))
+        return True, '재개했습니다 (멈춘 단계부터)'
 
     def reset(self):
         if self.st not in (PAUSED, ERROR, ESTOP):
@@ -192,8 +179,7 @@ class SimBackend(QObject):
                 'step_name': STEP_NAMES[self.step], 'state': self.st, 'item_id': self.item,
                 'slot': self.slot, 'step_start': self.step_start, 'detail': self.detail,
                 'count_pass': self.counts[PASS], 'count_rework': self.counts[REWORK],
-                'count_fail': self.counts[FAIL], 'count_manual': self.counts[MANUAL],
-                'speed_pct': self.speed_pct}
+                'count_fail': self.counts[FAIL], 'count_manual': self.counts[MANUAL]}
 
     def _send(self, signal, *args):
         if self.link_up:
@@ -212,14 +198,18 @@ class SimBackend(QObject):
         self.slot += 1
         case = random.choices(self.CASES, weights=self.WEIGHTS)[0]
         stiff = [float(random.randint(-4, 4)) for _ in POINTS]
+        # 의심점 (0부터 번호, 가장 이상한 점이 있는 둘레 방향). 이상 영역 1곳(작음) = 재작업,
+        # 2곳 이상 = 불합격 (grading.py)
+        suspects = []
         if case == 'void':
-            stiff[POINTS.index((90, 126, False))] = -17.0
-        elif case == 'soft':
-            for i, (x, y, _e) in enumerate(POINTS):
-                if math.hypot(x - 150, y - 150) < 55:       # 결함 원(지름 110 mm) 안의 점
-                    stiff[i] = -float(random.randint(13, 18))
+            suspects = [(POINTS.index((90, 126, False)), (1, 1))]
+        elif case == 'wide':
+            suspects = [(POINTS.index((150, 126, False)), (0, 1)),
+                        (POINTS.index((180, 174, False)), (1, 1))]
+        for i, _toward in suspects:
+            stiff[i] = -float(random.randint(13, 18))
         thick = [round(60.1 + random.uniform(-0.8, 0.8), 1) for _ in POINTS]
-        self.sheet = {'case': case, 'stiff': stiff, 'thick': thick, 'defect': (96, 132),
+        self.sheet = {'case': case, 'stiff': stiff, 'thick': thick, 'suspects': suspects,
                       'depth': [round(23.8 * (1 - s / 100), 1) for s in stiff]}
         self.acc, self.depths = {}, []
         self.plan = self._full_plan()
@@ -240,24 +230,19 @@ class SimBackend(QObject):
             ev.append((0.25 + 27 * 0.22, self._publish_judged))
         plan.append({'step': 4, 'dur': 0.4 + 27 * 0.22, 'ev': ev})
         if case != 'normal':
-            cx, cy = (96, 132) if case == 'void' else (150, 126)
-            where = '({:.0f}, {:.1f})'.format(*to_robot(cx, cy))
+            # CHECK9: 의심점마다 30 × 24 mm 간격 3×3의 둘레 8점 (시트 가장자리 밖은 건너뜀)
             ev, t = [], 0.2
-            for k, (dx, dy) in enumerate([(-18, 0), (18, 0), (0, 18), (0, -18)]):
-                ev.append((t, partial(self._extra, CHECK9, cx + dx, cy + dy,
-                                      f'의심 1곳 {where} → 확인 {k + 1}/4')))
-                t += 0.3
-            if case == 'void':
-                probes = [(cx + dx * r, cy + dy * r) for r in (22, 30)
-                          for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
-                for k, (x, y) in enumerate(probes):
-                    ev.append((t, partial(self._extra, DETAIL, x, y,
-                                          f'의심 1곳 {where} → 확인 4/4 → 탐색 {k + 1}/8')))
-                    t += 0.25
-            else:
-                ev.append((t, self._publish_judged))
+            for i, _toward in s['suspects']:
+                cx, cy, _e = POINTS[i]
+                ring = [(cx + a * CHECK9_STEP_X, cy + b * CHECK9_STEP_Y) for a, b in RING]
+                ring = [(x, y) for x, y in ring if abs(x - 150) <= CHECK9_BOUND[0]
+                        and abs(y - 150) <= CHECK9_BOUND[1]]
+                for k, (x, y) in enumerate(ring):
+                    ev.append((t, partial(self._extra, CHECK9, x, y, i + 1,
+                                          f'CHECK9 #{i + 1} {k + 1}/{len(ring)}')))
+                    t += 0.3
             plan.append({'step': 5, 'dur': t + 0.2, 'ev': ev})
-        if case == 'void':
+            # 6단계: 홈 · RG2 열기. inspect가 끝나면 판정이 나감
             plan.append({'step': 6, 'dur': 1.8, 'ev': [(1.5, self._publish_judged)]})
         if case != 'normal':
             plan += [{'step': 7, 'dur': 1.0, 'ev': []}, {'step': 8, 'dur': 1.5, 'ev': []},
@@ -273,18 +258,8 @@ class SimBackend(QObject):
         self._emit()
 
     def _rate(self):
-        """
-        데모 진행 배율. 속도 50 % = 1배.
-
-        요구서 A-4 제안대로 누르며 재는 속도는 바뀌지 않으므로, 측정 단계(4~6)에서는 시간의 절반
-        (누르는 시간)이 속도와 상관없이 그대로입니다.
-        """
-        s = self.speed_pct / 50.0
-        if s <= 0:
-            return 0.0
-        if self.step in MEASURE_STEPS:
-            return self.PACE / (0.5 + 0.5 / s)
-        return self.PACE * s
+        """데모 진행 배율 (속도는 화면에서 다루지 않으므로 PACE 그대로)."""
+        return self.PACE
 
     def _tick(self):
         self._robot_step()
@@ -347,7 +322,7 @@ class SimBackend(QObject):
             med = sorted(self.depths)[len(self.depths) // 2]
             pct = round((med - depth) / med * 100, 1)
         self._send(self.point, self._point_msg(PRESS27, i + 1, x, y, depth, pct=pct))
-        self.detail = f'27점 스캔 {i + 1}/27'
+        self.detail = f'PRESS27 {i + 1}/27'
         self._emit()
 
     def _fail_point(self, i):
@@ -358,31 +333,34 @@ class SimBackend(QObject):
         self.detail = f'{i + 1}번 점 접촉 없음 → 수작업 대기'
         self._emit()
 
-    def _extra(self, kind, x, y, detail):
-        # CHECK9 / DETAIL 점은 stiffness_pct를 NaN으로 둡니다 (데모 기준). zone 1 = 의심 구역
+    def _extra(self, kind, x, y, zone, detail):
+        # CHECK9 점은 stiffness_pct를 NaN으로 둡니다 (데모 기준). zone = 출발 PRESS27 점 번호
         depth = round(random.uniform(21, 28), 1)
-        self._send(self.point, self._point_msg(kind, -1, x, y, depth, zone=1))
+        self._send(self.point, self._point_msg(kind, -1, x, y, depth, zone=zone))
         self.detail = detail
         self._emit()
 
     def _publish_judged(self):
         """측정(Inspect)이 끝나는 순간 판정을 1회 발행합니다. 최종본은 11단계가 끝나면 나갑니다."""
         s = self.sheet
-        res = {'item_id': self.item, 'grade': PASS, 'defect_type': 0, 'defect_x_mm': 0.0,
-               'defect_y_mm': 0.0, 'defect_d_mm': 0.0, 'defect_depth_mm': 0.0, 'defect_side': 2,
+        # 지름 · 깊이는 재지 않습니다 (grading.py): defect_d_mm · defect_depth_mm = NaN, 위/아래 모름
+        res = {'item_id': self.item, 'grade': PASS, 'defect_type': 0, 'defect_x_mm': NAN,
+               'defect_y_mm': NAN, 'defect_d_mm': NAN, 'defect_depth_mm': NAN, 'defect_side': 2,
                'thickness_map': list(s['thick']), 'stiffness_map': list(s['stiff']),
                'marks': [], 'note': ''}
+        # 이상 영역의 가장 이상한 점(peak) = 의심점 둘레의 한 점. 기호는 peak에 30 mm
+        peaks = [to_robot(POINTS[i][0] + a * CHECK9_STEP_X, POINTS[i][1] + b * CHECK9_STEP_Y)
+                 for i, (a, b) in s['suspects']]
         if s['case'] == 'void':
-            cx, cy = to_robot(*s['defect'])
+            cx, cy = peaks[0]
             res.update(grade=REWORK, defect_type=1, defect_x_mm=cx, defect_y_mm=cy,
-                       defect_d_mm=28.0, defect_depth_mm=38.0, defect_side=1,
-                       marks=[(MARK_TRI, cx, cy, 28.0)])
-            self.detail = f'기공 ({cx:.0f}, {cy:.1f}) 28 mm, 아랫면 쪽 → 재작업'
-        elif s['case'] == 'soft':
-            cx, cy = to_robot(150.0, 150.0)
-            res.update(grade=FAIL, defect_type=2, defect_x_mm=cx, defect_y_mm=cy,
-                       defect_d_mm=110.0, marks=[(MARK_X, cx, cy, 30.0)])
-            self.detail = '넓은 무름 영역 → 불합격'
+                       marks=[(MARK_TRI, cx, cy, MARK_SIZE)])
+            self.detail = f'이상 영역 1곳 (작음) ({cx:.0f}, {cy:.1f}) → 재작업'
+        elif s['case'] == 'wide':
+            cx, cy = peaks[0]
+            res.update(grade=FAIL, defect_type=1, defect_x_mm=cx, defect_y_mm=cy,
+                       marks=[(MARK_X, x, y, MARK_SIZE) for x, y in peaks])
+            self.detail = f'이상 영역 {len(peaks)}곳 → 불합격'
         elif s['case'] == 'manual':
             done = range(FAIL_AT)
             res.update(grade=MANUAL, note=f'27점 스캔 {FAIL_AT + 1}번 점 접촉 없음 (EX-05). 스캔 중단',

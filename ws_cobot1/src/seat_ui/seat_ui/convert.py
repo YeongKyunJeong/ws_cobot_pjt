@@ -86,14 +86,12 @@ class Converter:
         start = seconds(m.step_start)
         if start <= 0.0:            # step_start가 비어 있으면 처음 받은 시각으로
             start = self._step_seen.setdefault((item, step), self.clock())
-        speed = getattr(m, 'speed_pct', None)
         return {
             'stamp': seconds(m.stamp) or self.clock(),
             'step': step, 'step_name': m.step_name, 'state': int(m.state),
             'item_id': item, 'slot': int(m.slot), 'step_start': start, 'detail': m.detail,
             'count_pass': int(m.count_pass), 'count_rework': int(m.count_rework),
             'count_fail': int(m.count_fail), 'count_manual': int(m.count_manual),
-            'speed_pct': None if speed is None else int(speed),
         }
 
     # ------------------------------------------------------- /inspection/point

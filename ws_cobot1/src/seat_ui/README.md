@@ -6,7 +6,7 @@
 ## 빌드 · 실행
 
 ```bash
-sudo apt install python3-pyqt5 python3-numpy fonts-noto-cjk
+sudo apt install python3-pyqt5 python3-numpy python3-scipy python3-matplotlib fonts-noto-cjk
 cd ~/ws_cobot_pjt/ws_cobot1
 colcon build --packages-select seat_interfaces seat_ui
 source install/setup.bash
@@ -22,7 +22,7 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 
 | 방향 | 이름 | 타입 | 화면 |
 |---|---|---|---|
-| 구독 | `/cell/state` | CellState (best effort) | 상태등, 단계, 수량, 속도. 5초 안 오면 "연결 끊김" |
+| 구독 | `/cell/state` | CellState (best effort) | 상태등, 단계, 수량. 5초 안 오면 "연결 끊김" |
 | 구독 | `/cell/alarm` | Alarm | 알람 이력, 로그 |
 | 구독 | `/inspection/point` | MeasurePoint | 누름 시트, 실시간 히트맵, 점 측정 표 |
 | 구독 | `/inspection/judged` | InspectionResult | 측정 직후 판정 미리 보기 (발행될 때만) |
@@ -30,7 +30,6 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 | 구독 | `/dsr01/joint_states` | JointState | 로봇 상태 창: 각도(rad → 도), 토크(effort) |
 | 구독 | `/onrobot_joint_states` | JointState | 그리퍼 폭 (`seat_motion/gripper.py`와 같은 환산) |
 | 호출 | `/cell/start` · `pause` · `resume` · `reset` · `emergency_stop` | std_srvs/Trigger | 하단 버튼 |
-| (호출 안 함) | `/cell/set_speed` | SetSpeed | 화면에서 속도 설정은 일단 뺐습니다 (백엔드 `set_speed()`는 남아 있음) |
 | 호출 | `/dsr01/dsr_controller2/aux_control/get_joint_torque` | dsr_msgs2/GetJointTorque | joint_states의 effort가 비었거나 0 · NaN뿐일 때만 5 Hz |
 
 서비스 응답은 최대 6초 기다리고, 기다리는 동안에도 화면은 움직입니다 (리셋 응답 중에도 비상정지가 눌림).
@@ -41,7 +40,6 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 - `MeasurePoint.stiffness_pct`: 없으면 화면이 깊이로 강성 %를 어림합니다. 같은 시트 · 같은 그룹(가장자리 13 / 안쪽 14)의
   깊이 중앙값 대비, 시트 10점 · 그룹 4점부터. 표에서는 `*`, 점 상세에서는 "(어림)"으로 표시하고, 판정이 오면 `stiffness_map`으로 바뀝니다.
 - `/inspection/judged`: 아무도 안 내면 판정 색 · 판정 결과는 `/inspection/result`(배출 후)에 나옵니다.
-- `seat_interfaces/SetSpeed`: 타입이 없으면 속도를 보내지 않고 로그에 경고만 남기고 시작합니다.
 - `dsr_msgs2`: 없으면 토크 서비스 없이 effort만 씁니다. 둘 다 없으면 "토크 값이 오지 않아요"를 보여 줍니다.
   두산 드라이버(`dsr_hardware2`)는 effort를 채우지 않아 NaN으로 오므로, 실제 로봇에서는 토크 서비스 값이 표시됩니다.
   일부 관절만 NaN이면 그 관절만 `-`로 표시합니다.
@@ -62,21 +60,30 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 
 - 메시지 좌표(로봇 베이스 mm)를 그대로 화면 글자 · 로그 · DB에 씁니다.
 - 그릴 때만 시트 좌표로 바꿉니다: 로봇 = 시트 + (305, -127.5). 1번 점 = 시트 (30, 30) = 로봇 (335, -97.5), 27번 = (545, 142.5).
-- 점 번호는 팀 27점 표 순서입니다 (1번이 왼쪽 아래). 실제로 보는 방향과 다르면 `constants.py`의 `VIEW_FLIP_X` / `VIEW_FLIP_Y`를 바꾸세요.
+- 점 번호는 팀 27점 표 순서입니다 (1번이 시트 좌표 왼쪽 아래). 누름 시트 그림은 반시계 방향으로 90도 돌려서 보여 줍니다 (`VIEW_ROTATE_CCW`). 실제로 보는 방향과 다르면 `constants.py`의 `VIEW_FLIP_X` / `VIEW_FLIP_Y` / `VIEW_ROTATE_CCW`를 바꾸세요.
+- CHECK9 점(`kind` = CHECK9)은 의심점마다 30 × 24 mm 간격 3×3의 둘레 8점이고, `zone`이 출발 PRESS27 점 번호입니다. 누름 시트에 주황 +로 그리고, 누른 순서대로 이름표 `n-1` ~ `n-8`(n = zone)을 붙입니다. 같은 자리를 다시 누른 값(실패 재측정)은 새 이름 없이 값만 바꿉니다.
+- 점 고르기: 누름 시트에서 27점과 CHECK9 점(+ 9 mm 안)을 누르면 오른쪽 "점 상세"에 값이 나오고, 점 측정 표에서도 같은 줄이 선택됩니다 (표는 27점 다음에 CHECK9 점을 누른 순서대로).
+- 히트맵도 누름 시트와 같은 방향(회전 · 뒤집기)으로 그립니다. 그래서 히트맵에서 고른 점의 파란 동그라미가 그림의 점과 겹칩니다.
 
 ## 화면 동작 요약
 
-- **측정 중:** 점이 초록으로 채워지고 히트맵은 받은 점만으로 그립니다. NaN은 건너뜁니다.
-- **판정:** 결함 원 안의 점이 재작업 · 불합격 색으로 바뀝니다. 두꺼움 · 얇음은 중앙값 ±3 mm 밖의 점입니다.
-  누름 시트에 기공 범위(초록 원)와 펜으로 그릴 기호(보라)를 겹쳐 그립니다. 히트맵에는 색과 값만 있습니다.
+- **측정 중:** 지금 누르는 점은 파랑, 다 잰 점은 **측정 완료**(진한 청회색, 판정 전)로 채워집니다. 히트맵은 받은 점만으로 그립니다. NaN은 건너뜁니다.
+- **판정:** 측정 완료 점이 정상(초록)으로 바뀌고, 문제 구역의 점은 재작업 · 불합격 색으로 바뀝니다. `/inspection/judged`가 없으면 배출 후 `/inspection/result`에서 바뀝니다.
+  - 기공(이상 영역): 지름은 재지 않으므로(`defect_d_mm` · `defect_depth_mm` = NaN) 기호 위치(이상 영역의 가장 이상한 점)가 속한 CHECK9 구역의 출발 PRESS27 점을 칠합니다. 기호가 PRESS27 점 위면 그 점, CHECK9 점을 모르면(이력) 가장 가까운 점.
+  - 두꺼움 · 얇음: 중앙값 ±3 mm 밖의 점.
+  - 판정 결과 칸은 등급 · 불량 유형 · 위치 · 표시 · 두께 · 비고입니다 (지름 · 위/아래 칸 없음).
+  누름 시트에 펜으로 그릴 기호(보라)를 겹쳐 그립니다. 히트맵에는 색과 값만 있습니다.
 - **측정 실패(ok = false):** 연보라 점, 로그 WARN.
-- **재개:** 일시정지에서만. task_manager가 멈춘 Action을 같은 시트로 다시 보냅니다 (투입 · 표시 · 배출은 1 · 7 · 10단계부터, 측정을 이어서 할지는 inspection_node가 정함). 데모는 측정이면 멈춘 점부터 이어 갑니다.
+- **히트맵 보간:** 27점 값을 scipy thin-plate RBF로 보간합니다. 측정점에서는 값이 정확히 같고, 측정값의 최솟값 ~ 최댓값 밖으로는 나가지 않게 자릅니다 (점이 3개 미만 · 한 줄뿐이거나 scipy가 없으면 거리 가중 평균). 2D와 3D가 같은 보간을 씁니다.
+- **히트맵 2D / 3D:** 히트맵 보기에서 왼쪽 `2D` · `3D` 버튼으로 고릅니다. 3D는 matplotlib 곡면입니다 (`heat3d.py`): 축은 로봇 베이스 mm와 실제 값(강성 % · 두께 mm), 오른쪽에 색 막대, 높이는 값 그대로입니다 (강성: + 단단함 위, - 무름 아래 / 두께: 두꺼울수록 위). 처음 각도는 2D와 같은 방향에서 비스듬히 본 모양이고, 축 안의 빈 곳을 끌어서 돌리고, 두 번 누르면 처음 각도, 점을 누르면 고릅니다. matplotlib가 없으면 QPainter로 그린 간단한 3D가 대신 나옵니다.
+- 필요한 패키지: `python3-scipy`, `python3-matplotlib` (package.xml에 적음, Ubuntu 24.04 apt).
+- **재개:** 일시정지에서만. task_manager가 멈춘 Action을 같은 시트로 다시 보냅니다 (투입 · 측정 · 표시 · 배출은 1 · 4 · 7 · 10단계부터). 측정(4~6단계)은 홈을 거쳐 1번 점부터 다시 재므로, 화면은 재개할 때(또는 1번 점이 다시 오면) 그 시트의 이전 측정값을 버립니다 (DB 점은 `discarded` = 1). 데모도 4단계 처음부터 다시 합니다.
 - **리셋:** 일시정지 · 오류 · 비상정지에서만. 알람을 지우고 지금 시트의 측정값 · 단계 시간을 버립니다. 홈에 닿을 때까지 상태는 그대로라 그동안 재개 · 리셋 버튼을 막습니다. READY가 되면 task_manager는 그 시트를 같은 번호로 1단계부터 다시 검사합니다.
 - **단계 시간:** 작동(RUNNING) 중인 시간만 단계별로 더합니다 (task_manager의 `step_times`와 같은 방식).
-- **속도:** 하단 바는 `/cell/state`의 `speed_pct`(지금 적용 중인 속도)를 읽기 전용으로 보여 줍니다. 화면에서 바꾸지 않으므로 task_manager의 값(처음 50 %)이 그대로 쓰입니다.
+- **속도:** HMI는 속도를 다루지 않습니다 (보여 주지도, `/cell/set_speed`를 부르지도, 저장하지도 않음). task_manager의 값이 그대로 쓰입니다.
 - **로봇 상태 창:** 토크 막대는 URDF 관절 토크 한계(J1 · J2 163, J3 96, J4~J6 50 N·m) 대비입니다.
 - **재연결 (EX-12):** 셀이 도는 중에 HMI를 켜면 지금 상태를 받아 새 작업 기록으로 이어서 보여 줍니다.
-- **창 닫기:** 작동 중에는 막습니다. 연결이 끊겼으면 닫을 수 있습니다.
+- **창 닫기:** 대기 · 일시정지에서 닫을 수 있습니다 (일시정지라도 리셋으로 홈에 가는 중이면 막음). 작동 중 · 오류 · 비상정지에서는 막고, 연결이 끊겼으면 닫을 수 있습니다.
 
 ## 이력 (SQLite)
 
@@ -85,8 +92,8 @@ ros2 run seat_ui ui_bridge_demo            # 로봇 · ROS 없이 데모 (python
 | 표 | 내용 |
 |---|---|
 | `runs` | 작업 시작 1회 = 한 줄 |
-| `sheets` | 등급, 결함, 27점 지도, `step_times`(11개, 건너뜀 -1), `cycle_time_s`, `speeds`, `note` |
-| `points` | 점 측정 (`stiffness_pct`, `zone`, `ok`, 리셋으로 버린 값은 `discarded` = 1) |
+| `sheets` | 등급, 결함, 27점 지도, `step_times`(11개, 건너뜀 -1), `cycle_time_s`, `note` |
+| `points` | 점 측정 (`stiffness_pct`, `zone`, `ok`, 리셋 · 측정 재시작으로 버린 값은 `discarded` = 1) |
 | `alarms` · `logs` | 알람, 로그 |
 | `heatmaps` | 최종 히트맵 PNG 경로 |
 

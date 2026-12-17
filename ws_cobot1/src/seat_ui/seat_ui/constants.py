@@ -18,8 +18,10 @@ GRADE_TEXT = {PASS: '합격', REWORK: '재작업', FAIL: '불합격', MANUAL: '�
 GRADE_CODE = {PASS: 'PASS', REWORK: 'REWORK', FAIL: 'FAIL', MANUAL: 'MANUAL'}
 DEFECT_TEXT = {0: '없음', 1: '기공 (VOID)', 2: '연질 (SOFT)', 3: '경질 (HARD)',
                4: '두꺼움 (THICK)', 5: '얇음 (THIN)'}
-SIDE_TEXT = {0: '윗면 쪽', 1: '아랫면 쪽', 2: '알 수 없음'}
-PRESS27, CHECK9, DETAIL, CURVE = range(4)   # MeasurePoint 측정 단계 (CURVE: 하중 곡선은 미사용, 값만 msg와 맞춤)
+# MeasurePoint 측정 단계. 지금은 PRESS27 · CHECK9만 옵니다 (DETAIL · CURVE는 뺐고 값만 msg와 맞춤)
+PRESS27, CHECK9, DETAIL, CURVE = range(4)
+# CHECK9: 의심점마다 30 × 24 mm 간격 3×3 (가운데는 PRESS27 값 재사용, 둘레 8점). zone = 출발 PRESS27 점 번호
+CHECK9_STEP_X, CHECK9_STEP_Y = 30.0, 24.0           # seat_inspection/config/seat_scan.yaml과 같게
 MARK_X, MARK_TRI, MARK_O = range(3)
 MARK_TEXT = {MARK_X: 'X', MARK_TRI: '△', MARK_O: 'O'}
 DRAWN_PENDING, DRAWN_OK, DRAWN_SKIPPED = range(3)   # Mark.drawn
@@ -27,9 +29,10 @@ STIFFNESS, THICKNESS = 0, 1
 INFO, WARN, ERR = range(3)                          # Alarm.level
 LEVEL_NAME = {INFO: 'INFO', WARN: 'WARN', ERR: 'ERROR'}
 
-STEP_NAMES = ['', '칸 확인 · 집어 운반', '내려놓기', '정렬 · 가장자리 짚기', '27점 누름 스캔',
-              '확인 · 경계 탐색', '압자 반납', '펜 집기 · 끝 높이', '기호 그리기', '펜 반납',
-              '밀어내고 모서리 잡기', '등급별 분류 · 적치']
+# seat_task/steps.py의 STEP_NAMES와 같게 (화면 위쪽 · 로그는 /cell/state의 step_name을 그대로 씀)
+STEP_NAMES = ['', '집어서 눕혀 운반', '부드럽게 놓기', '밀어 정렬 + 홈 복귀', 'RG2 닫기 · PRESS27',
+              'CHECK9', '홈 · RG2 열기', '펜 집기 + 끝 높이', '기호 그리기', '펜 반납',
+              '밀어내고 잡기', '등급별 분류 · 기록']
 STAGES = [('투입', 1, 2), ('위치 확정', 3, 3), ('측정 · 판정', 4, 6), ('결함 표시', 7, 9),
           ('배출', 10, 11)]
 
@@ -52,9 +55,8 @@ GRADE_COLOR = {PASS: GREEN, REWORK: AMBER, FAIL: RED, MANUAL: VIOLET}
 LINK_TIMEOUT = 5.0  # /cell/state가 이 시간(초) 동안 안 오면 연결 끊김
 LOG_LINES = 500     # 로그 서랍에 보이는 최대 줄 수
 THICK_LIMIT = 3.0   # 두께가 중앙값에서 이 mm 넘게 벗어난 점은 THICK / THIN 대상
-SPEED_DEFAULT = 50  # 속도 처음 값 (%). task_manager의 처음 값과 같게
 
-# 사이클 목표 시간(초, 속도 100 % 기준). 기획서 값이 바뀌면 여기만 고치면 됩니다.
+# 사이클 목표 시간(초, 기획서 BR-04). 기획서 값이 바뀌면 여기만 고치면 됩니다.
 TARGET_NORMAL = 110     # 1~4, 10, 11단계만 거친 정상 시트
 TARGET_CHECKED = 130    # 5 · 6단계(확인)까지 거친 시트
 TARGET_DEFECT = 150     # 7~9단계(기호 표시)까지 거친 시트
@@ -67,6 +69,9 @@ P_NOW, P_NOW_LINE = '#A9CCF0', '#3C87BE'
 P_TODO, P_RING = '#C4C8CD', '#6B6246'
 P_TEXT, P_TODO_TEXT = '#3F3A28', '#4F555C'
 P_MISS = '#D6C8F2'      # 측정 실패 점 (MeasurePoint.ok = false)
+# 측정 완료: 다 쟀지만 판정은 아직인 점. 판정 전에 '정상'(초록)으로 보이지 않게, 다른 점 색(모두 연한
+# 파스텔)과 밝기 · 색상이 다른 진한 청회색. 글자는 흰색
+P_DONE, P_DONE_TEXT = '#5B6B82', '#FFFFFF'
 
 # ---------------------------------------------------------------- 시트와 27점
 SHEET_MM = 300.0
@@ -74,6 +79,7 @@ SHEET_OFFSET = (305.0, -127.5)      # 로봇 베이스 = 시트 + 이 값 (1번 
 # 화면 방향: 시트 x는 오른쪽, 시트 y는 위쪽 (1번 점이 왼쪽 아래). 실제 셀에서 보는 방향과 다르면 뒤집으세요.
 VIEW_FLIP_X = False
 VIEW_FLIP_Y = False
+VIEW_ROTATE_CCW = True      # 누름 시트 그림을 반시계 방향으로 90도 돌려서 보여 줍니다
 
 
 def sheet_points():

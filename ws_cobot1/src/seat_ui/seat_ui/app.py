@@ -13,7 +13,7 @@ from PyQt5.QtCore import QTimer
 from PyQt5.QtGui import QFont, QKeySequence
 from PyQt5.QtWidgets import QApplication, QMainWindow, QMessageBox, QShortcut, QStackedWidget
 
-from .constants import INFO, READY
+from .constants import INFO, PAUSED, READY
 from .history_db import HistoryDB
 from .login_page import LoginPage
 from .main_page import MainPage
@@ -25,7 +25,7 @@ class MainWindow(QMainWindow):
     def __init__(self, backend, title='시트 쿠션 검사 HMI'):
         super().__init__()
         self.setWindowTitle(title)
-        self.resize(1280, 860)
+        self.resize(1600, 960)          # 최대화를 풀었을 때의 크기
         self.backend = backend
         self.db = HistoryDB()
         self.pages = QStackedWidget()
@@ -49,10 +49,15 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentWidget(self.login)
 
     def closeEvent(self, e):
-        if self.main.cell['state'] != READY and self.main.link_ok:
-            self.main.log(INFO, '접속', '작동 중 창 닫기를 막았습니다')
+        m = self.main
+        st = m.cell['state']
+        # 대기 · 일시정지에서 닫을 수 있음. 일시정지라도 리셋으로 홈에 가는 중이면 로봇이 움직이므로 막음
+        closable = (not m.link_ok or st == READY
+                    or (st == PAUSED and not m.resetting))
+        if not closable:
+            m.log(INFO, '접속', '작동 중 창 닫기를 막았습니다')
             QMessageBox.warning(self, '종료할 수 없음', '로봇 작동 중에는 창을 닫을 수 없습니다.\n'
-                                '대기 상태에서 닫으세요.')
+                                '대기 또는 일시정지 상태에서 닫으세요.')
             e.ignore()
         else:
             self.db.close()
@@ -76,5 +81,5 @@ def demo_main():
     from .sim_backend import SimBackend
     app = make_app(sys.argv)
     window = MainWindow(SimBackend(), '시트 쿠션 검사 HMI (데모)')
-    window.show()
+    window.showMaximized()          # 항상 화면 가득 (창 최대화)
     sys.exit(app.exec_())

@@ -18,7 +18,7 @@ def main(args=None):
     app = make_app(remove_ros_args(sys.argv))
     backend = RosBackend()
     window = MainWindow(backend)
-    window.show()
+    window.showMaximized()          # 항상 화면 가득 (창 최대화)
     code = app.exec_()
     backend.shutdown()
     rclpy.try_shutdown()

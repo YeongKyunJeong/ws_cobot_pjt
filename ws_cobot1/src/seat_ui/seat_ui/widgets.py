@@ -10,13 +10,16 @@ from PyQt5.QtWidgets import QFrame, QGridLayout, QLabel, QSizePolicy, QVBoxLayou
 
 from .constants import (
     AMBER, BAR, BAR_CHIP, BAR_CHIP_TEXT,
-    BG, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DETAIL, DRAWN_OK, DRAWN_PENDING,
+    BG, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DRAWN_OK, DRAWN_PENDING,
     DRAWN_SKIPPED, ERROR, ESTOP, FAIL, GRADE_CODE, GRADE_COLOR, GRADE_TEXT, GREEN, LINE, MANUAL,
-    MARK_TEXT, MUTED, nearest_point, P_FAIL, P_MISS, P_NOW, P_NOW_LINE, P_OK, P_REWORK, P_RING,
+    MARK_TEXT, MUTED, nearest_point, P_DONE, P_DONE_TEXT, P_FAIL, P_MISS, P_NOW, P_NOW_LINE, P_OK,
+    P_REWORK, P_RING,
     P_SHEET, P_SHEET_LINE, P_TEXT, P_TODO, P_TODO_TEXT, PANEL, PANEL2, PASS, PAUSED, POINTS, READY,
-    RED, SHEET_MM, SIDE_TEXT, STAGES, TEXT, to_sheet, VIEW_FLIP_X, VIEW_FLIP_Y,
+    RED, SHEET_MM, STAGES, TEXT, to_sheet, VIOLET,
 )
-from .drawing import draw_mark, font_px, is_flagged
+from .drawing import (
+    draw_mark, flagged_points, font_px, paint_heat3d, VIEW3D_DEFAULT, view_frac, view_to_sheet,
+)
 
 DRAWN_TEXT = {DRAWN_OK: ' (그림)', DRAWN_SKIPPED: ' (미표시)'}
 
@@ -46,21 +49,38 @@ def dot_icon(color, size=12):
 
 
 class SheetCanvas(QWidget):
-    """누름 시트(파스텔)를 직접 그리거나, 히트맵 PNG를 띄웁니다. 점을 누르면 point_clicked."""
+    """
+    누름 시트(파스텔)를 직접 그리거나, 2D 히트맵 그림 · 3D 히트맵 곡면을 띄웁니다.
 
-    point_clicked = pyqtSignal(int)
+    mode: 'press' · 'image'(2D) · '3d'. 점을 누르면 point_clicked(키). 키는 PRESS27이면 점 번호
+    (0부터, int), CHECK9이면 이름표 (예: '11-3' = 11번 점 둘레에서 셋째로 누른 점, str).
+    3D에서는 끌어서 돌리고, 두 번 누르면 처음 각도로 돌아갑니다.
+    """
+
+    point_clicked = pyqtSignal(object)
+    PICK_CHECK_MM = 9.0     # CHECK9 점은 이 거리 안을 누르면 고름 (27점은 12 mm)
 
     def __init__(self):
         super().__init__()
         self.mode = 'press'
         self.image = None
+        self.heat = None        # 3D: (27점 값, 강성 / 두께)
         self.placeholder = ''
         self.rec, self.live = None, False
         self.now_idx = None     # PRESS27 중 지금 누르는 점 (0부터). 메인 화면이 정합니다.
         self.current, self.selected = None, None
+        self.az, self.el = VIEW3D_DEFAULT
+        self._drag = None       # 3D 돌리기: (누른 위치, 그때 az, el, 움직였나)
+        self._picks = []        # 3D: 화면에 그린 점 위치 (클릭용)
         self.setMinimumSize(280, 280)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setCursor(Qt.PointingHandCursor)
+
+    def find_extra(self, key):
+        """이름표(str)에 맞는 CHECK9 점 dict, 없으면 None."""
+        if not isinstance(key, str):
+            return None
+        return next((e for e in (self.rec or {}).get('extras', []) if e['label'] == key), None)
 
     def _rects(self):
         if self.mode == 'image':
@@ -71,15 +91,9 @@ class SheetCanvas(QWidget):
         r = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
         return r, r
 
-    @staticmethod
-    def view_frac(x, y):
-        """시트 좌표 → 화면 비율 (0~1, 왼쪽 위가 0). VIEW_FLIP_X/Y를 따릅니다."""
-        u, v = x / SHEET_MM, 1.0 - y / SHEET_MM
-        return (1.0 - u if VIEW_FLIP_X else u), (1.0 - v if VIEW_FLIP_Y else v)
-
     def to_px(self, sheet, x, y):
         """시트 좌표 (mm) → 화면 픽셀."""
-        u, v = self.view_frac(x, y)
+        u, v = view_frac(x, y)
         return QPointF(sheet.left() + u * sheet.width(), sheet.top() + v * sheet.height())
 
     def robot_px(self, sheet, x, y):
@@ -87,17 +101,62 @@ class SheetCanvas(QWidget):
         return self.to_px(sheet, *to_sheet(x, y))
 
     def mousePressEvent(self, e):
+        if self.mode == '3d':
+            if self.heat is not None:
+                self._drag = (e.pos(), self.az, self.el, False)
+            return
         if self.mode == 'image' and self.image is None:
             return
         _all, sheet = self._rects()
         if not sheet.contains(e.pos()):
             return
-        u = (e.pos().x() - sheet.left()) / sheet.width()
-        v = (e.pos().y() - sheet.top()) / sheet.height()
-        u, v = (1.0 - u if VIEW_FLIP_X else u), (1.0 - v if VIEW_FLIP_Y else v)
-        idx = nearest_point(u * SHEET_MM, (1.0 - v) * SHEET_MM)
+        sx, sy = view_to_sheet((e.pos().x() - sheet.left()) / sheet.width(),
+                               (e.pos().y() - sheet.top()) / sheet.height())
+        key = self._pick(sx, sy)
+        if key is not None:
+            self.point_clicked.emit(key)
+
+    def _pick(self, sx, sy):
+        """시트 좌표 (mm)에서 가장 가까운 점의 키. 누름 시트에서만 CHECK9 점도 고릅니다."""
+        best, dist = None, math.inf
+        idx = nearest_point(sx, sy)
         if idx is not None:
-            self.point_clicked.emit(idx)
+            best, dist = idx, math.hypot(POINTS[idx][0] - sx, POINTS[idx][1] - sy)
+        if self.mode == 'press':
+            for e in (self.rec or {}).get('extras', []):
+                ex, ey = to_sheet(e['x_mm'], e['y_mm'])
+                d = math.hypot(ex - sx, ey - sy)
+                if d <= self.PICK_CHECK_MM and d < dist:
+                    best, dist = e['label'], d
+        return best
+
+    def mouseMoveEvent(self, e):
+        if self._drag is None:
+            return
+        start, az, el, moved = self._drag
+        dx, dy = e.pos().x() - start.x(), e.pos().y() - start.y()
+        moved = moved or abs(dx) + abs(dy) > 4
+        self._drag = (start, az, el, moved)
+        if moved:
+            self.az = az - dx * 0.01
+            self.el = min(math.radians(90.0), max(math.radians(8.0), el + dy * 0.01))
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        if self._drag is None:
+            return
+        moved = self._drag[3]
+        self._drag = None
+        if not moved:                       # 끌지 않고 눌렀다 뗌 = 점 고르기
+            near = [(math.hypot(c.x() - e.pos().x(), c.y() - e.pos().y()), i)
+                    for i, c in self._picks]
+            if near and min(near)[0] <= 16:
+                self.point_clicked.emit(min(near)[1])
+
+    def mouseDoubleClickEvent(self, _e):
+        if self.mode == '3d':
+            self.az, self.el = VIEW3D_DEFAULT
+            self.update()
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -105,6 +164,17 @@ class SheetCanvas(QWidget):
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         whole, sheet = self._rects()
         k = sheet.width() / SHEET_MM
+        if self.mode == '3d':
+            if self.heat is None:
+                self._picks = []
+                p.setPen(QColor(MUTED))
+                p.setFont(font_px(16))
+                p.drawText(self.rect(), Qt.AlignCenter, self.placeholder)
+                return
+            sel = self.selected if isinstance(self.selected, int) else None
+            self._picks = paint_heat3d(p, QRectF(self.rect()).adjusted(8, 8, -8, -8),
+                                       *self.heat, self.az, self.el, sel)
+            return
         if self.mode == 'image':
             if self.image is None:
                 p.setPen(QColor(MUTED))
@@ -114,15 +184,21 @@ class SheetCanvas(QWidget):
             p.drawImage(whole, self.image)
         else:
             self._paint_press(p, sheet, k)
-        if self.selected is not None:
+        extra = self.find_extra(self.selected)
+        if isinstance(self.selected, int):
             x, y, _e = POINTS[self.selected]
             p.setPen(QPen(QColor(BLUE), 3))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self.to_px(sheet, x, y), 16 * k, 16 * k)
+        elif extra is not None:
+            p.setPen(QPen(QColor(BLUE), 3))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(self.robot_px(sheet, extra['x_mm'], extra['y_mm']), 10 * k, 10 * k)
 
-    def _fill(self, i, result):
-        """판정 결과가 오면 결함 원 안의 점만 등급 색으로 바꿉니다."""
-        if is_flagged(result, i):
+    @staticmethod
+    def _fill(i, result, flagged):
+        """판정 결과가 오면 문제 구역의 점(flagged_points)만 등급 색으로 바꿉니다."""
+        if i in flagged:
             return {PASS: P_OK, FAIL: P_FAIL}.get(result['grade'], P_REWORK)
         return P_OK
 
@@ -136,6 +212,7 @@ class SheetCanvas(QWidget):
 
         rec = self.rec or {}
         measured, result = rec.get('measured', {}), rec.get('result')
+        flagged = flagged_points(result, rec.get('extras', []))
         current = self.current if self.live else None      # 로봇 좌표
         now_idx = self.now_idx if self.live else None
         if now_idx is not None:
@@ -155,7 +232,13 @@ class SheetCanvas(QWidget):
                 p.setBrush(QColor(P_NOW))
             elif i in measured:
                 p.setPen(QPen(QColor(P_RING), 1.3))
-                p.setBrush(QColor(self._fill(i, result) if measured[i]['ok'] else P_MISS))
+                if not measured[i]['ok']:
+                    fill = P_MISS
+                elif result is None:            # 판정 전: 측정 완료 (아직 정상이라고 할 수 없음)
+                    fill, text_color = P_DONE, P_DONE_TEXT
+                else:
+                    fill = self._fill(i, result, flagged)
+                p.setBrush(QColor(fill))
             else:
                 p.setPen(QPen(QColor(P_RING), 1.3, Qt.DashLine))
                 p.setBrush(QColor(P_TODO))
@@ -163,33 +246,33 @@ class SheetCanvas(QWidget):
             p.drawEllipse(c, r, r)
             p.setPen(QColor(text_color))
             p.drawText(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), Qt.AlignCenter, str(i + 1))
-        for kind, x, y in rec.get('extras', []):
-            c = self.robot_px(sheet, x, y)
-            if kind == CHECK9:
-                p.setPen(QPen(QColor('#C2410C'), 2.2))
+        for e in rec.get('extras', []):
+            c = self.robot_px(sheet, e['x_mm'], e['y_mm'])
+            color = QColor(VIOLET if not e['ok'] else '#C2410C')   # 측정 실패는 보라
+            if e['kind'] == CHECK9:
+                p.setPen(QPen(color, 2.2))
                 p.drawLine(QPointF(c.x() - 6 * k, c.y()), QPointF(c.x() + 6 * k, c.y()))
                 p.drawLine(QPointF(c.x(), c.y() - 6 * k), QPointF(c.x(), c.y() + 6 * k))
-            elif kind == DETAIL:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor('#4A4430'))
-                p.drawEllipse(c, 3 * k, 3 * k)
             else:
-                p.setPen(QPen(QColor('#C2410C'), 2))
+                p.setPen(QPen(color, 2))
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(c, 6 * k, 6 * k)
         if current is not None and now_idx is None:
             p.setPen(QPen(QColor(P_NOW_LINE), 3))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self.robot_px(sheet, *current), 11 * k, 11 * k)
-        if result and result['defect_type'] == 1 and result['defect_d_mm'] > 0:
-            p.setPen(QPen(QColor('#12A54A'), max(2.0, 2.5 * k)))     # 기공 범위 (등가 지름)
-            p.setBrush(Qt.NoBrush)
-            r_px = result['defect_d_mm'] / 2 * k
-            centre = self.robot_px(sheet, result['defect_x_mm'], result['defect_y_mm'])
-            p.drawEllipse(centre, r_px, r_px)
         for symbol, x, y, size in (result or {}).get('marks', []):   # 펜으로 그릴 표시 (실제 크기)
             c = self.robot_px(sheet, x, y)
             draw_mark(p, symbol, c.x(), c.y(), size * k, width=max(2.5, 3 * k))
+        p.setFont(font_px(6.5 * k, True))
+        for e in rec.get('extras', []):     # 이름표 (n-1 ~ n-8, 누른 순서). 기호에 가리지 않게 맨 위
+            c = self.robot_px(sheet, e['x_mm'], e['y_mm'])
+            box = QRectF(c.x() - 13 * k, c.y() + 5.5 * k, 26 * k, 7.5 * k)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 190))
+            p.drawRoundedRect(box.adjusted(5 * k, 0, -5 * k, 0), 2, 2)
+            p.setPen(QColor('#7C2D12'))
+            p.drawText(box, Qt.AlignCenter, e['label'])
 
 
 class Lamp(QWidget):
@@ -272,7 +355,8 @@ class ResultView(QWidget):
         grid = QGridLayout(self.body)
         grid.setHorizontalSpacing(18)
         self.values = {}
-        for row, key in enumerate(['등급', '불량 유형', '위치', '등가 지름', '깊이', '표시', '두께', '비고']):
+        # 기공 지름 · 깊이(위/아래)는 재지 않으므로 (defect_d_mm · defect_depth_mm = NaN) 칸을 두지 않습니다
+        for row, key in enumerate(['등급', '불량 유형', '위치', '표시', '두께', '비고']):
             grid.addWidget(label(key, 14, MUTED), row, 0)
             self.values[key] = label('', 15, TEXT, True)
             self.values[key].setWordWrap(True)
@@ -293,11 +377,9 @@ class ResultView(QWidget):
         v['등급'].setText(f'{GRADE_TEXT[g]} ({GRADE_CODE[g]})')
         v['등급'].setStyleSheet(f'color:{GRADE_COLOR[g]};font-size:18px;font-weight:bold;')
         v['불량 유형'].setText(DEFECT_TEXT[r['defect_type']])
-        has = r['defect_type'] != 0
+        has = (r['defect_type'] != 0 and math.isfinite(r['defect_x_mm'])
+               and math.isfinite(r['defect_y_mm']))
         v['위치'].setText(f"({r['defect_x_mm']:.0f}, {r['defect_y_mm']:.0f}) mm" if has else '-')
-        v['등가 지름'].setText(f"{r['defect_d_mm']:.0f} mm" if has else '-')
-        v['깊이'].setText(f"{SIDE_TEXT[r['defect_side']]} (덮개층 약 {r['defect_depth_mm']:.0f} mm)"
-                        if r['defect_type'] == 1 else '-')
         drawn = r.get('marks_drawn') or [DRAWN_PENDING] * len(r['marks'])
         final = any(t > 0 for t in r.get('step_times') or [])
         v['표시'].setText(', '.join(

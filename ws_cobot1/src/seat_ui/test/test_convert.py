@@ -96,7 +96,8 @@ def test_cell_state_without_step_start_uses_first_seen_time():
            slot=1, step_start=zero, detail='', count_pass=0, count_rework=0, count_fail=0,
            count_manual=0, speed_pct=70)
     d = conv.cell_state(m)
-    assert d['step_start'] == 100.0 and d['stamp'] == 5.5 and d['speed_pct'] == 70
+    assert d['step_start'] == 100.0 and d['stamp'] == 5.5
+    assert 'speed_pct' not in d             # 속도는 화면에서 쓰지 않음
     assert seconds(NS(sec=1, nanosec=250000000)) == 1.25
 
 

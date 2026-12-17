@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS sheets (
     run_id INTEGER, item_id INTEGER, slot INTEGER, started REAL, finished REAL,
     grade INTEGER, defect_type INTEGER, defect_x_mm REAL, defect_y_mm REAL, defect_d_mm REAL,
     defect_depth_mm REAL, defect_side INTEGER, marks TEXT, stiffness_map TEXT,
-    thickness_map TEXT, step_times TEXT, cycle_time_s REAL, speeds TEXT, note TEXT,
+    thickness_map TEXT, step_times TEXT, cycle_time_s REAL, note TEXT,
     PRIMARY KEY (run_id, item_id));
 CREATE TABLE IF NOT EXISTS points (
     id INTEGER PRIMARY KEY, run_id INTEGER, item_id INTEGER, stamp REAL, kind INTEGER,
@@ -50,7 +50,7 @@ class HistoryDB:
             self.con = sqlite3.connect(str(self.folder / 'history.db'))
             self.con.executescript(SCHEMA)
             for table, column in (('sheets', 'step_times TEXT'), ('sheets', 'cycle_time_s REAL'),
-                                  ('sheets', 'speeds TEXT'), ('sheets', 'note TEXT'),
+                                  ('sheets', 'note TEXT'),
                                   ('points', 'stiffness_pct REAL'), ('points', 'zone INTEGER')):
                 try:                                                    # 예전 DB 파일에 열 추가
                     self.con.execute(f'ALTER TABLE {table} ADD COLUMN {column}')
@@ -91,11 +91,11 @@ class HistoryDB:
                   'VALUES (?, ?, ?, ?)',
                   (self.run_id, item, slot, time.time()))
 
-    def sheet_times(self, item, times, total, speeds=()):
-        """단계 시간을 저장합니다. times = 11개(초, 건너뜀 -1), speeds = 작업한 속도 % 목록."""
-        self._run('UPDATE sheets SET step_times=?, cycle_time_s=?, speeds=? '
+    def sheet_times(self, item, times, total):
+        """단계 시간을 저장합니다. times = 11개(초, 건너뜀 -1)."""
+        self._run('UPDATE sheets SET step_times=?, cycle_time_s=? '
                   'WHERE run_id IS ? AND item_id=?',
-                  (json.dumps(times), total, json.dumps(list(speeds)), self.run_id, item))
+                  (json.dumps(times), total, self.run_id, item))
 
     def sheet_finished(self, item, grade):
         self._run('UPDATE sheets SET finished=?, grade=? WHERE run_id IS ? AND item_id=?',

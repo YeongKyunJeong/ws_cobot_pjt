@@ -15,7 +15,7 @@ SimBackend(데모)와 같은 시그널 · 메서드라서 화면 코드는 어�
 
     메서드            서비스
     start · pause · resume · reset · emergency_stop   /cell/<이름>   std_srvs/Trigger
-    set_speed(pct)   /cell/set_speed            seat_interfaces/SetSpeed (지금 화면에서는 부르지 않음)
+    (/cell/set_speed는 부르지 않습니다. 속도는 화면에서 보여 주지도 바꾸지도 않음)
 
 토픽 · 서비스 이름은 ROS 파라미터로 바꿀 수 있습니다 (README 참고).
 """
@@ -35,10 +35,6 @@ from std_srvs.srv import Trigger
 from .constants import READY, STEP_NAMES
 from .convert import Converter, joint_torques, place_torques
 
-try:
-    from seat_interfaces.srv import SetSpeed
-except ImportError:                 # seat_interfaces를 다시 빌드하기 전
-    SetSpeed = None
 try:
     from dsr_msgs2.srv import GetJointTorque
 except ImportError:                 # 두산 패키지가 없는 PC (토크 서비스 대신 effort만)
@@ -100,8 +96,6 @@ class RosBackend(QObject):
                               qos_profile_sensor_data)
 
         self.clients = {name: n.create_client(Trigger, f'{cell}/{name}') for name in TRIGGERS}
-        self.speed_client = (n.create_client(SetSpeed, cell + '/set_speed')
-                             if SetSpeed is not None else None)
         self.torque_client = None
         if GetJointTorque is not None:
             self.torque_client = n.create_client(GetJointTorque,
@@ -147,14 +141,6 @@ class RosBackend(QObject):
             message += ' · 컨트롤러의 비상정지 버튼을 누르세요'
         return ok, message
 
-    def set_speed(self, pct):
-        """속도를 보냅니다. SetSpeed 타입이 없으면 (None, 메시지)를 돌려주고 화면은 진행합니다."""
-        if self.speed_client is None:
-            return None, 'seat_interfaces에 SetSpeed가 없어 속도를 보내지 않았어요'
-        req = SetSpeed.Request()
-        req.speed_pct = max(0, min(100, int(round(pct))))
-        return self._call(self.speed_client, req, '속도 설정')
-
     def shutdown(self):
         try:
             self.executor.shutdown(timeout_sec=1.0)
@@ -199,8 +185,7 @@ class RosBackend(QObject):
     def _default_state():
         return {'step': 0, 'step_name': STEP_NAMES[0], 'state': READY, 'item_id': 0, 'slot': 0,
                 'step_start': time.time(), 'detail': '/cell/state 기다리는 중',
-                'count_pass': 0, 'count_rework': 0, 'count_fail': 0, 'count_manual': 0,
-                'speed_pct': None}
+                'count_pass': 0, 'count_rework': 0, 'count_fail': 0, 'count_manual': 0}
 
     def _on_state(self, m):
         d = self.conv.cell_state(m)
