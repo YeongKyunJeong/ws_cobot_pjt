@@ -1,0 +1,39 @@
+diff --git a/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml b/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml
+index 9ab92a4..bc88844 100755
+--- a/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml
++++ b/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml
+@@ -34,10 +34,10 @@
+         - joint_6
+ 
+       # rt_data topic argument
+-      use_rt_topic_pub: false
++      use_rt_topic_pub: true               # seat inspection reads /rt_topic/seat_probe
+       rt_timer_ms: 10                      # ms
+       rt_topic_keys:                       # Field names available for RT publishing (see extract_field() in dsr_controller2.cpp)
+-        - actual_joint_position
++        - seat_probe                       # [time_stamp, TCP z, TCP Fz] for seat_inspection
+ 
+   dsr_position_controller:
+     ros__parameters:
+diff --git a/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp b/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp
+index 31d9841..6972347 100644
+--- a/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp
++++ b/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp
+@@ -165,6 +165,17 @@ void RobotController::publish_read_data_rt_selected() {
+     auto it = rt_pub_map_.find(key);
+     if (it == rt_pub_map_.end()) continue;
+ 
++    if (key == "seat_probe") {
++      // Seat inspection probe (seat_inspection rt_probe.py): [time_stamp s, BASE TCP z mm,
++      // external TCP Fz N], in double so the time stamp keeps its sub-ms digits.
++      std_msgs::msg::Float64MultiArray msg;
++      msg.data = {temp->time_stamp,
++                  static_cast<double>(temp->actual_tcp_position[2]),
++                  static_cast<double>(temp->external_tcp_force[2])};
++      it->second->publish(msg);
++      continue;
++    }
++
+     std::vector<float> vals;
+     if (!extract_field(temp, key, vals)) {
+       RCLCPP_WARN_THROTTLE(get_node()->get_logger(), *get_node()->get_clock(), 5000, "read_data_rt(): unsupported key '%s'", key.c_str());
