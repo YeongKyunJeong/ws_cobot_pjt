@@ -74,14 +74,14 @@ SETTINGS = {
     'pen_min_width_mm': 15.0,       # gripper narrower than this = no pen (pen is 15-20 mm)
 
     # Sheet: TCP z where the gripper tip touches the sponge top (taught day 1).
-    'sheet_top_z': 376.36,
+    'sheet_top_z': 174.71,
 
     # Home at the end of run(): joint pose [j1..j6] in degrees, or 'user' for
     # the user home set in DART.
     'home': [0.0, 0.0, 90.0, 0.0, 90.0, 0.0],
     'home_vel': 30.0, 'home_acc': 60.0,         # deg/s, deg/s^2
 
-    'safe_z': 476.36,               # travel height = sponge top + 100 mm (TCP)
+    'safe_z': 274.71,               # travel height = sponge top + 100 mm (TCP)
     'approach_mm': 8.0,             # start probing this far above the expected touch
     'probe_depth_mm': 20.0,         # no touch within this depth = failed stroke
     'stroke_lift_mm': 15.0,         # lift between strokes of one symbol
