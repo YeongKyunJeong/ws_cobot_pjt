@@ -554,3 +554,13 @@ def test_direct_check9_no_cap_and_post_check_skip(monkeypatch, peak, expected):
         assert p['zone'] == p['parent_idx'] and p['tool'] == MeasurePoint.FINGER
         assert p['kind'] == MeasurePoint.CHECK9
     json.dumps(result, allow_nan=False)
+
+
+def test_on_start_comes_before_each_finished_point():
+    settings = config()
+    points = measurement_points(settings, item_id=42)[:3]
+    events = []
+    assert run_scan(FakeDriver(), settings, points,
+                    on_start=lambda p: events.append(('start', p['point_idx'])),
+                    on_point=lambda p: events.append(('done', p['point_idx'])))
+    assert events == [(e, i) for i in (1, 2, 3) for e in ('start', 'done')]

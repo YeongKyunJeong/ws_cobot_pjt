@@ -125,3 +125,23 @@ def test_scan_thread_keeps_the_single_executor_free():
         node.destroy_node()
     finally:
         rclpy.try_shutdown()
+
+
+def scan_with_start(*_, on_point=None, on_start=None, **__):
+    check9 = {'kind': MeasurePoint.CHECK9, 'parent_idx': 15, 'x_mm': 485.0, 'y_mm': -25.5}
+    on_start(check9)
+    on_point(check9)
+    return scan(on_point=lambda _p: None)
+
+
+@patch('seat_inspection.inspect_server.measurement_points', return_value=[])
+@patch('seat_inspection.inspect_server.save_scan', side_effect=scan_with_start)
+@patch('seat_inspection.inspect_server.DsrDriver')
+def test_feedback_names_the_point_being_pressed(driver, save, points):
+    driver.return_value.compliance_active = False
+    driver.return_value.robot_state.return_value = 1
+    driver.return_value.request.return_value.status = 0
+    s, h = server(), MagicMock(request=Inspect.Goal(item_id=4), is_cancel_requested=False)
+    assert s.execute(h).ok
+    details = [c.args[0].detail for c in h.publish_feedback.call_args_list]
+    assert 'CHECK9 #15 누르는 중 (485.0, -25.5)' in details

@@ -39,8 +39,8 @@ class Check9Incomplete(Exception):
     """A CHECK9 stroke finished without a valid reading."""
 
 
-def run_scan(driver, settings, points, *, on_point=None, result=None, log=None):
-    """Run one set of points without returning home or writing files."""
+def run_scan(driver, settings, points, *, on_point=None, result=None, log=None, on_start=None):
+    """Run one set of points without returning home or writing files (on_start: per point, before pressing)."""
     if not settings['execute']:
         raise ValueError('Motion disabled (execute=false)')
     direct = settings.get('gripper_scan', False)
@@ -68,6 +68,8 @@ def run_scan(driver, settings, points, *, on_point=None, result=None, log=None):
 
     def press(point, hover, transfer):
         attempt = 0
+        if on_start:
+            on_start(point)
         while True:
             try:
                 if settings['force_test']:
@@ -155,7 +157,8 @@ def run_scan(driver, settings, points, *, on_point=None, result=None, log=None):
 
 
 # 측정점을 순서대로 실행하고 정상 종료 시 사용자 홈으로 복귀한다. 중단돼도 부분 결과를 저장한다.
-def save_scan(node, settings, points, *, driver=None, after_scan=None, on_point=None):
+def save_scan(node, settings, points, *, driver=None, after_scan=None, on_point=None,
+              on_start=None):
     """Run the scan, save and print the result, return it (on_point: per finished point)."""
     scan_id = uuid4().hex
     result = {
@@ -212,7 +215,7 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None, on_point=
                 on_point(point)
 
         complete = run_scan(driver, settings, points, on_point=log_point, result=result,
-                            log=node.get_logger().info)
+                            log=node.get_logger().info, on_start=on_start)
         if not complete:
             result['status'] = 'INCOMPLETE'
             attempted = points + result.get('check9_points', [])

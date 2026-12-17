@@ -194,6 +194,14 @@ class InspectServer:
             handle.publish_feedback(Inspect.Feedback(
                 stage=stage, points_done=count['n'], detail=detail))
 
+        def on_start(point):
+            # The HMI marks the point being pressed from this text (CellState.detail).
+            if point['kind'] == MeasurePoint.PRESS27:
+                feedback('press27', f"PRESS27 {point['point_idx']}/27 누르는 중")
+            else:
+                feedback('check9', f"CHECK9 #{point.get('parent_idx')} 누르는 중 "
+                         f"({point['x_mm']:.1f}, {point['y_mm']:.1f})")
+
         def on_point(point):
             count['n'] += 1
             if point['kind'] == MeasurePoint.PRESS27:
@@ -217,7 +225,7 @@ class InspectServer:
             feedback('press27', '측정 시작')
             self.gripper.move(settings['gripper_scan_width_mm'])
             scan = save_scan(self.node, settings, measurement_points(settings, item),
-                             driver=driver, on_point=on_point)
+                             driver=driver, on_point=on_point, on_start=on_start)
             feedback('home', '홈 복귀')
             self.go_home()
             self.gripper.move(OPEN_MM)

@@ -2,6 +2,7 @@
 
 from functools import partial
 import math
+import re
 import time
 
 from PyQt5.QtCore import pyqtSignal, QElapsedTimer, Qt, QTimer
@@ -791,6 +792,8 @@ class MainPage(QWidget):
             self._refresh_canvas()
         elif step_changed and (s['step'] == 4 or prev['step'] == 4):
             self._refresh_canvas()
+        elif s.get('detail') != prev.get('detail') and 5 in (s['step'], prev['step']):
+            self._refresh_canvas()          # CHECK9: 다음 점을 누르기 시작함
         self._refresh_strip()
         self._apply_buttons()
         self._update_clock()
@@ -1086,6 +1089,27 @@ class MainPage(QWidget):
             return None
         return next((i for i in range(len(POINTS)) if i not in rec['measured']), None)
 
+    CHECK9_NOW = re.compile(r'CHECK9 #(\d+) 누르는 중 \((-?[\d.]+), (-?[\d.]+)\)')
+
+    def _pressing_check9(self, rec):
+        """
+        CHECK9 단계에서 지금 누르는 점: (x, y, 이름표), 모르면 None.
+
+        검사 노드가 점을 누르기 시작할 때 진행 설명(detail)을
+        'CHECK9 #15 누르는 중 (485.0, -25.5)'으로 보냅니다. /inspection/point는 다 잰 점이라
+        그것만으로는 방금 잰 점(15-3)이 보입니다.
+        """
+        if not rec or self.cell['step'] != 5 or self.cell['item_id'] != self.view_item:
+            return None
+        found = self.CHECK9_NOW.search(self.cell.get('detail') or '')
+        if not found:
+            return None
+        zone, x, y = int(found[1]), float(found[2]), float(found[3])
+        same = [e for e in rec['extras'] if e['zone'] == zone]
+        again = next((e for e in same
+                      if abs(e['x_mm'] - x) < 1 and abs(e['y_mm'] - y) < 1), None)
+        return x, y, again['label'] if again else f'{zone}-{len(same) + 1}'
+
     def _heat_placeholder(self, rec):
         """히트맵이 비었을 때 안내. 두께가 전부 NaN이면 기다려도 안 나오므로 이유를 알려 줍니다."""
         if self.kind == STIFFNESS:
@@ -1103,6 +1127,7 @@ class MainPage(QWidget):
         self.canvas.live = self.view_item == self.live_item
         self.canvas.current = self.current_pos
         self.canvas.now_idx = self._pressing(rec)
+        self.canvas.now_check9 = self._pressing_check9(rec)
         if self.view == 1:
             self.canvas.placeholder = self._heat_placeholder(rec)
             if self.dim:

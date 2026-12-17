@@ -68,6 +68,7 @@ class SheetCanvas(QWidget):
         self.placeholder = ''
         self.rec, self.live = None, False
         self.now_idx = None     # PRESS27 중 지금 누르는 점 (0부터). 메인 화면이 정합니다.
+        self.now_check9 = None  # CHECK9 중 지금 누르는 점 (x, y, 이름표). 메인 화면이 정합니다.
         self.current, self.selected = None, None
         self.az, self.el = VIEW3D_DEFAULT
         self._drag = None       # 3D 돌리기: (누른 위치, 그때 az, el, 움직였나)
@@ -205,7 +206,8 @@ class SheetCanvas(QWidget):
         flagged = flagged_points(result, rec.get('extras', []))
         current = self.current if self.live else None      # 로봇 좌표
         now_idx = self.now_idx if self.live else None
-        if now_idx is not None:
+        now_check9 = self.now_check9 if self.live else None
+        if now_idx is not None or now_check9 is not None:
             current = None          # /inspection/point는 다 잰 점: 다음 점이 지금 누르는 점
         if current is not None:
             cx, cy = to_sheet(*current)
@@ -251,18 +253,26 @@ class SheetCanvas(QWidget):
             p.setPen(QPen(QColor(P_NOW_LINE), 3))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self.robot_px(sheet, *current), 11 * k, 11 * k)
+        if now_check9 is not None:          # 지금 누르는 CHECK9 점 (아직 값 없음)
+            c = self.robot_px(sheet, now_check9[0], now_check9[1])
+            p.setPen(QPen(QColor(P_NOW_LINE), 2.6))
+            p.setBrush(QColor(P_NOW))
+            p.drawEllipse(c, 8 * k, 8 * k)
         for symbol, x, y, size in (result or {}).get('marks', []):   # 펜으로 그릴 표시 (실제 크기)
             c = self.robot_px(sheet, x, y)
             draw_mark(p, symbol, c.x(), c.y(), size * k, width=max(2.5, 3 * k))
         p.setFont(font_px(7.5 * k, True))
-        for e in rec.get('extras', []):     # 이름표 (n-1 ~ n-8, 누른 순서). 기호에 가리지 않게 맨 위
-            c = self.robot_px(sheet, e['x_mm'], e['y_mm'])
+        tags = [(e['x_mm'], e['y_mm'], e['label']) for e in rec.get('extras', [])]
+        if now_check9 is not None and not any(t[2] == now_check9[2] for t in tags):
+            tags.append(now_check9)
+        for x, y, tag in tags:      # 이름표 (n-1 ~ n-8, 누른 순서). 기호에 가리지 않게 맨 위
+            c = self.robot_px(sheet, x, y)
             box = QRectF(c.x() - 15 * k, c.y() + 5.5 * k, 30 * k, 8.5 * k)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(255, 255, 255, 190))
             p.drawRoundedRect(box.adjusted(5 * k, 0, -5 * k, 0), 2, 2)
             p.setPen(QColor('#7C2D12'))
-            p.drawText(box, Qt.AlignCenter, e['label'])
+            p.drawText(box, Qt.AlignCenter, tag)
 
 
 class Lamp(QWidget):
