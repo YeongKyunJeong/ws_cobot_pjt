@@ -40,11 +40,14 @@ class Check9Incomplete(Exception):
     """A CHECK9 stroke finished without a valid reading."""
 
 
-def run_scan(driver, settings, points, *, on_point=None, result=None, log=None, on_start=None):
+def run_scan(driver, settings, points, *, on_point=None, result=None, log=None, on_start=None,
+             on_event=None):
     """
     Run one set of points without returning home or writing files.
 
     on_start(point) runs before each point is pressed, on_point(point) after it.
+    on_event('suspects', [point_idx, ...]) after PRESS27, on_event('region', region)
+    after each CHECK9 region.
     """
     if not settings['execute']:
         raise ValueError('Motion disabled (execute=false)')
@@ -140,6 +143,9 @@ def run_scan(driver, settings, points, *, on_point=None, result=None, log=None, 
             queue = (analysis['check9_queue'] if adaptive else
                      [p['point_idx'] for p in analysis['suspects']])
             log(f"CHECK9 {analysis.get('selection', 'legacy')} priority: {queue}")
+        if on_event:
+            on_event('suspects', list(analysis.get('check9_queue')
+                                      or [p['point_idx'] for p in analysis['suspects']]))
 
         def measure(x, y, parent, phase):
             pose = [x, y, *settings['start_pose'][2:]]
@@ -155,7 +161,7 @@ def run_scan(driver, settings, points, *, on_point=None, result=None, log=None, 
         try:
             result['check9_regions'] = []
             run_check9(analysis, measure, settings=settings, regions=result['check9_regions'],
-                       log=log)
+                       log=log, on_region=(lambda r: on_event('region', r)) if on_event else None)
         except Check9Incomplete:
             return False
     return True
@@ -163,7 +169,7 @@ def run_scan(driver, settings, points, *, on_point=None, result=None, log=None, 
 
 # 측정점을 순서대로 실행하고 정상 종료 시 사용자 홈으로 복귀한다. 중단돼도 부분 결과를 저장한다.
 def save_scan(node, settings, points, *, driver=None, after_scan=None, on_point=None,
-              on_start=None):
+              on_start=None, on_event=None):
     """Run the scan, save and print the result, return it (on_point: per finished point)."""
     scan_id = uuid4().hex
     result = {
@@ -233,7 +239,7 @@ def save_scan(node, settings, points, *, driver=None, after_scan=None, on_point=
                 on_point(point)
 
         complete = run_scan(driver, settings, points, on_point=log_point, result=result,
-                            log=node.get_logger().info, on_start=on_start)
+                            log=node.get_logger().info, on_start=on_start, on_event=on_event)
         if not complete:
             result['status'] = 'INCOMPLETE'
             attempted = points + result.get('check9_points', [])

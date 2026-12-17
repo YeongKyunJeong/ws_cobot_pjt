@@ -12,7 +12,8 @@ from .constants import (
     AMBER, BAR, BAR_CHIP, BAR_CHIP_TEXT,
     BG, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DRAWN_OK, DRAWN_PENDING,
     DRAWN_SKIPPED, ERROR, ESTOP, FAIL, GRADE_CODE, GRADE_COLOR, GRADE_TEXT, GREEN, LINE, MANUAL,
-    MARK_TEXT, MUTED, nearest_point, P_DONE, P_DONE_TEXT, P_FAIL, P_MISS, P_NOW, P_NOW_LINE, P_OK,
+    MARK_TEXT, MUTED, nearest_point, P_ANOMALY, P_DONE, P_DONE_TEXT, P_FAIL, P_MISS, P_NOW,
+    P_NOW_LINE, P_OK, P_SUSPECT,
     P_REWORK, P_RING,
     P_SHEET, P_SHEET_LINE, P_TEXT, P_TODO, P_TODO_TEXT, PANEL, PANEL2, PASS, PAUSED, POINTS, READY,
     RED, RUNNING, SHEET_MM, STAGES, TEXT, to_sheet, VIOLET,
@@ -228,7 +229,13 @@ class SheetCanvas(QWidget):
                 if not measured[i]['ok']:
                     fill = P_MISS
                 elif result is None:            # 판정 전: 측정 완료 (아직 정상이라고 할 수 없음)
-                    fill, text_color = P_DONE, P_DONE_TEXT
+                    found = rec.get('check9', {}).get(i + 1)
+                    if found in ('이상', '작은 기공'):
+                        fill, text_color = P_ANOMALY, P_DONE_TEXT
+                    elif found in ('의심', '애매'):
+                        fill = P_SUSPECT
+                    else:
+                        fill, text_color = P_DONE, P_DONE_TEXT
                 else:
                     fill = self._fill(i, result, flagged)
                 p.setBrush(QColor(fill))

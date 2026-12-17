@@ -40,7 +40,8 @@ def new_record(item):
             'final': False,
             'heatmaps': {}, 'live_img': None,       # heatmaps = 최종 그림, live_img = 측정 중 그림
             'done': False, 'grade': None, 'finished': None,
-            'step_times': {}, 'robot_times': {}}   # 단계 → 초 (HMI 측정 / InspectionResult.step_times)
+            'step_times': {}, 'robot_times': {},   # 단계 → 초 (HMI 측정 / InspectionResult.step_times)
+            'check9': {}}       # PRESS27 점 번호(1~27) → '의심' · '이상' · '작은 기공' · '정상' · '애매'
 
 
 HELP_TEXT = [
@@ -565,7 +566,7 @@ class MainPage(QWidget):
         """
         if rec['result'] or not (rec['measured'] or rec['extras']):
             return
-        rec.update(measured={}, extras=[], live_img=None)
+        rec.update(measured={}, extras=[], live_img=None, check9={})
         self.db.discard(rec['item'])
         self.current_pos = self.current_msg = None
         self.log(INFO, '측정', f"시트 #{rec['item']} {why}: 1번 점부터 다시 재요 (이전 측정값은 버림)")
@@ -787,13 +788,15 @@ class MainPage(QWidget):
         self.count.setText(f'작업 <b style="font-size:20px">{sum(counts)}</b>장')
         for g, n in zip((PASS, REWORK, FAIL, MANUAL), counts):
             self.tiles[g].set_count(n)
+        if s['step'] == 5 and s['item_id'] and s.get('detail') != prev.get('detail'):
+            self._check9_found(self._rec(s['item_id']), s.get('detail') or '')
         if s['step'] not in (4, 5, 6) and self.current_pos is not None:
             self.current_pos = None
             self._refresh_canvas()
         elif step_changed and (s['step'] == 4 or prev['step'] == 4):
             self._refresh_canvas()
         elif s.get('detail') != prev.get('detail') and 5 in (s['step'], prev['step']):
-            self._refresh_canvas()          # CHECK9: 다음 점을 누르기 시작함
+            self._refresh_canvas()          # CHECK9: 다음 점 · 의심 · 이상 색
         self._refresh_strip()
         self._apply_buttons()
         self._update_clock()
@@ -1088,6 +1091,25 @@ class MainPage(QWidget):
         if not rec or self.cell['step'] != 4 or self.cell['item_id'] != self.view_item:
             return None
         return next((i for i in range(len(POINTS)) if i not in rec['measured']), None)
+
+    CHECK9_FOUND = re.compile(r'(의심|이상|작은 기공|정상|애매) (\d+(?:, \d+)*)')
+
+    def _check9_found(self, rec, detail):
+        """
+        CHECK9 진행 설명 끝의 지금까지 결과를 점 색으로 기억합니다.
+
+        검사 노드가 'CHECK9 #16 누르는 중 (425.0, 46.5) · 의심 16, 22 · 이상 15'처럼 매번
+        누적해서 보내므로 /cell/state 한 번을 놓쳐도 됩니다. 판정이 오면 판정 색이 이깁니다.
+        """
+        found = {}
+        for kind, nums in self.CHECK9_FOUND.findall(detail):
+            for n in nums.split(', '):
+                if kind == '의심':
+                    found.setdefault(int(n), kind)
+                else:
+                    found[int(n)] = kind
+        if found:
+            rec['check9'].update(found)
 
     CHECK9_NOW = re.compile(r'CHECK9 #(\d+) 누르는 중 \((-?[\d.]+), (-?[\d.]+)\)')
 

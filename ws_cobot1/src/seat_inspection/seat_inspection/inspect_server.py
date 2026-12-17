@@ -193,9 +193,29 @@ class InspectServer:
                     self.cell is not None and self.cell.state == CellState.ESTOP):
                 raise Stop('검사 중단 (일시정지 또는 비상정지)')
 
+        # CHECK9 so far, appended to every CHECK9 detail: /cell/state carries only the
+        # latest detail every 0.2 s, and the HMI colours suspects and anomalies from it.
+        found = {'의심': [], '이상': [], '작은 기공': [], '정상': [], '애매': []}
+
+        def summary():
+            return ''.join(f" · {k} {', '.join(map(str, v))}" for k, v in found.items() if v)
+
         def feedback(stage, detail):
+            if stage == 'check9':
+                detail += summary()
             handle.publish_feedback(Inspect.Feedback(
                 stage=stage, points_done=count['n'], detail=detail))
+
+        def on_event(kind, data):
+            if kind == 'suspects':
+                found['의심'][:] = data
+                feedback('check9', 'CHECK9 시작' if data else 'CHECK9 없음 (의심점 없음)')
+                return
+            status = data.get('status')
+            key = ('작은 기공' if data.get('small') else '이상') if status == 'ANOMALY' else \
+                '정상' if status == 'NORMAL' else '애매'
+            found[key].append(data['parent_idx'])
+            feedback('check9', f"CHECK9 #{data['parent_idx']} {key}")
 
         def on_start(point):
             # The HMI marks the point being pressed from this text (CellState.detail).
@@ -228,7 +248,8 @@ class InspectServer:
             feedback('press27', '측정 시작')
             self.gripper.move(settings['gripper_scan_width_mm'])
             scan = save_scan(self.node, settings, measurement_points(settings, item),
-                             driver=driver, on_point=on_point, on_start=on_start)
+                             driver=driver, on_point=on_point, on_start=on_start,
+                             on_event=on_event)
             feedback('home', '홈 복귀')
             self.go_home()
             self.gripper.move(OPEN_MM)

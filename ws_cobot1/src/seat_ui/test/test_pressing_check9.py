@@ -35,3 +35,16 @@ def test_nothing_outside_check9_or_after_the_point():
     assert now(page('CHECK9 #15 (485,-25.5)'), r) is None
     assert now(page('CHECK9 #15 누르는 중 (485.0, -1.5)', step=4), r) is None
     assert now(page('CHECK9 #15 누르는 중 (485.0, -1.5)', item=4), r) is None
+
+
+def test_check9_found_colours_suspects_then_results():
+    r = {'check9': {}}
+    found = main_page.MainPage._check9_found
+    p = page('')
+    p.CHECK9_FOUND = main_page.MainPage.CHECK9_FOUND
+    found(p, r, 'CHECK9 시작 · 의심 9, 15, 22')
+    assert r['check9'] == {9: '의심', 15: '의심', 22: '의심'}
+    found(p, r, 'CHECK9 #15 누르는 중 (365.0, 22.5) · 의심 9, 15, 22 · 이상 15 · 정상 22')
+    assert r['check9'] == {9: '의심', 15: '이상', 22: '정상'}
+    found(p, r, 'CHECK9 #9 작은 기공 · 의심 9, 15, 22 · 이상 15 · 작은 기공 9 · 정상 22')
+    assert r['check9'] == {9: '작은 기공', 15: '이상', 22: '정상'}

@@ -50,13 +50,14 @@ def repeat_reasons(center, again):
     return sorted((set(center['reasons']) & set(again['reasons'])) - {'HIGH', 'LOW'})
 
 
-def run_check9(analysis, measure, *, settings=None, regions=None, log=None):
+def run_check9(analysis, measure, *, settings=None, regions=None, log=None, on_region=None):
     """
     Call measure(x, y, parent_idx, phase) only on a cache miss in this scan.
 
     check9_center_repeat: when the ring is NORMAL, press the suspect center once more
     (phase 'center'). The same suspect metric again makes the region an ANOMALY of
     one point: a void smaller than the ring spacing.
+    on_region(region) runs once each region has its status.
     """
     if analysis['layout'] != 'PRESS27' or analysis['stiffness_status'] != 'READY':
         raise ValueError('CHECK9 requires PRESS27 and a good-sheet reference')
@@ -151,6 +152,8 @@ def run_check9(analysis, measure, *, settings=None, regions=None, log=None):
                 if log:
                     log(f"CHECK9 #{parent} {region['status']}, score={score(direction):.3f}, "
                         'no extension')
+                if on_region:
+                    on_region(region)
                 continue
             region['status'] = 'ANOMALY'
         if direction != (0, 0):
@@ -175,4 +178,6 @@ def run_check9(analysis, measure, *, settings=None, regions=None, log=None):
                     f"ANOMALY score={peak['check9_score']:.3f}, skipped={len(pending)-len(keep)}, "
                     f"remaining={len(keep)}")
             pending = keep
+        if on_region:
+            on_region(region)
     return regions
