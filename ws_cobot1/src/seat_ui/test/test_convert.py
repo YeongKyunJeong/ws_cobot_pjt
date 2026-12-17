@@ -7,7 +7,7 @@ from seat_ui.constants import (
     grip_joint, grip_width_mm, POINTS, POINTS_ROBOT, to_robot, to_sheet,
 )
 from seat_ui.convert import (
-    Converter, joint_order, joint_torques, place_torques, seconds, StiffnessEstimator,
+    Converter, estimate_stiffness, joint_order, joint_torques, place_torques, seconds,
 )
 
 # 팀 27점 표 (로봇 베이스 mm, z = 374). seat_motion 시험과 같은 표.
@@ -44,15 +44,17 @@ def test_gripper_width_round_trip():
         assert abs(grip_width_mm(grip_joint(w)) - w) < 1e-6
 
 
-def test_estimator_needs_ten_points_then_signs():
-    est = StiffnessEstimator()
-    values = [est.add(1, i, 24.0) for i in range(9)]
-    assert all(math.isnan(v) for v in values)
-    assert est.add(1, 9, 24.0) == 0.0
-    assert est.add(1, 10, 20.0) > 0        # 덜 들어감 = 단단함 (+)
-    assert est.add(1, 11, 28.0) < 0        # 더 들어감 = 무름 (-)
-    est.clear(1)
-    assert math.isnan(est.add(1, 12, 24.0))
+def test_estimate_needs_ten_points_then_fills_earlier_points():
+    depths = {i: 24.0 for i in range(9)}
+    assert estimate_stiffness(depths) == {}           # 9점: 아직 없음
+    depths[9] = 24.0
+    est = estimate_stiffness(depths)
+    assert sorted(est) == list(range(10))             # 10점이 되면 1~10번 모두 값이 생김
+    assert all(v == 0.0 for v in est.values())
+    depths.update({10: 20.0, 11: 28.0})
+    est = estimate_stiffness(depths)
+    assert est[10] > 0 and est[11] < 0                # 덜 들어감 = 단단함 (+), 더 = 무름 (-)
+    assert math.isfinite(est[0])
 
 
 def _point(**kw):
@@ -62,16 +64,16 @@ def _point(**kw):
     return NS(**base)
 
 
-def test_point_without_stiffness_field_is_estimated():
+def test_point_without_stiffness_field_is_nan():
     conv = Converter()
     d = conv.point(_point())
-    assert d['stiffness_estimated'] and math.isnan(d['stiffness_pct'])
+    assert math.isnan(d['stiffness_pct'])
     assert d['x_mm'] == 335.0 and d['ok']
 
 
 def test_point_with_stiffness_field_is_used():
     d = Converter().point(_point(stiffness_pct=-12.5))
-    assert d['stiffness_pct'] == -12.5 and not d['stiffness_estimated']
+    assert d['stiffness_pct'] == -12.5
 
 
 def test_failed_point_has_no_depth():

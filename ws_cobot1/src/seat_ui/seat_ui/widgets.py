@@ -4,8 +4,8 @@ import math
 
 import numpy as np
 
-from PyQt5.QtCore import pyqtSignal, QPointF, QRectF, Qt, QTimer
-from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PyQt5.QtCore import pyqtSignal, QElapsedTimer, QPointF, QRectF, Qt, QTimer
+from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
 from PyQt5.QtWidgets import QFrame, QGridLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from .constants import (
@@ -15,7 +15,7 @@ from .constants import (
     MARK_TEXT, MUTED, nearest_point, P_DONE, P_DONE_TEXT, P_FAIL, P_MISS, P_NOW, P_NOW_LINE, P_OK,
     P_REWORK, P_RING,
     P_SHEET, P_SHEET_LINE, P_TEXT, P_TODO, P_TODO_TEXT, PANEL, PANEL2, PASS, PAUSED, POINTS, READY,
-    RED, SHEET_MM, STAGES, TEXT, to_sheet, VIOLET,
+    RED, RUNNING, SHEET_MM, STAGES, TEXT, to_sheet, VIOLET,
 )
 from .drawing import (
     draw_mark, flagged_points, font_px, paint_heat3d, VIEW3D_DEFAULT, view_frac, view_to_sheet,
@@ -54,7 +54,7 @@ class SheetCanvas(QWidget):
 
     mode: 'press' · 'image'(2D) · '3d'. 점을 누르면 point_clicked(키). 키는 PRESS27이면 점 번호
     (0부터, int), CHECK9이면 이름표 (예: '11-3' = 11번 점 둘레에서 셋째로 누른 점, str).
-    3D에서는 끌어서 돌리고, 두 번 누르면 처음 각도로 돌아갑니다.
+    3D에서는 끌어서 돌리고, 두 번 누르면 처음 각도로 돌아갑니다 (점 고르기 없음).
     """
 
     point_clicked = pyqtSignal(object)
@@ -71,7 +71,6 @@ class SheetCanvas(QWidget):
         self.current, self.selected = None, None
         self.az, self.el = VIEW3D_DEFAULT
         self._drag = None       # 3D 돌리기: (누른 위치, 그때 az, el, 움직였나)
-        self._picks = []        # 3D: 화면에 그린 점 위치 (클릭용)
         self.setMinimumSize(280, 280)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setCursor(Qt.PointingHandCursor)
@@ -142,16 +141,8 @@ class SheetCanvas(QWidget):
             self.el = min(math.radians(90.0), max(math.radians(8.0), el + dy * 0.01))
             self.update()
 
-    def mouseReleaseEvent(self, e):
-        if self._drag is None:
-            return
-        moved = self._drag[3]
+    def mouseReleaseEvent(self, _e):
         self._drag = None
-        if not moved:                       # 끌지 않고 눌렀다 뗌 = 점 고르기
-            near = [(math.hypot(c.x() - e.pos().x(), c.y() - e.pos().y()), i)
-                    for i, c in self._picks]
-            if near and min(near)[0] <= 16:
-                self.point_clicked.emit(min(near)[1])
 
     def mouseDoubleClickEvent(self, _e):
         if self.mode == '3d':
@@ -166,19 +157,18 @@ class SheetCanvas(QWidget):
         k = sheet.width() / SHEET_MM
         if self.mode == '3d':
             if self.heat is None:
-                self._picks = []
                 p.setPen(QColor(MUTED))
-                p.setFont(font_px(16))
+                p.setFont(font_px(18))
                 p.drawText(self.rect(), Qt.AlignCenter, self.placeholder)
                 return
             sel = self.selected if isinstance(self.selected, int) else None
-            self._picks = paint_heat3d(p, QRectF(self.rect()).adjusted(8, 8, -8, -8),
-                                       *self.heat, self.az, self.el, sel)
+            paint_heat3d(p, QRectF(self.rect()).adjusted(8, 8, -8, -8), *self.heat,
+                         self.az, self.el, sel)
             return
         if self.mode == 'image':
             if self.image is None:
                 p.setPen(QColor(MUTED))
-                p.setFont(font_px(16))
+                p.setFont(font_px(18))
                 p.drawText(self.rect(), Qt.AlignCenter, self.placeholder)
                 return
             p.drawImage(whole, self.image)
@@ -264,10 +254,10 @@ class SheetCanvas(QWidget):
         for symbol, x, y, size in (result or {}).get('marks', []):   # 펜으로 그릴 표시 (실제 크기)
             c = self.robot_px(sheet, x, y)
             draw_mark(p, symbol, c.x(), c.y(), size * k, width=max(2.5, 3 * k))
-        p.setFont(font_px(6.5 * k, True))
+        p.setFont(font_px(7.5 * k, True))
         for e in rec.get('extras', []):     # 이름표 (n-1 ~ n-8, 누른 순서). 기호에 가리지 않게 맨 위
             c = self.robot_px(sheet, e['x_mm'], e['y_mm'])
-            box = QRectF(c.x() - 13 * k, c.y() + 5.5 * k, 26 * k, 7.5 * k)
+            box = QRectF(c.x() - 15 * k, c.y() + 5.5 * k, 30 * k, 8.5 * k)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(255, 255, 255, 190))
             p.drawRoundedRect(box.adjusted(5 * k, 0, -5 * k, 0), 2, 2)
@@ -308,27 +298,58 @@ class Lamp(QWidget):
 
 
 class StageBar(QWidget):
+    """윗줄 단계 칩. 진행 중인 단계 오른쪽에 다음 단계로 흐르는 화살표(›››)를 그립니다."""
+
+    GAP = 40            # 칩 사이 (화살표 자리)
+    CYCLE = 1.1         # 화살표가 한 번 흐르는 시간 (초)
 
     def __init__(self):
         super().__init__()
         self.step, self.state = 0, READY
+        self.clock = QElapsedTimer()
+        self.clock.start()
+        self.anim = QTimer(self)
+        self.anim.timeout.connect(self.update)
         self.setMinimumHeight(40)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def set_step(self, step, state):
         self.step, self.state = step, state
+        moving = bool(step) and state == RUNNING
+        if moving and not self.anim.isActive():
+            self.anim.start(40)
+        elif not moving:
+            self.anim.stop()
         self.update()
+
+    def _chevrons(self, p, cx, cy, color, phase=None, alpha=0.2):
+        """가운데 (cx, cy)에 › 세 개. phase(0~1)가 있으면 왼쪽에서 오른쪽으로 밝기가 흐릅니다."""
+        h, step = 14.0, 9.0
+        for k in range(3):
+            x = cx + (k - 1) * step
+            c = QColor(color)
+            if phase is None:
+                c.setAlphaF(alpha)
+            else:
+                d = (phase * 4.0 - k) % 4.0          # 0 근처면 밝게, 흐르면서 어두워짐
+                c.setAlphaF(0.3 + 0.7 * max(0.0, 1.0 - d / 1.6))
+            p.setPen(QPen(c, 3.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPolyline(QPolygonF([QPointF(x - 3.5, cy - h / 2), QPointF(x + 3.5, cy),
+                                      QPointF(x - 3.5, cy + h / 2)]))
 
     def paintEvent(self, _e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        gap, n = 6, len(STAGES)
+        gap, n = self.GAP, len(STAGES)
         w = (self.width() - gap * (n - 1)) / n
         now_color = {PAUSED: AMBER, ERROR: RED, ESTOP: RED}.get(self.state, '#FFFFFF')
+        phase = (self.clock.elapsed() / 1000.0 / self.CYCLE) % 1.0
+        cy = self.height() / 2
         p.setFont(font_px(14, True))
         for i, (name, a, b) in enumerate(STAGES):
             r = QRectF(i * (w + gap), 2, w, self.height() - 4)
-            if self.step and a <= self.step <= b:
+            now = bool(self.step) and a <= self.step <= b
+            if now:
                 fg = QColor({AMBER: '#1A1200', '#FFFFFF': BAR}.get(now_color, '#FFFFFF'))
                 fill = QColor(now_color)
             elif self.step and self.step > b:
@@ -338,8 +359,25 @@ class StageBar(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(fill)
             p.drawRoundedRect(r, 7, 7)
+            if now and self.state == RUNNING:    # 진행 중: 칩 안에 밝은 띠가 왼쪽 → 오른쪽으로 지나감
+                band = QLinearGradient(r.left() + (phase * 1.6 - 0.3) * r.width(), 0,
+                                       r.left() + (phase * 1.6 - 0.05) * r.width(), 0)
+                band.setColorAt(0.0, QColor(59, 130, 246, 0))
+                band.setColorAt(0.5, QColor(59, 130, 246, 70))
+                band.setColorAt(1.0, QColor(59, 130, 246, 0))
+                p.setBrush(band)
+                p.drawRoundedRect(r, 7, 7)
             p.setPen(fg)
             p.drawText(r, Qt.AlignCenter, name)
+            if now and i == n - 1 and self.state == RUNNING:   # 마지막 단계: 칩 안 오른쪽에
+                self._chevrons(p, r.right() - 26, cy, BAR, phase)
+            if i < n - 1:
+                gx = r.right() + gap / 2
+                if now:
+                    self._chevrons(p, gx, cy, now_color,      # 멈춤 · 오류: 움직이지 않고 진하게
+                                   phase if self.state == RUNNING else None, 0.9)
+                else:
+                    self._chevrons(p, gx, cy, BAR_CHIP_TEXT)
 
 
 class ResultView(QWidget):
@@ -348,17 +386,18 @@ class ResultView(QWidget):
         super().__init__()
         self.setAttribute(Qt.WA_StyledBackground, True)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 4, 4, 4)
-        self.empty = label('판정 대기 중', 16, MUTED)
+        lay.setContentsMargins(12, 12, 12, 12)
+        self.empty = label('판정 대기 중', 20, MUTED)
         self.empty.setAlignment(Qt.AlignCenter)
         self.body = QWidget()
         grid = QGridLayout(self.body)
-        grid.setHorizontalSpacing(18)
+        grid.setHorizontalSpacing(28)
+        grid.setVerticalSpacing(16)
         self.values = {}
         # 기공 지름 · 깊이(위/아래)는 재지 않으므로 (defect_d_mm · defect_depth_mm = NaN) 칸을 두지 않습니다
         for row, key in enumerate(['등급', '불량 유형', '위치', '표시', '두께', '비고']):
-            grid.addWidget(label(key, 14, MUTED), row, 0)
-            self.values[key] = label('', 15, TEXT, True)
+            grid.addWidget(label(key, 18, MUTED), row, 0)
+            self.values[key] = label('', 20, TEXT, True)
             self.values[key].setWordWrap(True)
             grid.addWidget(self.values[key], row, 1)
         grid.setColumnStretch(1, 1)
@@ -375,7 +414,7 @@ class ResultView(QWidget):
         g = r['grade']
         v = self.values
         v['등급'].setText(f'{GRADE_TEXT[g]} ({GRADE_CODE[g]})')
-        v['등급'].setStyleSheet(f'color:{GRADE_COLOR[g]};font-size:18px;font-weight:bold;')
+        v['등급'].setStyleSheet(f'color:{GRADE_COLOR[g]};font-size:24px;font-weight:bold;')
         v['불량 유형'].setText(DEFECT_TEXT[r['defect_type']])
         has = (r['defect_type'] != 0 and math.isfinite(r['defect_x_mm'])
                and math.isfinite(r['defect_y_mm']))
@@ -393,7 +432,7 @@ class ResultView(QWidget):
         note = r.get('note') or ''
         v['비고'].setText(note or '-')
         color = GRADE_COLOR[MANUAL] if note else TEXT
-        v['비고'].setStyleSheet(f'color:{color};font-size:15px;font-weight:bold;')
+        v['비고'].setStyleSheet(f'color:{color};font-size:20px;font-weight:bold;')
 
 
 class StepBar(QWidget):
@@ -435,8 +474,8 @@ class GradeTile(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 8, 14, 8)
         lay.setSpacing(0)
-        lay.addWidget(label(name, 13, color, True))
-        self.value = label('0', 28, TEXT, True)
+        lay.addWidget(label(name, 15, color, True))
+        self.value = label('0', 32, TEXT, True)
         lay.addWidget(self.value)
 
     def set_count(self, n):

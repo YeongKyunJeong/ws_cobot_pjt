@@ -131,7 +131,6 @@ class RosBackend(QObject):
             self.alarm.emit(None)                   # 리셋이 알람을 지움
             if before['item_id'] and before['step']:
                 # task_manager는 그 시트를 같은 item_id로 1단계부터 다시 검사합니다
-                self.conv.clear_item(before['item_id'])
                 self.sheet_cleared.emit(before['item_id'])
         return ok, message
 
@@ -203,9 +202,7 @@ class RosBackend(QObject):
         self.judged.emit(self.conv.result(m))
 
     def _on_result(self, m):
-        d = self.conv.result(m)
-        self.conv.clear_item(d['item_id'])
-        self.result.emit(d)
+        self.result.emit(self.conv.result(m))
 
     def _on_joints(self, m):
         now = time.monotonic()

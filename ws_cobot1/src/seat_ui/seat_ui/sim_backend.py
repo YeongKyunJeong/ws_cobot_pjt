@@ -8,7 +8,8 @@ ros_backend.RosBackend와 같은 시그널 · 메서드입니다. dict의 키는
     state(dict)        /cell/state            CellState (speed_pct는 화면에서 쓰지 않아 보내지 않음)
     point(dict)        /inspection/point      MeasurePoint. PRESS27 27점 → 의심점마다 CHECK9
                                               (30 × 24 mm 3×3 둘레 8점, zone = 출발 점 번호).
-                                              stiffness_pct (NaN = 계산 불가)
+                                              stiffness_pct는 실제 inspect_server처럼 NaN
+                                              (기준은 27점이 다 모여야 생김. 화면이 어림)
     judged(dict)       /inspection/judged     InspectionResult. 측정이 끝나는 순간 1회,
                                               step_times 모두 -1, 실패면 MANUAL + note.
                                               지름 · 깊이는 재지 않으므로 defect_d_mm ·
@@ -86,7 +87,7 @@ class SimBackend(QObject):
         self.sheet, self.resume_from = None, None
         self.homing = 0.0                    # > 0: 리셋 뒤 홈으로 가는 중 (남은 초)
         self.acc = {}                        # 단계 → 지금 시트에서 작동한 시간 (InspectionResult.step_times)
-        self.depths, self.cur_xy = [], (150.0, 150.0)
+        self.cur_xy = (150.0, 150.0)
         self.q, self.grip_mm = list(HOME), 85.0
         self.last_force, self.press_t = 0.0, 0.0
         self.timer = QTimer(self)
@@ -126,8 +127,6 @@ class SimBackend(QObject):
         self.st = RUNNING
         # task_manager는 멈춘 Action을 같은 시트로 다시 보냅니다. 측정(inspect)은 홈을 거쳐
         # 1번 점부터 다시 잽니다 (데모는 홈 이동을 생략하고 4단계 처음으로)
-        if self.step in MEASURE_STEPS:
-            self.depths = []
         first = next(a for a, b in PHASES if a <= self.step <= b)
         self._enter(next(i for i, e in enumerate(self.plan) if e['step'] >= first))
         return True, '재개했습니다 (멈춘 단계부터)'
@@ -142,7 +141,7 @@ class SimBackend(QObject):
             # 사람이 시트를 투입대 그 칸에 돌려놓았으므로 같은 시트를 1단계부터 다시 검사
             self._send(self.sheet_cleared, self.item)
             self.resume_from = 1
-            self.acc, self.depths = {}, []
+            self.acc = {}
         # task_manager처럼 상태는 그대로 두고 단계 0으로 홈에 간 뒤 READY
         self.step, self.homing = 0, HOMING_S
         self.step_start = time.time()
@@ -211,7 +210,7 @@ class SimBackend(QObject):
         thick = [round(60.1 + random.uniform(-0.8, 0.8), 1) for _ in POINTS]
         self.sheet = {'case': case, 'stiff': stiff, 'thick': thick, 'suspects': suspects,
                       'depth': [round(23.8 * (1 - s / 100), 1) for s in stiff]}
-        self.acc, self.depths = {}, []
+        self.acc = {}
         self.plan = self._full_plan()
 
     def _full_plan(self):
@@ -311,17 +310,13 @@ class SimBackend(QObject):
         rx, ry = to_robot(x, y)
         return {'item_id': self.item, 'kind': kind, 'point_idx': idx, 'x_mm': rx, 'y_mm': ry,
                 'contact_z_mm': z, 'depth_mm': depth, 'force_n': force, 'ok': ok,
-                'stiffness_pct': pct, 'stiffness_estimated': False, 'zone': zone}
+                'stiffness_pct': pct, 'zone': zone}
 
     def _scan_point(self, i):
         x, y, _e = POINTS[i]
         depth = self.sheet['depth'][i]
-        self.depths.append(depth)
-        pct = NAN                             # 처음 9점은 중앙값이 안정되기 전이라 NaN
-        if len(self.depths) >= 10:
-            med = sorted(self.depths)[len(self.depths) // 2]
-            pct = round((med - depth) / med * 100, 1)
-        self._send(self.point, self._point_msg(PRESS27, i + 1, x, y, depth, pct=pct))
+        # inspect_server처럼 PRESS27 강성은 NaN (기준이 27점을 다 모아야 생김). 판정에서 stiffness_map
+        self._send(self.point, self._point_msg(PRESS27, i + 1, x, y, depth))
         self.detail = f'PRESS27 {i + 1}/27'
         self._emit()
 

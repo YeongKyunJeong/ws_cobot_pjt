@@ -9,7 +9,7 @@ import sys
 import rclpy
 from rclpy.utilities import remove_ros_args
 
-from .app import MainWindow, make_app
+from .app import MainWindow, make_app, show_window
 
 
 def main(args=None):
@@ -18,7 +18,7 @@ def main(args=None):
     app = make_app(remove_ros_args(sys.argv))
     backend = RosBackend()
     window = MainWindow(backend)
-    window.showMaximized()          # 항상 화면 가득 (창 최대화)
+    show_window(window)
     code = app.exec_()
     backend.shutdown()
     rclpy.try_shutdown()

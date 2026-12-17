@@ -21,7 +21,7 @@ from .constants import (
     STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG,
     TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
 )
-from .convert import joint_order, joint_torques
+from .convert import estimate_stiffness, joint_order, joint_torques
 from .drawing import flagged_points, render_heatmap
 from .guide import guide
 try:                                    # matplotlib 3D 히트맵 (없으면 QPainter로 그린 3D)
@@ -125,16 +125,16 @@ class MainPage(QWidget):
         lay.setContentsMargins(16, 10, 16, 10)
         lay.setSpacing(14)
         self.lamp = Lamp()
-        self.state_text = label('', 15, BAR_TEXT, True)
+        self.state_text = label('', 17, BAR_TEXT, True)
         self.state_text.setMinimumWidth(70)
         self.stages = StageBar()
-        self.count = label('', 15, BAR_TEXT)
+        self.count = label('', 17, BAR_TEXT)
         self.link = QLabel()
         self.link.setToolTip(f'/cell/state 수신 상태. {LINK_TIMEOUT:.0f}초 동안 안 오면 연결 끊김')
-        self.elapsed = label('', 15, BAR_TEXT)
+        self.elapsed = label('', 17, BAR_TEXT)
         self.elapsed.setToolTip('작업 경과 시간 (일시정지 중에는 멈춤)')
         self.logout_btn = QPushButton('로그아웃')
-        self.logout_btn.setMinimumHeight(36)
+        self.logout_btn.setMinimumHeight(40)
         self.logout_btn.clicked.connect(self._logout)
         for w in (self.lamp, self.state_text):
             lay.addWidget(w)
@@ -165,8 +165,8 @@ class MainPage(QWidget):
         strip = panel()
         s = QHBoxLayout(strip)
         s.setContentsMargins(14, 8, 14, 8)
-        self.item_text = label('', 14, MUTED)
-        self.detail_text = label('', 15, TEXT, True)
+        self.item_text = label('', 16, MUTED)
+        self.detail_text = label('', 17, TEXT, True)
         self.detail_text.setWordWrap(True)
         s.addWidget(self.item_text)
         s.addWidget(self.detail_text, 1)
@@ -181,10 +181,10 @@ class MainPage(QWidget):
 
         chips_row = QHBoxLayout()
         chips_row.setSpacing(8)
-        chips_row.addWidget(label('시트', 14, MUTED))
+        chips_row.addWidget(label('시트', 16, MUTED))
         self.chip_area = QScrollArea()
         self.chip_area.setWidgetResizable(True)
-        self.chip_area.setFixedHeight(38)
+        self.chip_area.setFixedHeight(44)
         self.chip_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.chip_area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.chip_area.setStyleSheet(SCROLL_BG)
@@ -200,7 +200,7 @@ class MainPage(QWidget):
         self.banner.setObjectName('banner')
         bl = QHBoxLayout(self.banner)
         bl.setContentsMargins(12, 5, 8, 5)
-        self.banner_text = label('', 13, TEXT, True)
+        self.banner_text = label('', 15, TEXT, True)
         back = QPushButton('현재 작업으로')
         back.setObjectName('small')
         back.clicked.connect(lambda: self._view_sheet(self.live_item))
@@ -232,10 +232,9 @@ class MainPage(QWidget):
         self.stack.addWidget(self.result_view)
         self.heat3d = Heat3DView() if Heat3DView is not None else None
         if self.heat3d is not None:
-            self.heat3d.point_clicked.connect(self._select)
             self.stack.addWidget(self.heat3d)
         sp.addWidget(self.stack, 1)
-        row.addWidget(sheet_panel, 3)
+        row.addWidget(sheet_panel, 1)
 
         right = QVBoxLayout()
         right.setSpacing(12)
@@ -244,11 +243,11 @@ class MainPage(QWidget):
         self.tiles = {g: GradeTile(GRADE_TEXT[g], GRADE_COLOR[g])
                       for g in (PASS, REWORK, FAIL, MANUAL)}
         for n, t in enumerate(self.tiles.values()):
-            tiles.addWidget(t, n // 2, n % 2)
+            tiles.addWidget(t, 0, n)
         right.addLayout(tiles)
 
         side = panel()
-        side.setMinimumWidth(320)
+        side.setMinimumWidth(420)
         sl = QVBoxLayout(side)
         sl.setContentsMargins(14, 10, 14, 12)
         sl.setSpacing(8)
@@ -279,8 +278,20 @@ class MainPage(QWidget):
         self.side_stack.addWidget(alarm_scroll)
         self.side_stack.setStyleSheet(f'QStackedWidget {{background:{PANEL};}}')
         sl.addWidget(self.side_stack, 1)
+        side_foot = QHBoxLayout()           # 패널 맨 아래 왼쪽: 점 측정 표 · 소요시간 창
+        side_foot.setSpacing(8)
+        self.points_btn = QPushButton('점 측정')
+        self.points_btn.setObjectName('small')
+        self.points_btn.clicked.connect(self._toggle_points)
+        self.times_btn = QPushButton('소요시간')
+        self.times_btn.setObjectName('small')
+        self.times_btn.clicked.connect(self._toggle_times)
+        side_foot.addWidget(self.points_btn)
+        side_foot.addWidget(self.times_btn)
+        side_foot.addStretch(1)
+        sl.addLayout(side_foot)
         right.addWidget(side, 1)
-        row.addLayout(right, 2)
+        row.addLayout(right, 1)
         lay.addLayout(row, 1)
         self._set_view(0)
         return body
@@ -301,18 +312,10 @@ class MainPage(QWidget):
         for b in self.filter_buttons:
             b.setObjectName('chip')
             head.addWidget(b)
-        self.log_last = label('', 12, MUTED)
+        self.log_last = label('', 14, MUTED)
         self.log_last.setMinimumWidth(10)
         self.log_last.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         head.addWidget(self.log_last, 1)
-        self.points_btn = QPushButton('점 측정')
-        self.points_btn.setObjectName('small')
-        self.points_btn.clicked.connect(self._toggle_points)
-        head.addWidget(self.points_btn)
-        self.times_btn = QPushButton('소요시간')
-        self.times_btn.setObjectName('small')
-        self.times_btn.clicked.connect(self._toggle_times)
-        head.addWidget(self.times_btn)
         self.robot_btn = QPushButton('로봇 상태')
         self.robot_btn.setObjectName('small')
         self.robot_btn.clicked.connect(self._toggle_robot)
@@ -321,7 +324,7 @@ class MainPage(QWidget):
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(LOG_LINES)
-        self.log_view.setFixedHeight(140)
+        self.log_view.setFixedHeight(190)
         self.log_view.hide()
         lay.addWidget(self.log_view)
         return box
@@ -344,7 +347,7 @@ class MainPage(QWidget):
         self.estop_btn = QPushButton('비상정지')
         self.estop_btn.setObjectName('estop')
         for col, b in enumerate((self.start_btn, self.pause_btn, self.reset_btn, self.estop_btn)):
-            b.setMinimumHeight(58)
+            b.setMinimumHeight(64)
             grid.addWidget(b, 0, col)
             grid.setColumnStretch(col, 4 if b is self.estop_btn else 3)
         self.start_btn.clicked.connect(self._start)
@@ -358,7 +361,7 @@ class MainPage(QWidget):
         self.guide.hide()
         lay.addWidget(self.guide)
         lay.addLayout(grid)
-        self.feedback = label('', 12, BAR_MUTED)
+        self.feedback = label('', 14, BAR_MUTED)
         self.feedback.setMinimumWidth(10)
         self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.help_btn = QPushButton('도움말')
@@ -376,7 +379,7 @@ class MainPage(QWidget):
         lay.setContentsMargins(16, 12, 16, 14)
         lay.setSpacing(10)
         head = QHBoxLayout()
-        title_label = label(title, 15, TEXT, True)
+        title_label = label(title, 17, TEXT, True)
         head.addWidget(title_label)
         head.addStretch(1)
         close = QPushButton('닫기')
@@ -389,7 +392,7 @@ class MainPage(QWidget):
         return frame, lay, title_label
 
     def _help_popup(self):
-        self.help, lay, _t = self._popup_frame('버튼 도움말', 380)
+        self.help, lay, _t = self._popup_frame('버튼 도움말', 460)
         for name, text in HELP_TEXT:
             color = RED if name == '비상정지' else TEXT
             w = QLabel(f'<b style="color:{color}">{name}</b><br>'
@@ -398,7 +401,7 @@ class MainPage(QWidget):
             lay.addWidget(w)
 
     def _points_popup(self):
-        self.points, lay, self.points_title = self._popup_frame('점 측정', 640)
+        self.points, lay, self.points_title = self._popup_frame('점 측정', 760)
         self.table = QTableWidget(len(POINTS), len(POINT_COLUMNS))
         self.table.setHorizontalHeaderLabels(POINT_COLUMNS)
         self.table.verticalHeader().hide()
@@ -406,25 +409,25 @@ class MainPage(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.verticalHeader().setDefaultSectionSize(26)
-        self.table.setFixedHeight(26 * 12 + 30)
+        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.setFixedHeight(30 * 12 + 34)
         self.table.cellClicked.connect(lambda r, _c: self._select(self._row_key(r)))
         lay.addWidget(self.table)
-        self.points_note = label('', 12, MUTED)
+        self.points_note = label('', 14, MUTED)
         self.points_note.setWordWrap(True)
         lay.addWidget(self.points_note)
 
     def _times_popup(self):
-        self.times, lay, self.times_title = self._popup_frame('단계별 소요시간', 540)
+        self.times, lay, self.times_title = self._popup_frame('단계별 소요시간', 640)
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
         self.time_rows = []
         for k in range(1, 12):
-            number = label(str(k), 12, MUTED)
-            name = label(STEP_NAMES[k], 13, TEXT)
+            number = label(str(k), 14, MUTED)
+            name = label(STEP_NAMES[k], 15, TEXT)
             bar = StepBar()
-            value = label('', 13, TEXT)
+            value = label('', 15, TEXT)
             value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             value.setMinimumWidth(56)
             for col, w in enumerate((number, name, bar, value)):
@@ -444,28 +447,28 @@ class MainPage(QWidget):
         lay.addWidget(self.times_avg)
 
     def _robot_popup(self):
-        self.robot_win, lay, _t = self._popup_frame('로봇 상태', 500)
-        self.robot_age = label('', 12, MUTED)
+        self.robot_win, lay, _t = self._popup_frame('로봇 상태', 620)
+        self.robot_age = label('', 14, MUTED)
         lay.addWidget(self.robot_age)
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(7)
         for col, text in enumerate(('관절', '각도', '토크', '')):
-            grid.addWidget(label(text, 12, MUTED), 0, col)
+            grid.addWidget(label(text, 14, MUTED), 0, col)
         self.robot_rows = []
         for k, name in enumerate(JOINTS, start=1):
-            angle = label('-', 14, TEXT)
+            angle = label('-', 16, TEXT)
             angle.setMinimumWidth(70)
-            torque = label('-', 14, TEXT)
+            torque = label('-', 16, TEXT)
             torque.setMinimumWidth(80)
             bar = StepBar()
-            grid.addWidget(label(name, 14, TEXT, True), k, 0)
+            grid.addWidget(label(name, 16, TEXT, True), k, 0)
             for col, w in enumerate((angle, torque, bar), start=1):
                 grid.addWidget(w, k, col)
             self.robot_rows.append((angle, torque, bar))
         grid.setColumnStretch(3, 1)
         lay.addLayout(grid)
-        self.torque_missing = label('', 12, AMBER)
+        self.torque_missing = label('', 14, AMBER)
         self.torque_missing.setWordWrap(True)
         self.torque_missing.hide()
         lay.addWidget(self.torque_missing)
@@ -477,7 +480,7 @@ class MainPage(QWidget):
         self.robot_extra.setWordWrap(True)
         lay.addWidget(self.robot_extra)
         self.robot_note = label('토크 막대는 URDF 관절 토크 한계 대비예요 (J1 · J2 163, J3 96, '
-                                'J4~J6 50 N·m · 70 %부터 주황, 90 %부터 빨강).', 11, MUTED)
+                                'J4~J6 50 N·m · 70 %부터 주황, 90 %부터 빨강).', 13, MUTED)
         self.robot_note.setWordWrap(True)
         lay.addWidget(self.robot_note)
         self.robot_win.setToolTip('관절: /dsr01/joint_states (position rad → 도, effort N·m)\n'
@@ -532,7 +535,7 @@ class MainPage(QWidget):
     def _call(self, name, fn):
         ok, message = fn()
         self.feedback.setText(message)
-        self.feedback.setStyleSheet(f'color:{BAR_MUTED if ok else BAR_ERR};font-size:12px;')
+        self.feedback.setStyleSheet(f'color:{BAR_MUTED if ok else BAR_ERR};font-size:14px;')
         self.log(INFO if ok else ERR, '명령', f'{name} → {"성공" if ok else "실패"}: {message}')
         return ok
 
@@ -778,7 +781,7 @@ class MainPage(QWidget):
         self.lamp.set_state(LAMP_COLOR[new], new in (ERROR, ESTOP))
         self.state_text.setText(STATE_TEXT[new])
         self.state_text.setStyleSheet(
-            f'color:{STATE_COLOR_BAR[new]};font-size:15px;font-weight:bold;')
+            f'color:{STATE_COLOR_BAR[new]};font-size:17px;font-weight:bold;')
         self.stages.set_step(s['step'], new)
         self.count.setText(f'작업 <b style="font-size:20px">{sum(counts)}</b>장')
         for g, n in zip((PASS, REWORK, FAIL, MANUAL), counts):
@@ -930,7 +933,7 @@ class MainPage(QWidget):
         stamp = time.strftime('%H:%M:%S', time.localtime(e[0]))
         self.log_last.setText(f'{stamp}  [{LEVEL_NAME[level]}] {category} · {text}')
         color = LEVEL_TEXT_COLOR[level] if level else MUTED
-        self.log_last.setStyleSheet(f'color:{color};font-size:12px;')
+        self.log_last.setStyleSheet(f'color:{color};font-size:14px;')
 
     @staticmethod
     def _log_html(e):
@@ -989,7 +992,7 @@ class MainPage(QWidget):
         self.guide.setText(f'<b style="color:{color}">{title}</b><br>'
                            f'<span style="color:{TEXT}">{body}</span>')
         self.guide.setStyleSheet(f'background:white;border:2px solid {color};border-radius:8px;'
-                                 'padding:8px 12px;font-size:14px;')
+                                 'padding:8px 12px;font-size:16px;')
 
     def _refresh_link(self):
         if self.link_ok:
@@ -1000,7 +1003,7 @@ class MainPage(QWidget):
             text, fg, bg, border = f'연결 끊김 · {gap:.0f}초', '#FFFFFF', '#B91C1C', '#EF4444'
         self.link.setText(text)
         self.link.setStyleSheet(f'color:{fg};background:{bg};border:1px solid {border};'
-                                'border-radius:12px;padding:3px 10px;font-size:13px;'
+                                'border-radius:12px;padding:3px 10px;font-size:15px;'
                                 'font-weight:bold;')
 
     def _refresh_strip(self):
@@ -1013,11 +1016,11 @@ class MainPage(QWidget):
             self.item_text.setText('')
         if self.link_ok:
             self.detail_text.setText(s['detail'])
-            self.detail_text.setStyleSheet(f'color:{TEXT};font-size:15px;font-weight:bold;')
+            self.detail_text.setStyleSheet(f'color:{TEXT};font-size:17px;font-weight:bold;')
         else:
             self.detail_text.setText('로봇과 연결이 끊겼습니다. 화면 비상정지가 전달되지 않을 수 있으니 '
                                      '컨트롤러의 비상정지 버튼을 사용하세요.')
-            self.detail_text.setStyleSheet(f'color:{RED};font-size:15px;font-weight:bold;')
+            self.detail_text.setStyleSheet(f'color:{RED};font-size:17px;font-weight:bold;')
 
     def _update_clock(self):
         running = self.cell['state'] == RUNNING and self.clock.isValid()
@@ -1029,9 +1032,10 @@ class MainPage(QWidget):
         while self.chip_lay.count():
             w = self.chip_lay.takeAt(0).widget()
             if w:
+                w.hide()
                 w.deleteLater()
         if not self.records:
-            self.chip_lay.addWidget(label('작업을 시작하면 검사한 시트가 여기에 쌓여요', 13, MUTED))
+            self.chip_lay.addWidget(label('작업을 시작하면 검사한 시트가 여기에 쌓여요', 15, MUTED))
         for item, rec in self.records.items():
             viewed = item == self.view_item
             if rec['done']:
@@ -1047,8 +1051,8 @@ class MainPage(QWidget):
                 fg = BLUE_TEXT
             bg = BLUE_DIM if viewed else PANEL2
             b.setStyleSheet(f'QPushButton{{background:{bg};border:{border};'
-                            f'border-radius:7px;padding:3px 12px;color:{fg};font-size:13px;}}')
-            b.setMinimumHeight(30)
+                            f'border-radius:7px;padding:3px 12px;color:{fg};font-size:15px;}}')
+            b.setMinimumHeight(34)
             b.clicked.connect(partial(self._view_sheet, item))
             self.chip_lay.addWidget(b)
         self.chip_lay.addStretch(1)
@@ -1125,9 +1129,11 @@ class MainPage(QWidget):
         r = rec['result']
         if r:
             values = r['stiffness_map'] if self.kind == STIFFNESS else r['thickness_map']
+        elif self.kind == STIFFNESS:                       # 판정 전: 받은 값, 없으면 화면 어림
+            values = [math.nan if v is None else v
+                      for v in (self._stiff(rec, i) for i in range(len(POINTS)))]
         else:
-            field = 'stiffness_pct' if self.kind == STIFFNESS else 'contact_z_mm'
-            values = [rec['measured'][i][field] if i in rec['measured'] else math.nan
+            values = [rec['measured'][i]['contact_z_mm'] if i in rec['measured'] else math.nan
                       for i in range(len(POINTS))]
         return list(values) if any(math.isfinite(v) for v in values) else None
 
@@ -1137,7 +1143,7 @@ class MainPage(QWidget):
         i = self.canvas.selected
         if rec:
             now = self.view_item == self.live_item and not rec['done']
-            rows.append(f'<p style="color:{MUTED};font-size:13px">시트 #{rec["item"]}'
+            rows.append(f'<p style="color:{MUTED};font-size:15px">시트 #{rec["item"]}'
                         f'{" (지금 작업 중)" if now else ""}</p>')
         extra = self.canvas.find_extra(i)
         if isinstance(i, str) and extra is None:
@@ -1145,7 +1151,7 @@ class MainPage(QWidget):
         if i is None:
             rows.append(f'<p style="color:{MUTED}">시트의 점을 누르면 상세가 여기에 나와요</p>')
         elif extra is not None:
-            rows.append(f'<p style="font-size:16px"><b>선택한 점 {extra["label"]}</b></p>')
+            rows.append(f'<p style="font-size:18px"><b>선택한 점 {extra["label"]}</b></p>')
             k = extra['label'].split('-')[-1]
             items = [('종류', f"3×3 확인 · {extra['zone']}번 점 둘레 {k}번째"),
                      ('좌표', f"({extra['x_mm']:g}, {extra['y_mm']:g}) mm")]
@@ -1162,7 +1168,7 @@ class MainPage(QWidget):
             x, y = POINTS_ROBOT[i]
             edge = POINTS[i][2]
             m = rec['measured'].get(i) if rec else None
-            rows.append(f'<p style="font-size:16px"><b>선택한 점 {i + 1}번</b></p>')
+            rows.append(f'<p style="font-size:18px"><b>선택한 점 {i + 1}번</b></p>')
             items = [('좌표', f'({x:g}, {y:g}) mm'), ('위치', '가장자리' if edge else '안쪽')]
             if m and m['ok']:
                 items += [('힘', f"{m['force_n']:.1f} N"), ('깊이', f"{m['depth_mm']:.1f} mm"),
@@ -1183,13 +1189,13 @@ class MainPage(QWidget):
         if self.current_pos is not None and m and self.view_item == self.live_item:
             kind = {PRESS27: f"27점 누름 · {m['point_idx']}번",
                     CHECK9: f"3×3 확인 · {m.get('label', '')}"}.get(m['kind'], '기타')
-            rows.append(f'<p style="font-size:16px;margin-top:12px"><b>방금 잰 점</b> '
+            rows.append(f'<p style="font-size:18px;margin-top:12px"><b>방금 잰 점</b> '
                         f'<span style="color:{P_DONE}">●</span></p>')
             depth = (f"{m['depth_mm']:.1f} mm" if m['ok']
                      else f'<span style="color:{VIOLET}">측정 실패</span>')
             rows.append(self._table([('종류', kind), ('좌표', f"({m['x_mm']:.0f}, {m['y_mm']:.0f})"),
                                      ('힘', f"{m['force_n']:.1f} N"), ('깊이', depth)]))
-        rows.append(f'<p style="color:{MUTED};font-size:12px;margin-top:14px">'
+        rows.append(f'<p style="color:{MUTED};font-size:15px;margin-top:14px">'
                     f'<span style="color:{P_OK}">●</span> 정상 &nbsp;'
                     f'<span style="color:{P_REWORK}">●</span> 재작업 대상 &nbsp;'
                     f'<span style="color:{P_FAIL}">●</span> 불합격 대상<br>'
@@ -1358,8 +1364,8 @@ class MainPage(QWidget):
                 bar.set_frac(0)
                 value.setText('대기' if rec else '-')
                 value_color = MUTED
-            name.setStyleSheet(f'color:{name_color};font-size:13px;')
-            value.setStyleSheet(f'color:{value_color};font-size:13px;')
+            name.setStyleSheet(f'color:{name_color};font-size:15px;')
+            value.setStyleSheet(f'color:{value_color};font-size:15px;')
 
         if not rec:
             self.times_total.setText(f'<span style="color:{MUTED}">작업을 시작하면 소요시간이 나와요</span>')
@@ -1368,13 +1374,13 @@ class MainPage(QWidget):
             target, kind = self._target(set(times))
             ok = total <= target
             self.times_total.setText(
-                f'합계 <b style="font-size:16px">{total:.1f}초</b> &nbsp; '
+                f'합계 <b style="font-size:18px">{total:.1f}초</b> &nbsp; '
                 f'<span style="color:{GREEN if ok else RED}">목표 {target}초 '
                 f'{"이내" if ok else "초과"}</span> <span style="color:{MUTED}">({kind} 기준)</span>')
         else:
             so_far = sum(times.values()) + (live_val or 0)
             self.times_total.setText(
-                f'지금까지 <b style="font-size:16px">{so_far:.1f}초</b> &nbsp; '
+                f'지금까지 <b style="font-size:18px">{so_far:.1f}초</b> &nbsp; '
                 f'<span style="color:{MUTED}">합계와 목표 비교는 시트가 끝나면 나와요</span>')
 
         totals = [sum(self._times(r).values()) for r in self.records.values()
@@ -1392,11 +1398,21 @@ class MainPage(QWidget):
 
     @staticmethod
     def _estimated(rec, i):
-        """판정 전이고 강성 %를 화면이 어림한 점인지 (MeasurePoint에 stiffness_pct가 없을 때)."""
+        """판정 전이고 강성 %를 화면이 어림한 점인지 (점 메시지의 stiffness_pct가 NaN일 때)."""
         if not rec or rec['result']:
             return False
         m = rec['measured'].get(i)
-        return bool(m and m.get('stiffness_estimated'))
+        return bool(m and not math.isfinite(m['stiffness_pct'])
+                    and i in MainPage._estimates(rec))
+
+    @staticmethod
+    def _estimates(rec):
+        """지금까지 받은 PRESS27 깊이로 어림한 강성 % (점 번호 → %). 받은 점이 바뀔 때만 다시 계산."""
+        depths = {i: m['depth_mm'] for i, m in rec['measured'].items() if m['ok']}
+        key = tuple(sorted(depths.items()))
+        if rec.get('stiff_est', (None,))[0] != key:
+            rec['stiff_est'] = (key, estimate_stiffness(depths))
+        return rec['stiff_est'][1]
 
     @staticmethod
     def _stiff(rec, i):
@@ -1407,8 +1423,11 @@ class MainPage(QWidget):
             v = rec['result']['stiffness_map'][i]
             return v if math.isfinite(v) else None
         m = rec['measured'].get(i)
-        v = m['stiffness_pct'] if m else None
-        return v if v is not None and math.isfinite(v) else None
+        if not m:
+            return None
+        if math.isfinite(m['stiffness_pct']):           # 검사 노드가 채운 값
+            return m['stiffness_pct']
+        return MainPage._estimates(rec).get(i)
 
     # ================================================================ 로봇 상태
     @staticmethod
@@ -1474,4 +1493,4 @@ class MainPage(QWidget):
     def _table(items):
         cells = ''.join(f'<tr><td style="color:{MUTED};padding:3px 14px 3px 0">{k}</td>'
                         f'<td style="padding:3px 0"><b>{v}</b></td></tr>' for k, v in items)
-        return f'<table style="font-size:14px">{cells}</table>'
+        return f'<table style="font-size:16px">{cells}</table>'

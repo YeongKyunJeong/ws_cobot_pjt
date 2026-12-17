@@ -7,7 +7,7 @@
 - 색: 2D 히트맵과 같은 파랑 - 흰색 - 빨강 (강성 ±18 %, 두께 중앙값 ±3 mm에서 끝 색), 오른쪽 색 막대.
 - 축: 로봇 베이스 좌표 mm (메시지 좌표 그대로). 처음 각도는 누름 시트 · 2D 히트맵과 같은 방향에서
   비스듬히 본 모양.
-- 마우스: 끌어서 돌리기 (matplotlib 기본), 두 번 누르면 처음 각도, 점을 누르면 point_clicked.
+- 마우스: 끌어서 돌리기 (matplotlib 기본), 두 번 누르면 처음 각도. 점 고르기는 없음 (누름 시트 · 2D에서).
 """
 
 import math
@@ -19,7 +19,6 @@ from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
 import numpy as np
 
-from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import QVBoxLayout, QWidget
 
 from .constants import CHECK9, POINTS, POINTS_ROBOT, SHEET_MM, STIFFNESS, to_robot
@@ -45,8 +44,6 @@ def _azim_2d():
 class Heat3DView(QWidget):
     """matplotlib 3D 히트맵. set_data로 값을 넣으면 바뀐 경우에만 다시 그립니다."""
 
-    point_clicked = pyqtSignal(object)
-
     def __init__(self):
         super().__init__()
         self.fig = Figure(facecolor='white', layout='constrained')
@@ -57,11 +54,9 @@ class Heat3DView(QWidget):
         self.ax = None
         self.view = (ELEV, _azim_2d() + TURN)
         self._key = None
-        self._picks = None      # 산점도 artist → 점 키 목록
         self._values = None     # 지금 그린 27점 값 (선택 표시 위치용)
         self._sel_artist = None
         self.canvas.mpl_connect('button_press_event', self._on_press)
-        self.canvas.mpl_connect('pick_event', self._on_pick)
 
     # ---------------------------------------------------------------- 마우스
     def _on_press(self, e):
@@ -69,10 +64,6 @@ class Heat3DView(QWidget):
             self.view = (ELEV, _azim_2d() + TURN)
             self.ax.view_init(*self.view)
             self.canvas.draw_idle()
-
-    def _on_pick(self, e):
-        if self._picks and e.artist in self._picks and len(e.ind):
-            self.point_clicked.emit(self._picks[e.artist][int(e.ind[0])])
 
     # ---------------------------------------------------------------- 그리기
     def set_data(self, values, kind, selected=None, extras=(), placeholder=''):
@@ -90,10 +81,10 @@ class Heat3DView(QWidget):
         if self.ax is not None:
             self.view = (self.ax.elev, self.ax.azim)       # 사용자가 돌린 각도는 그대로
         self.fig.clear()
-        self.ax, self._picks, self._sel_artist = None, None, None
+        self.ax, self._sel_artist = None, None
         if values is None:
             self.fig.text(0.5, 0.5, placeholder, ha='center', va='center', color='#3F5F94',
-                          fontsize=13)
+                          fontsize=15)
             self.canvas.draw_idle()
             return
         self._draw(np.asarray(values, float), kind, sel,
@@ -139,16 +130,15 @@ class Heat3DView(QWidget):
                         linewidth=0.15, edgecolor=(0, 0, 0, 0.06), antialiased=True,
                         shade=False, zorder=1)
 
-        # 측정한 27점: 곡면 위 흰 점 + 번호. 누르면 고름
+        # 측정한 27점: 곡면 위 흰 점 + 번호
         idx = [i for i in range(len(POINTS)) if ok[i]]
         px = [POINTS_ROBOT[i][0] for i in idx]
         py = [POINTS_ROBOT[i][1] for i in idx]
-        dots = ax.scatter(px, py, v[idx], s=26, c='white', edgecolors='#222222',
-                          linewidths=0.8, depthshade=False, picker=5, zorder=5)
-        self._picks = {dots: idx}
+        ax.scatter(px, py, v[idx], s=26, c='white', edgecolors='#222222',
+                   linewidths=0.8, depthshade=False, zorder=5)
         lift = (zlim[1] - zlim[0]) * 0.035
         for i, x, y in zip(idx, px, py):
-            ax.text(x, y, v[i] + lift, str(i + 1), fontsize=7, ha='center', va='bottom',
+            ax.text(x, y, v[i] + lift, str(i + 1), fontsize=10, ha='center', va='bottom',
                     color='#111111', zorder=6)
         self._values = v
         self._mark(sel)
@@ -158,17 +148,17 @@ class Heat3DView(QWidget):
                        linewidths=1.4, zorder=6)
 
         ax.set_zlim(*zlim)
-        ax.set_xlabel('로봇 X (mm)', fontsize=9, labelpad=4)
-        ax.set_ylabel('로봇 Y (mm)', fontsize=9, labelpad=4)
+        ax.set_xlabel('로봇 X (mm)', fontsize=12, labelpad=8)
+        ax.set_ylabel('로봇 Y (mm)', fontsize=12, labelpad=8)
         ax.zaxis.set_rotate_label(False)
-        ax.set_zlabel(zlabel, fontsize=9, labelpad=8, rotation=90)
-        ax.tick_params(labelsize=8)
+        ax.set_zlabel(zlabel, fontsize=12, labelpad=12, rotation=90)
+        ax.tick_params(labelsize=10)
         ax.set_box_aspect((1, 1, 0.45), zoom=1.05)
         ax.view_init(*self.view)
         bar = self.fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6,
                                 pad=0.08, aspect=22)
         bar.set_label('-18 무름 ~ +18 단단 (%)' if kind == STIFFNESS else
-                      f'중앙값 {med:.1f} mm ± 3 mm', fontsize=9)
-        bar.ax.tick_params(labelsize=8)
-        ax.set_title('끌어서 돌리기 · 두 번 눌러 처음 각도 · 점을 누르면 상세', fontsize=9,
+                      f'중앙값 {med:.1f} mm ± 3 mm', fontsize=12)
+        bar.ax.tick_params(labelsize=10)
+        ax.set_title('끌어서 돌리기 · 두 번 눌러 처음 각도', fontsize=12,
                      color='#555555', pad=2)

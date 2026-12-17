@@ -8,7 +8,7 @@ dict의 키는 메시지 필드 이름과 같고, 시각(builtin_interfaces/Time
 import math
 import time
 
-from .constants import JOINT_NAMES, POINTS, PRESS27
+from .constants import JOINT_NAMES, POINTS
 
 NAN = float('nan')
 
@@ -32,40 +32,34 @@ def _median(values):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
 
 
-class StiffnessEstimator:
+STIFF_MIN_TOTAL = 10     # 시트에서 이만큼 재야 강성을 어림
+STIFF_MIN_GROUP = 4      # 그룹(가장자리 13 / 안쪽 14)마다 이만큼
+
+
+def estimate_stiffness(depths):
     """
-    MeasurePoint에 stiffness_pct가 없을 때 화면에서 강성 %를 어림합니다.
+    화면용 강성 % 어림. 점 메시지의 stiffness_pct가 NaN일 때 씁니다.
 
-    기획서 방식대로 같은 시트 · 같은 그룹(가장자리 13 / 안쪽 14)의 깊이 중앙값과 비교합니다.
-    s = (중앙값 - 깊이) / 중앙값 × 100, + = 단단함. 시트 전체 10점 미만이거나 그룹 4점 미만이면 NaN.
-    시트가 끝나면 /inspection/judged 또는 /inspection/result의 stiffness_map이 이 값을 덮어씁니다.
+    실제 inspect_server는 27점이 다 모여야 기준이 생겨 PRESS27 점을 NaN으로 보내므로, 판정 전 히트맵은
+    이 값으로 그립니다. depths = {점 번호(0부터): 깊이 mm}. 지금까지 받은 모든 점을 지금의 같은 그룹
+    깊이 중앙값과 비교해 매번 다시 계산하므로, 10점이 모이는 순간 앞의 점들도 함께 값이 생깁니다.
+    s = (중앙값 - 깊이) / 중앙값 × 100, + = 단단함. 시트 10점 미만이면 빈 dict, 4점 미만인 그룹은 뺍니다.
+    판정이 오면 /inspection/judged의 stiffness_map이 이 값을 덮어씁니다.
     """
-
-    MIN_TOTAL = 10
-    MIN_GROUP = 4
-
-    def __init__(self):
-        self.depths = {}            # item_id → {점 번호(0부터): 깊이}
-
-    def clear(self, item_id):
-        self.depths.pop(item_id, None)
-
-    def add(self, item_id, idx, depth):
-        """PRESS27 한 점을 넣고 그 점의 강성 %를 돌려줍니다 (모르면 NaN)."""
-        if not 0 <= idx < len(POINTS) or not math.isfinite(depth):
-            return NAN
-        sheet = self.depths.setdefault(item_id, {})
-        sheet[idx] = depth
-        if len(sheet) < self.MIN_TOTAL:
-            return NAN
-        edge = POINTS[idx][2]
-        group = [d for i, d in sheet.items() if POINTS[i][2] == edge]
-        if len(group) < self.MIN_GROUP:
-            return NAN
-        med = _median(group)
+    ok = {i: d for i, d in depths.items() if 0 <= i < len(POINTS) and math.isfinite(d)}
+    if len(ok) < STIFF_MIN_TOTAL:
+        return {}
+    out = {}
+    for edge in (True, False):
+        group = {i: d for i, d in ok.items() if POINTS[i][2] == edge}
+        if len(group) < STIFF_MIN_GROUP:
+            continue
+        med = _median(list(group.values()))
         if not med or not math.isfinite(med):
-            return NAN
-        return round((med - depth) / med * 100.0, 1)
+            continue
+        for i, d in group.items():
+            out[i] = round((med - d) / med * 100.0, 1)
+    return out
 
 
 class Converter:
@@ -73,12 +67,7 @@ class Converter:
 
     def __init__(self, clock=time.time):
         self.clock = clock
-        self.estimator = StiffnessEstimator()
         self._step_seen = {}        # (item_id, step) → 처음 받은 시각 (step_start가 0일 때)
-
-    def clear_item(self, item_id):
-        """리셋으로 그 시트의 측정값을 버릴 때."""
-        self.estimator.clear(item_id)
 
     # ------------------------------------------------------------ /cell/state
     def cell_state(self, m):
@@ -105,14 +94,8 @@ class Converter:
         }
         if not d['ok']:
             d['contact_z_mm'] = d['depth_mm'] = NAN
-        pct = getattr(m, 'stiffness_pct', None)
-        if pct is not None:                         # inspection_node가 채운 값
-            d['stiffness_pct'], d['stiffness_estimated'] = float(pct), False
-        else:                                       # 필드가 아직 없으면 화면에서 어림
-            est = NAN
-            if kind == PRESS27 and idx > 0 and d['ok']:
-                est = self.estimator.add(d['item_id'], idx - 1, d['depth_mm'])
-            d['stiffness_pct'], d['stiffness_estimated'] = est, True
+        pct = getattr(m, 'stiffness_pct', None)     # 모르면 NaN (화면이 estimate_stiffness로 어림)
+        d['stiffness_pct'] = NAN if pct is None else float(pct)
         return d
 
     # ---------------------------------------- /inspection/judged, /inspection/result

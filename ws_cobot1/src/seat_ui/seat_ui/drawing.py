@@ -341,7 +341,7 @@ def paint_heat3d(p, rect, values, kind, az, el, selected=None, n=46):
             p.setPen(QColor('#111111'))
             p.drawText(QRectF(qx - r_px, qy - r_px, 2 * r_px, 2 * r_px), Qt.AlignCenter,
                        str(i + 1))
-    p.setFont(font_px(max(11.0, legend_h * 0.15)))
+    p.setFont(font_px(max(14.0, legend_h * 0.15)))
     up = '높이: + 단단함 위 · - 무름 아래' if kind == STIFFNESS else '높이: 두꺼울수록 위'
     _draw_legend(p, QRectF(rect.left(), rect.bottom() - legend_h + 8, rect.width(), legend_h - 8),
                  kind, f'{up} · 끌어서 돌리기 · 두 번 눌러 처음 각도')

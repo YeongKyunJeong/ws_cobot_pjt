@@ -9,15 +9,17 @@
 import signal
 import sys
 
-from PyQt5.QtCore import QTimer
+from PyQt5.QtCore import QEvent, Qt, QTimer
 from PyQt5.QtGui import QFont, QKeySequence
 from PyQt5.QtWidgets import QApplication, QMainWindow, QMessageBox, QShortcut, QStackedWidget
 
-from .constants import INFO, PAUSED, READY
+from .constants import ESTOP, INFO, PAUSED, READY
 from .history_db import HistoryDB
 from .login_page import LoginPage
 from .main_page import MainPage
 from .style import STYLE
+
+WINDOW_SIZE = (1920, 1080)      # 기본 창 크기: FHD 16:9. 화면은 이 크기에 맞춰 다듬었습니다
 
 
 class MainWindow(QMainWindow):
@@ -25,7 +27,7 @@ class MainWindow(QMainWindow):
     def __init__(self, backend, title='시트 쿠션 검사 HMI'):
         super().__init__()
         self.setWindowTitle(title)
-        self.resize(1600, 960)          # 최대화를 풀었을 때의 크기
+        self.resize(*WINDOW_SIZE)
         self.backend = backend
         self.db = HistoryDB()
         self.pages = QStackedWidget()
@@ -40,6 +42,15 @@ class MainWindow(QMainWindow):
             QShortcut(QKeySequence('Ctrl+E'), self, activated=backend.inject_error)
             QShortcut(QKeySequence('Ctrl+D'), self, activated=backend.toggle_link)
 
+    def changeEvent(self, e):
+        # 최대화를 풀면 창 관리자(GNOME)가 창을 75 % 크기로 줄입니다. 처음 크기로 되돌립니다
+        super().changeEvent(e)
+        if e.type() != QEvent.WindowStateChange:
+            return
+        big = Qt.WindowMaximized | Qt.WindowFullScreen
+        if e.oldState() & big and not self.windowState() & (big | Qt.WindowMinimized):
+            QTimer.singleShot(0, lambda: place_window(self))
+
     def _to_main(self):
         self.main.on_login(self.login.uid.text())
         self.pages.setCurrentWidget(self.main)
@@ -51,13 +62,14 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         m = self.main
         st = m.cell['state']
-        # 대기 · 일시정지에서 닫을 수 있음. 일시정지라도 리셋으로 홈에 가는 중이면 로봇이 움직이므로 막음
+        # 대기 · 일시정지 · 비상정지에서 닫을 수 있음 (로봇이 멈춰 있음).
+        # 일시정지 · 비상정지라도 리셋으로 홈에 가는 중이면 로봇이 움직이므로 막음
         closable = (not m.link_ok or st == READY
-                    or (st == PAUSED and not m.resetting))
+                    or (st in (PAUSED, ESTOP) and not m.resetting))
         if not closable:
             m.log(INFO, '접속', '작동 중 창 닫기를 막았습니다')
             QMessageBox.warning(self, '종료할 수 없음', '로봇 작동 중에는 창을 닫을 수 없습니다.\n'
-                                '대기 또는 일시정지 상태에서 닫으세요.')
+                                '대기 · 일시정지 · 비상정지 상태에서 닫으세요.')
             e.ignore()
         else:
             self.db.close()
@@ -76,10 +88,25 @@ def make_app(argv):
     return app
 
 
+def place_window(window):
+    """창을 기본 크기(WINDOW_SIZE, FHD 1920 × 1080)로 화면 가운데에 둡니다."""
+    # 화면의 쓸 수 있는 영역이 더 작으면 창 관리자가 그 영역에 맞춥니다
+    window.resize(*WINDOW_SIZE)
+    area = window.screen().availableGeometry()
+    window.move(area.left() + max(0, (area.width() - WINDOW_SIZE[0]) // 2),
+                area.top() + max(0, (area.height() - WINDOW_SIZE[1]) // 2))
+
+
+def show_window(window):
+    """창을 기본 크기로 화면 가운데에 띄웁니다."""
+    place_window(window)
+    window.show()
+
+
 def demo_main():
     """로봇 없이 데모 백엔드로 실행합니다."""
     from .sim_backend import SimBackend
     app = make_app(sys.argv)
     window = MainWindow(SimBackend(), '시트 쿠션 검사 HMI (데모)')
-    window.showMaximized()          # 항상 화면 가득 (창 최대화)
+    show_window(window)
     sys.exit(app.exec_())
