@@ -22,21 +22,21 @@ def unload_limits(step, scale, fast):
         limits = (22.5, 7.5)
         if fast:
             if step.reference == 'push':
-                limits = (80., 30.)
+                limits = (80., 60.)
             elif step.target == POINTS['push_end'][0]:
                 limits = (26., 20.)  # Cushion contact
             else:
-                limits = (80., 20.)  # Retreat
+                limits = (80., 40.)  # Retreat
     elif step.command == 'jx':
         limits = (9., 3.75)
         if fast:
             limits = {
-                'push': (80., 24.), 'push_end': (80., 16.),
-                'clear': (80., 30.), 'grasp': (80., 20.),
-                'lift': (80., 18.), 'transfer': (80., 30.), 'pass': (80., 22.),
+                'push': (80., 50.), 'push_end': (80., 30.),
+                'clear': (80., 65.), 'grasp': (80., 40.),
+                'lift': (80., 32.), 'transfer': (80., 65.), 'pass': (80., 45.),
             }[step.reference]
             if step.reference == 'grasp' and step.target == POINTS['grasp'][0]:
-                limits = (80., 10.)
+                limits = (80., 15.)
     else:
         raise ValueError(step.command)
     return limits[0] * scale, limits[1] * scale

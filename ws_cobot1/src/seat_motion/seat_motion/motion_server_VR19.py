@@ -121,27 +121,27 @@ LOAD_TRANSFER = {
 
 # Trial profile at UI 100%. Keep the existing path and zero blending.
 FAST_LOAD = {
-    '픽 상공': (80., 40.),
-    '쿠션 접근': (80., 60.),
-    '수직 인양 (+Z 70 mm)': (80., 90.),
-    TILT_PREFIX: (80., 90.),
-    SHIFT_STEP: (80., 30.),
-    CARRY: (200., 120.),
-    GUIDE_HIGH: (80., 36.),
-    APPROACH_STEP: (80., 12.),
-    PLACE_STEP: (80., 6.),
-    EXIT_STEP: (80., 8.),
-    LIFT_OUT: (80., 16.),
-    UNWIND: (80., 60.),
-    ALIGN_ENTRY: (80., 55.),
-    '2차 상공': (150., 120.),
+    '픽 상공': (80., 80.),
+    '쿠션 접근': (80., 90.),
+    '수직 인양 (+Z 70 mm)': (80., 140.),
+    TILT_PREFIX: (80., 130.),
+    SHIFT_STEP: (80., 50.),
+    CARRY: (200., 240.),
+    GUIDE_HIGH: (80., 60.),
+    APPROACH_STEP: (80., 18.),
+    PLACE_STEP: (80., 9.),
+    EXIT_STEP: (80., 12.),
+    LIFT_OUT: (80., 24.),
+    UNWIND: (80., 100.),
+    ALIGN_ENTRY: (80., 100.),
+    '2차 상공': (150., 220.),
 }
 for _axis in ('1차', '2차'):
     FAST_LOAD.update({
-        f'{_axis} 시작': (80., 60.),
-        f'{_axis} 밀기': (80., 35.),
-        f'{_axis} 후퇴 20 mm': (80., 45.),
-        f'{_axis} 이탈': (120. if _axis == '1차' else 85., 110.),
+        f'{_axis} 시작': (80., 100.),
+        f'{_axis} 밀기': (80., 45.),
+        f'{_axis} 후퇴 20 mm': (80., 75.),
+        f'{_axis} 이탈': (120., 180.) if _axis == '1차' else (85., 160.),
     })
 
 
