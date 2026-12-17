@@ -1,0 +1,52 @@
+from threading import Event, Lock
+from unittest.mock import MagicMock
+
+from rclpy.action import GoalResponse
+from seat_interfaces.action import Home
+from seat_motion.home_action import HomeServer
+from seat_motion.motion_server_VR19 import HOME_JOINTS
+
+
+def server(z, joints=(0., 30., 60., 0., 90., 180.)):
+    s = HomeServer.__new__(HomeServer)
+    s.lift_z = 300.
+    n = s.node = MagicMock(uncertain=True, busy=Lock(), cancel_requested=Event())
+
+    def driver(client, request):
+        r = MagicMock()
+        r.task_pos_info = [MagicMock(data=[400., 0., z, 0., 180., 0.])]
+        r.pos = list(joints)
+        return r
+    n.call_driver.side_effect = driver
+    return s
+
+
+def test_lifts_goes_home_and_clears_uncertain():
+    s = server(z=200.)
+    s.node.cancel_requested.set()
+    handle = MagicMock(is_cancel_requested=False)
+    result = s.execute(handle)
+    assert result.ok and not s.node.uncertain and not s.node.cancel_requested.is_set()
+    lifts = [c.args[1] for c in s.node.call_driver.call_args_list if c.args[0] is s.node.line]
+    assert len(lifts) == 1 and lifts[0].pos[2] == 300.
+    s.node.move_home.assert_called_once()
+    assert [c.args[0].stage for c in handle.publish_feedback.call_args_list] == ['lift', 'move']
+
+
+def test_no_lift_when_high_or_at_home():
+    for s in (server(z=350.), server(z=200., joints=HOME_JOINTS)):
+        assert s.execute(MagicMock(is_cancel_requested=False)).ok
+        assert not [c for c in s.node.call_driver.call_args_list if c.args[0] is s.node.line]
+
+
+def test_failed_home_keeps_uncertain():
+    s = server(z=350.)
+    s.node.move_home.side_effect = RuntimeError('홈 J1 오차')
+    result = s.execute(MagicMock(is_cancel_requested=False))
+    assert not result.ok and s.node.uncertain and not s.node.busy.locked()
+
+
+def test_busy_rejects():
+    s = server(z=350.)
+    s.node.busy.acquire()
+    assert s.goal(Home.Goal()) == GoalResponse.REJECT

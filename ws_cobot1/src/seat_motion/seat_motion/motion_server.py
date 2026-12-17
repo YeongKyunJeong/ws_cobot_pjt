@@ -10,6 +10,8 @@ __all__ = ['MotionServer', 'main', 'plan']
 class MotionServer(VR19):
     def __init__(self):
         super().__init__()
+        from .home_action import HomeServer
+        self.home_action = HomeServer(self)       # /motion/home, real and virtual
         if self.real:
             from .load_action import LoadServer
             from .unload.server import UnloadServer

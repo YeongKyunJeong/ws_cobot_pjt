@@ -1,0 +1,79 @@
+"""
+/motion/home: lift, go home, confirm home, then clear the motion server's uncertain state.
+
+task_manager sends it on reset, after the operator has put the sheet, pen and
+tools back. It runs inside motion_server (same busy lock as Load and Unload),
+so a confirmed home is what lets the next Load start again without restarting
+the server.
+
+1. lift: if not at home and the TCP is below lift_z_mm, move straight up to it.
+2. move: the same home move Load and Unload use (MotionServer.move_home).
+3. verify_home (joints within 1 degree of HOME_JOINTS), then uncertain = False.
+"""
+from dsr_msgs2.srv import GetCurrentPosj, GetCurrentPosx, MoveLine
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from seat_interfaces.action import Home
+
+from .motion_server_VR19 import HOME_JOINTS
+
+LIFT_Z_MM = 300.0           # above the sheet (174.7) + pen (55) and the pen post
+LIFT_VEL = [50.0, 20.0]     # mm/s, deg/s
+LIFT_ACC = [50.0, 20.0]
+
+
+class HomeServer:
+    def __init__(self, node):
+        self.node = node
+        self.lift_z = node.declare_parameter('home_lift_z_mm', LIFT_Z_MM).value
+        self.action = ActionServer(
+            node, Home, '/motion/home', self.execute,
+            callback_group=ReentrantCallbackGroup(), goal_callback=self.goal,
+            cancel_callback=lambda _: CancelResponse.ACCEPT)
+
+    def goal(self, request):
+        return GoalResponse.REJECT if self.node.busy.locked() else GoalResponse.ACCEPT
+
+    def execute(self, handle):
+        n = self.node
+        result = Home.Result()
+        if not n.busy.acquire(False):
+            handle.abort()
+            result.message = '로봇 사용 중'
+            return result
+        try:
+            n.cancel_requested.clear()      # a reset is a fresh start
+            n.check_mode()
+            handle.publish_feedback(Home.Feedback(stage='lift'))
+            pose = self.current_pose()
+            if not self.at_home() and pose[2] < self.lift_z:
+                n.call_driver(n.line, MoveLine.Request(
+                    pos=[*pose[:2], self.lift_z, *pose[3:]], ref=0, vel=LIFT_VEL, acc=LIFT_ACC))
+            if handle.is_cancel_requested:
+                raise RuntimeError('홈 이동 취소')
+            handle.publish_feedback(Home.Feedback(stage='move'))
+            n.move_home()                   # ends with verify_home()
+            n.uncertain = False
+            handle.succeed()
+            result.ok = True
+            result.message = '홈 확인'
+        except Exception as exc:
+            result.message = str(exc)
+            n.get_logger().error(f'홈 이동 실패: {exc}')
+            if handle.is_cancel_requested:
+                handle.canceled()
+            else:
+                handle.abort()
+        finally:
+            n.busy.release()
+        return result
+
+    def at_home(self):
+        q = self.node.call_driver(self.node.joints, GetCurrentPosj.Request()).pos
+        return all(abs(a - b) <= 1.0 for a, b in zip(q, HOME_JOINTS))
+
+    def current_pose(self):
+        r = self.node.call_driver(self.node.position, GetCurrentPosx.Request(ref=0))
+        if not r.task_pos_info:
+            raise RuntimeError('TCP 위치 응답 누락')
+        return list(r.task_pos_info[0].data[:6])
