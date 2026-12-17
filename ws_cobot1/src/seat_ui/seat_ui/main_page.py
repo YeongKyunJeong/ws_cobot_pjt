@@ -766,6 +766,8 @@ class MainPage(QWidget):
         if s['step'] not in (4, 5, 6) and self.current_pos is not None:
             self.current_pos = None
             self._refresh_canvas()
+        elif step_changed and (s['step'] == 4 or prev['step'] == 4):
+            self._refresh_canvas()
         self._refresh_strip()
         self._apply_buttons()
         self._update_clock()
@@ -1033,11 +1035,18 @@ class MainPage(QWidget):
         self._refresh_points()
         self._refresh_times()
 
+    def _pressing(self, rec):
+        """PRESS27 단계에서 지금 누르는 점: 아직 안 잰 첫 점 (점은 1번부터 차례로 잽니다)."""
+        if not rec or self.cell['step'] != 4 or self.cell['item_id'] != self.view_item:
+            return None
+        return next((i for i in range(len(POINTS)) if i not in rec['measured']), None)
+
     def _refresh_canvas(self):
         rec = self.records.get(self.view_item)
         self.canvas.rec = rec
         self.canvas.live = self.view_item == self.live_item
         self.canvas.current = self.current_pos
+        self.canvas.now_idx = self._pressing(rec)
         if self.view == 1:
             self.canvas.image = self._heat_image(rec)
             self.canvas.placeholder = ('측정값이 모이면 히트맵이 나와요\n강성은 10번째 점부터 보여요'
@@ -1099,7 +1108,7 @@ class MainPage(QWidget):
         m = self.current_msg
         if self.current_pos is not None and m and self.view_item == self.live_item:
             kind = ['27점 누름', '3×3 확인', '경계 탐색'][m['kind']] if m['kind'] < 3 else '기타'
-            rows.append(f'<p style="font-size:16px;margin-top:12px"><b>지금 누르는 점</b> '
+            rows.append(f'<p style="font-size:16px;margin-top:12px"><b>방금 잰 점</b> '
                         f'<span style="color:{P_NOW}">●</span></p>')
             depth = (f"{m['depth_mm']:.1f} mm" if m['ok']
                      else f'<span style="color:{VIOLET}">측정 실패</span>')

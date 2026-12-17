@@ -56,6 +56,7 @@ class SheetCanvas(QWidget):
         self.image = None
         self.placeholder = ''
         self.rec, self.live = None, False
+        self.now_idx = None     # PRESS27 중 지금 누르는 점 (0부터). 메인 화면이 정합니다.
         self.current, self.selected = None, None
         self.setMinimumSize(280, 280)
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -136,7 +137,9 @@ class SheetCanvas(QWidget):
         rec = self.rec or {}
         measured, result = rec.get('measured', {}), rec.get('result')
         current = self.current if self.live else None      # 로봇 좌표
-        now_idx = None
+        now_idx = self.now_idx if self.live else None
+        if now_idx is not None:
+            current = None          # /inspection/point는 다 잰 점: 다음 점이 지금 누르는 점
         if current is not None:
             cx, cy = to_sheet(*current)
             for i, (x, y, _e) in enumerate(POINTS):
