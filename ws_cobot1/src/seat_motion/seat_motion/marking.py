@@ -73,9 +73,11 @@ SETTINGS = {
     'pen_tip_mm': (35.0, 45.0),     # (min, max) pen tip below the gripper tip (was 50-60)
     'pen_min_width_mm': 15.0,       # gripper narrower than this = no pen (pen is 15-20 mm)
 
-    # Sheet: TCP z where the gripper tip touches the sponge top (taught day 1).
-    # 2026-12-17: 30 mm lower than the taught 174.71 (strokes ran in the air).
-    'sheet_top_z': 144.71,
+    # Sheet: TCP z where the gripper tip touches the sponge top. From the 12-17
+    # inspection runs: the closed fingers reach 0 N at TCP z 168 (166-172 over
+    # the sheet, force fit 2-5 N). The taught 174.71 is the air above it; 144.71
+    # (12-17) started every probe with the pen already in the sponge.
+    'sheet_top_z': 168.0,
 
     # Home at the end of run(): joint pose [j1..j6] in degrees, or 'user' for
     # the user home set in DART.
@@ -87,7 +89,11 @@ SETTINGS = {
     'probe_depth_mm': 20.0,         # no touch within this depth = failed stroke
     'stroke_lift_mm': 15.0,         # lift between strokes of one symbol
 
-    'touch_n': 1.0,                 # contact = force change above this
+    'touch_n': 1.5,                 # contact = force change above this (was 1.0)
+    'touch_polls': 3,               # ... in this many polls in a row (20 ms each)
+    'touch_settle_s': 0.5,          # wait after the move before the zero force (was 0.2):
+    'touch_zero_n': 10,             # Fz swings by 1-3 N right after a fast move;
+                                    # the zero is the median of this many readings
     'contact_lost_n': 0.3,          # while drawing, below this = pen off the sheet (logged)
     'draw_force_n': 1.0,            # pressing force while drawing (plan: 1 N)
     'draw_z_stiffness': 200.0,      # N/m in Z under compliance (X, Y stay 3000)
@@ -101,7 +107,7 @@ SETTINGS = {
     'turn_vel': 80.0, 'turn_acc': 120.0,        # deg/s for turning in the air (vel was 60)
     'free_z': 240.0,                # empty hand: move at this TCP z (base), not safe_z
     'pen_insert_mm': 30.0,          # last part of the pen return, under compliance
-    'pen_return_offset_mm': [-5.0, 0.0],  # return x, y vs the pick pose (pen slid -x on 12-17)
+    'pen_return_offset_mm': [5.0, 0.0],   # return x, y vs the pick pose (12-17: -5, then +10)
     'pen_insert_stiffness': [300, 300, 3000, 100, 100, 100],  # soft XY to find the hole
 
     'min_speed_scale': 0.1,         # speed_pct below 10 % still moves at 10 %
@@ -210,6 +216,7 @@ class Marking:
         self._feedback = None
         self._index = 0
         self._f0 = 0.0
+        self._touch_z = None
         self._fmax = 0.0
         self._at_home = False
         self._track = None            # [(t, force, z)] while drawing or inserting
@@ -636,18 +643,23 @@ class Marking:
             z = s['sheet_top_z'] + (lo + hi) / 2
             self._move(self._pose(x, y, z), 'probe')
             return z
-        time.sleep(0.2)
-        self._f0 = self._fz()
+        time.sleep(s['touch_settle_s'])
+        zero = []
+        for _ in range(s['touch_zero_n']):
+            zero.append(self._fz())
+            time.sleep(0.02)
+        self._f0 = sorted(zero)[len(zero) // 2]
         self._call(self.dr.amovel(self._posx(x, y, z_to), vel=s['probe_vel'],
                                   acc=s['probe_acc']), 'amovel')
         touched = self._wait(touch=True)
-        return self._now()[2] if touched else None
+        return self._touch_z if touched else None
 
     def _wait(self, touch=False):
         """Poll the running move. touch=True: stop at contact, return True."""
         t0 = time.monotonic()
         fails = 0
         started = False
+        over = 0                                      # polls in a row above touch_n
         while True:
             st = self.dr.check_motion()
             if st == 0:                               # idle
@@ -678,7 +690,10 @@ class Marking:
                 self._track.append((time.monotonic(), fz, self._now()[2]))
             if self._feedback:
                 self._feedback(self._index, fz)
-            if touch and fz > self.s['touch_n']:
+            over = over + 1 if fz > self.s['touch_n'] else 0
+            if over == 1:                             # touch height: the first poll over
+                self._touch_z = self._now()[2]        # touch_n, not where it stopped
+            if touch and over >= self.s['touch_polls']:
                 self._stop(self.dr.DR_QSTOP)
                 return True
             time.sleep(0.02)

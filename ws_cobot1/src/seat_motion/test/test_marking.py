@@ -368,3 +368,26 @@ def test_log_keeps_drawing_and_insert_numbers(tmp_path):
     assert stroke['그릴 때 평균 힘(N)'] is not None
     assert stroke['그릴 때 z 최저(mm)'] <= stroke['그릴 때 z 최고(mm)']
     assert stroke['접촉 끊김(s)'] is not None
+
+
+class SpikyRobot(FakeRobot):
+    """One 3 N Fz spike in the air during each probe (a fast move just ended)."""
+
+    def __init__(self):
+        super().__init__()
+        self.reads = 0
+
+    def get_tool_force(self):
+        self.reads += 1
+        f = super().get_tool_force()
+        if self.holding and self.target is not None and f[2] == 0.0:
+            self.moving_reads = getattr(self, 'moving_reads', 0) + 1
+            if self.moving_reads % 3 == 0:
+                f[2] += 3.0
+        return f
+
+
+def test_a_force_spike_in_the_air_is_not_a_touch():
+    robot = SpikyRobot()
+    marks, tip, ok = make(robot).run([mark(Mark.X)])
+    assert ok and abs(tip - TIP) < 2.5               # touched the sheet, not the spike
