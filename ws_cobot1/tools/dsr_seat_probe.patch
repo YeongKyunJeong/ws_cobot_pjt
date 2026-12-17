@@ -1,128 +1,51 @@
-diff --git a/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml b/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml
-index 9ab92a4..bc88844 100755
---- a/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml
-+++ b/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml
-@@ -34,10 +34,10 @@
-         - joint_6
+diff --git a/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h b/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h
+index b9213f4..515479e 100755
+--- a/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h
++++ b/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h
+@@ -20,6 +20,8 @@
+  *********************************************************************/
+ #pragma once
  
-       # rt_data topic argument
--      use_rt_topic_pub: false
-+      use_rt_topic_pub: true               # seat inspection reads /rt_topic/seat_probe
-       rt_timer_ms: 10                      # ms
-       rt_topic_keys:                       # Field names available for RT publishing (see extract_field() in dsr_controller2.cpp)
--        - actual_joint_position
-+        - seat_probe                       # [time_stamp, TCP z, TCP Fz] for seat_inspection
++#include "rclcpp/rclcpp.hpp"
++#include "std_msgs/msg/float64_multi_array.hpp"
+ #include "rclcpp/rclcpp.hpp"
+ #define BOOST_BIND_GLOBAL_PLACEHOLDERS
+ #include <boost/thread/thread.hpp>
+@@ -79,6 +81,12 @@ protected:
  
-   dsr_position_controller:
-     ros__parameters:
-diff --git a/doosan-robot2/dsr_controller2/include/dsr_controller2/dsr_controller2.hpp b/doosan-robot2/dsr_controller2/include/dsr_controller2/dsr_controller2.hpp
-index 0566e60..57a2b63 100644
---- a/doosan-robot2/dsr_controller2/include/dsr_controller2/dsr_controller2.hpp
-+++ b/doosan-robot2/dsr_controller2/include/dsr_controller2/dsr_controller2.hpp
-@@ -22,9 +22,11 @@
- #ifndef DSR_CONTROLLER2__DSR_CONTROLLER2_HPP_
- #define DSR_CONTROLLER2__DSR_CONTROLLER2_HPP_
- 
-+#include <atomic>
- #include <chrono>
- #include <memory>
- #include <mutex>
-+#include <thread>
- #include <string>
- #include <unordered_map>
- #include <utility>
-@@ -546,6 +548,7 @@ class RobotController : public controller_interface::ControllerInterface
- {
- public:
-   RobotController();
-+  ~RobotController() override;
- 
-   controller_interface::InterfaceConfiguration command_interface_configuration() const override;
- 
-@@ -771,6 +774,11 @@ protected:
-   std::unordered_map<std::string,
-       rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr>
-       rt_pub_map_;  rclcpp::TimerBase::SharedPtr rt_timer_;
-+  // RT publishing runs in its own thread: a blocking motion service in the
-+  // controller executor must not stall /rt_topic/* (seat inspection needs 10 ms).
-+  std::thread rt_thread_;
-+  std::atomic<bool> rt_thread_running_{false};
-+  void stop_rt_thread();
-   void publish_read_data_rt_selected();
-   static bool extract_field(LPRT_OUTPUT_DATA_LIST temp,const std::string& key,std::vector<float>& out);
- 
-diff --git a/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp b/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp
-index 31d9841..a2b3bd6 100644
---- a/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp
-+++ b/doosan-robot2/dsr_controller2/src/dsr_controller2.cpp
-@@ -86,6 +86,14 @@ namespace dsr_controller2
- {
- RobotController::RobotController() : controller_interface::ControllerInterface() {}
- 
-+RobotController::~RobotController() { stop_rt_thread(); }
-+
-+void RobotController::stop_rt_thread()
-+{
-+  rt_thread_running_ = false;
-+  if (rt_thread_.joinable()) rt_thread_.join();
-+}
-+
- 
- controller_interface::CallbackReturn RobotController::on_init()
- {
-@@ -147,7 +155,20 @@ controller_interface::CallbackReturn RobotController::on_configure(const rclcpp_
- 
-         // timer
-         const int rt_ms = get_node()->get_parameter(PARAM_RT_TIMER_MS).as_int();
--        rt_timer_ = get_node()->create_wall_timer(std::chrono::milliseconds(rt_ms),std::bind(&RobotController::publish_read_data_rt_selected, this));
-+        // Own thread, not a node timer: a blocking service call held the timer ~250 ms.
-+        stop_rt_thread();
-+        rt_thread_running_ = true;
-+        rt_thread_ = std::thread([this, rt_ms]() {
-+          const auto period = std::chrono::milliseconds(rt_ms);
-+          auto next = std::chrono::steady_clock::now();
-+          while (rt_thread_running_) {
-+            publish_read_data_rt_selected();
-+            next += period;
-+            const auto now = std::chrono::steady_clock::now();
-+            if (next < now) next = now;          // fell behind: do not burst
-+            std::this_thread::sleep_until(next);
-+          }
-+        });
-     }
- 
-   return CallbackReturn::SUCCESS;
-@@ -165,6 +186,17 @@ void RobotController::publish_read_data_rt_selected() {
-     auto it = rt_pub_map_.find(key);
-     if (it == rt_pub_map_.end()) continue;
- 
-+    if (key == "seat_probe") {
-+      // Seat inspection probe (seat_inspection rt_probe.py): [time_stamp s, BASE TCP z mm,
-+      // external TCP Fz N], in double so the time stamp keeps its sub-ms digits.
-+      std_msgs::msg::Float64MultiArray msg;
-+      msg.data = {temp->time_stamp,
-+                  static_cast<double>(temp->actual_tcp_position[2]),
-+                  static_cast<double>(temp->external_tcp_force[2])};
-+      it->second->publish(msg);
-+      continue;
-+    }
-+
-     std::vector<float> vals;
-     if (!extract_field(temp, key, vals)) {
-       RCLCPP_WARN_THROTTLE(get_node()->get_logger(), *get_node()->get_clock(), 5000, "read_data_rt(): unsupported key '%s'", key.c_str());
-@@ -2769,6 +2801,7 @@ controller_interface::CallbackReturn RobotController::on_deactivate(const rclcpp
- 
- controller_interface::CallbackReturn RobotController::on_cleanup(const rclcpp_lifecycle::State &)
- {
-+    stop_rt_thread();
-     RCLCPP_INFO(rclcpp::get_logger("dsr_controller2"),"on deactivate");
-   return CallbackReturn::SUCCESS;
- }
-@@ -2780,6 +2813,7 @@ controller_interface::CallbackReturn RobotController::on_error(const rclcpp_life
- 
- controller_interface::CallbackReturn RobotController::on_shutdown(const rclcpp_lifecycle::State &)
- {
-+    stop_rt_thread();
-     RCLCPP_INFO(rclcpp::get_logger("dsr_controller2"),"on deactivate");
-   return CallbackReturn::SUCCESS;
- }
+     std::vector<int> hw_mapping_;   // URDF joints -> hardware joints mapping
+     DRAFramework::CDRFLEx m_Drfl;
++    // /rt_topic/seat_probe for the seat inspection: [time_stamp s, BASE TCP z mm,
++    // external TCP Fz N], published from read() (the 100 Hz control loop), which
++    // keeps running while motion services block the controller plugin.
++    rclcpp::Node::SharedPtr probe_node_;
++    rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr probe_pub_;
++    double probe_last_stamp_{-1.0};
+     std::chrono::steady_clock::time_point last_tick_{std::chrono::steady_clock::now()};
+     double total_time_sec_{0.0};
+     bool idle_{false};
+diff --git a/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp b/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp
+index b76a0d4..7c35da1 100755
+--- a/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp
++++ b/doosan-robot2/dsr_hardware2/src/dsr_hw_interface2.cpp
+@@ -386,6 +386,20 @@ return_type DRHWInterface::read(const rclcpp::Time & /*time*/, const rclcpp::Dur
+             joint_velocities_[idx_ros] = static_cast<float>(data->actual_joint_velocity[idx_control] * (M_PI / 180.0f));
+             idx_ros++;
+         }
++        // Seat inspection probe stream (see probe_pub_ in the header).
++        if (!probe_pub_) {
++            probe_node_ = std::make_shared<rclcpp::Node>("dsr_hw_seat_probe");
++            probe_pub_ = probe_node_->create_publisher<std_msgs::msg::Float64MultiArray>(
++                "/rt_topic/seat_probe", rclcpp::SensorDataQoS());
++        }
++        if (data->time_stamp != probe_last_stamp_) {
++            probe_last_stamp_ = data->time_stamp;
++            std_msgs::msg::Float64MultiArray probe;
++            probe.data = {data->time_stamp,
++                          static_cast<double>(data->actual_tcp_position[2]),
++                          static_cast<double>(data->external_tcp_force[2])};
++            probe_pub_->publish(probe);
++        }
+     }else if(mode_ == "virtual") {
+         LPROBOT_POSE pose = m_Drfl.GetCurrentPose();
+         if(nullptr == pose) {
