@@ -2,7 +2,7 @@
 # 측정 단계
 uint8 PRESS27=0     # 27점 스캔 → 의심점 찾기
 uint8 CHECK9=1      # 의심점마다 30×24mm 3×3 (RG2 끝면 30×20mm, 중앙은 PRESS27 값 재사용, 8점 추가).
-                    # 힘 · 일 지표가 둘 다 기준을 넘으면 이상(ANOMALY). 확장 없음
+                    # 힘 · 일 지표가 둘 다 기준을 넘으면 이상(ANOMALY). 이상이면 가장 이상한 방향으로 3점 1회 확장
 uint8 DETAIL=2      # 안 씀 (뺐다)
 uint8 CURVE=3       # 안 씀 (뺐다)
 uint8 FINGER=0
@@ -13,7 +13,7 @@ int16   point_idx       # PRESS27은 1~27 (점 번호표), 그 외 -1
 uint8   zone            # 0 = PRESS27. CHECK9 = 출발 의심점의 PRESS27 점 번호 1~27
 float32 x_mm            # 로봇 베이스 좌표 mm (27점 표: 1번 335,-97.5 … 27번 545,142.5)
 float32 y_mm
-float32 contact_z_mm    # 2N 접촉 높이를 "도마 위 높이"로 (= 그 점의 두께). inspect_server가 티칭 값으로 계산
+float32 contact_z_mm    # 8N(contact_force_n) 접촉 높이를 "도마 위 높이"로 (= 그 점의 두께). inspect_server가 티칭 값으로 계산
 float32 depth_mm        # 접촉 높이 − 판독 높이
 float32 force_n         # 판독 힘
 uint8   tool            # 지금 코드는 INDENTER로 채운다 (실제로 누르는 것은 RG2 손가락)
