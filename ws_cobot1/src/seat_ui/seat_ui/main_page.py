@@ -28,7 +28,9 @@ from .convert import (
 )
 from .drawing import flagged_points, render_heatmap, thick_text
 from .guide import guide
-from .judge_help import method_html, sheet_html
+from .judge_help import (
+    extra_reasons, method_html, point_reasons, reason_html, sheet_html,
+)
 from .plots import add_sample, CurvePlot, StiffPlot
 try:                                    # matplotlib 3D 히트맵 (없으면 QPainter로 그린 3D)
     from .heat3d import Heat3DView
@@ -1427,6 +1429,9 @@ class MainPage(QWidget):
             else:
                 items.append(('측정', f'<span style="color:{VIOLET}">실패 (접촉 없음 또는 힘 상한 초과)</span>'))
             rows.append(self._table(items))
+            why = extra_reasons(rec, extra)
+            if why:
+                rows.append(reason_html(why))           # 기호가 이 점에 그려지는 이유
         else:
             x, y = POINTS_ROBOT[i]
             edge = POINTS[i][2]
@@ -1451,6 +1456,9 @@ class MainPage(QWidget):
                          if self._estimated(rec, i) else '')
                 items.append(('강성', f'<span style="color:{color}">{v:+.0f}%</span>{guess}'))
             rows.append(self._table(items))
+            why = point_reasons(rec, i, v)
+            if why:
+                rows.append(reason_html(why))           # 왜 재작업 · 불합격 대상인지
         lv = self._live_now()
         if lv is not None and self.view_item == lv['item_id']:
             rows.append(f'<p style="font-size:18px;margin-top:12px"><b>측정 중인 점</b> '

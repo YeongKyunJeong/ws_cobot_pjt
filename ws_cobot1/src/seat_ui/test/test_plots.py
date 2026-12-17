@@ -1,6 +1,7 @@
 """Point graphs (judgement band) and the judgement-method window text."""
 from seat_ui.constants import CHECK9, FAIL, MARK_TRI, PRESS27, REWORK
-from seat_ui.judge_help import method_html, sheet_html
+from seat_ui.constants import MARK_X, PASS, POINTS_ROBOT
+from seat_ui.judge_help import extra_reasons, method_html, point_reasons, sheet_html
 from seat_ui.plots import (
     add_sample, badge_text, band_state, BEFORE, contact_time, DONE, INSIDE, k7_22, SHORT,
 )
@@ -71,3 +72,44 @@ def test_sheet_summary_falls_back_to_check9_zones():
               {'kind': PRESS27, 'zone': 0}]
     html = sheet_html(rec(extras=extras))
     assert '3×3 확인함): 11번' in html and '판정은' in html
+
+
+def judged(grade, marks=(), thick=None, defect=1):
+    r = result(grade, marks, thick)
+    r['defect_type'] = defect
+    return r
+
+
+def test_point_reasons_void():
+    x, y = POINTS_ROBOT[10]                                   # 11번
+    rw = rec(judged(REWORK, [(MARK_TRI, x, y, 30.0)]), check9={11: '작은 기공'})
+    title, _c, lines = point_reasons(rw, 10, -13.0)
+    text = ' '.join(lines)
+    assert title == '재작업 대상인 이유'
+    assert '강성 -13%' in text and '작은 기공' in text and '△' in text and '2열' in text
+    assert point_reasons(rw, 0) is None                       # 대상 아님
+    x2, y2 = POINTS_ROBOT[3]
+    fail = rec(judged(FAIL, [(MARK_X, x, y, 30.0), (MARK_X, x2, y2, 30.0)]))
+    title, _c, lines = point_reasons(fail, 3)
+    assert title == '불합격 대상인 이유' and '2곳' in ' '.join(lines) and 'X' in ' '.join(lines)
+    assert point_reasons(rec(judged(PASS)), 10) is None and point_reasons(rec(), 10) is None
+
+
+def test_point_reasons_thickness():
+    thick = [60.0] * 27
+    thick[2], thick[7] = 63.6, 56.5
+    r = rec(judged(FAIL, thick=thick, defect=5))
+    lines = ' '.join(point_reasons(r, 2)[2])
+    assert '+3.6 mm' in lines and '두꺼움' in lines and '가장 나쁜' in lines
+    assert '-3.5 mm' in ' '.join(point_reasons(r, 7)[2])
+
+
+def test_extra_reasons_on_mark():
+    x, y = POINTS_ROBOT[10]
+    extra = {'zone': 11, 'x_mm': x + 30.0, 'y_mm': y}
+    r = rec(judged(REWORK, [(MARK_TRI, x + 30.0, y, 30.0)]), check9={11: '이상'},
+            extras=[dict(extra, kind=CHECK9, label='11-2')])
+    assert '<b>11-2</b>' in ' '.join(point_reasons(r, 10)[2])
+    title, _c, lines = extra_reasons(r, extra)
+    assert '가장 이상한 점' in lines[0] and '△' in ' '.join(lines)
+    assert extra_reasons(r, dict(extra, x_mm=x - 30.0)) is None

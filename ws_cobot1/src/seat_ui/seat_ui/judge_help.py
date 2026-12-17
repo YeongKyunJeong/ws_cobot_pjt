@@ -6,14 +6,17 @@ grading.py (등급 · 기호). 수치가 바뀌면 여기도 고칩니다 (docs/
 
 - method_html(): 고정 설명 (순서 → 지표 → 의심 → 3×3 확인 → 등급 · 기호).
 - sheet_html(rec): 지금 보는 시트가 왜 그 등급인지 (의심점, 3×3 결과, 두께, 등급, 기호).
+- point_reasons(rec, i) · extra_reasons(rec, extra): 점 상세에서 고른 점이 왜 재작업 · 불합격
+  대상(누름 시트의 주황 · 빨강 점)인지 짧은 줄 몇 개.
 """
 
 import math
 
 from .constants import (
     AMBER, BLUE, DEFECT_TEXT, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN, LINE, MANUAL, MARK_TEXT,
-    MUTED, PASS, RED, REWORK, TEXT, THICK_LIMIT, VIOLET,
+    MUTED, PASS, POINTS_ROBOT, RED, REWORK, TEXT, THICK_LIMIT, VIOLET,
 )
+from .drawing import _zone_of, flagged_points, SAME_MM
 
 STEPS = [('①', '27점 누르기', 'PRESS27'), ('②', '의심점 고르기', '같은 그룹과 비교'),
          ('③', '3×3 확인', 'CHECK9'), ('④', '등급', '합격 · 재작업 · 불합격 · 수작업'),
@@ -169,3 +172,117 @@ def sheet_html(rec):
     else:
         out.append(_note('판정은 측정 · 3×3 확인이 모두 끝나면 와요.'))
     return ''.join(out)
+
+
+# ================================================================ 점 상세: 이 점이 왜 대상인지
+def _median(values):
+    v = sorted(x for x in values if math.isfinite(x))
+    if not v:
+        return None
+    n = len(v)
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+
+
+def _spot_name(x, y, extras):
+    """기호 자리의 이름: 27점이면 'n번', CHECK9 점이면 이름표 '11-8', 모르면 ''."""
+    for k, (px, py) in enumerate(POINTS_ROBOT):
+        if math.hypot(x - px, y - py) <= SAME_MM:
+            return f'{k + 1}번'
+    for e in extras:
+        if e.get('label') and math.hypot(x - e['x_mm'], y - e['y_mm']) <= SAME_MM:
+            return e['label']
+    return ''
+
+
+def _void_reasons(r, marks, status, extras=()):
+    """기호(이상 영역) 하나 이상이 이 구역에 있을 때의 줄."""
+    out = []
+    if status == '작은 기공':
+        out.append('3×3 확인: 둘레 8점은 정상인데 이 점을 다시 눌러도 같은 지표로 또 의심 '
+                   '→ <b>작은 기공</b>')
+    else:
+        out.append('3×3 확인: 이 점 둘레에서 정상 범위를 넘는 점이 나옴 (점수 1 이상) '
+                   '→ <b>이상 영역</b>')
+    for sym, x, y, _size in marks:
+        name = _spot_name(x, y, extras)
+        where = f'<b>{name}</b> ({x:.0f}, {y:.0f})' if name else f'({x:.0f}, {y:.0f})'
+        out.append(f'가장 이상한 점 {where}에 기호 <b>{MARK_TEXT.get(sym, "?")}</b>')
+    n = len(r.get('marks') or [])
+    thin = _thick_offsets(r, lambda d: d < -THICK_LIMIT)
+    if r['grade'] == REWORK:
+        out.append('이상 영역이 1곳이고 2열 · 2줄 이내로 작음 → <b>재작업</b>')
+    elif r['grade'] == FAIL:
+        if n > 1:
+            out.append(f'이 시트에 이상 영역이 {n}곳 (2곳 이상) → <b>불합격</b>')
+        elif thin:
+            out.append(f'다른 점이 {THICK_LIMIT:g} mm 넘게 얇아서 시트가 <b>불합격</b>')
+        else:
+            out.append('이상 영역이 3열 또는 3줄 이상으로 넓음 → <b>불합격</b>')
+    return out
+
+
+def _thick_offsets(r, keep):
+    """두께 지도에서 중앙값 대비 차이가 keep(차이)인 점 {번호(0부터): 차이 mm}."""
+    t = r.get('thickness_map') or []
+    med = _median(t)
+    if med is None:
+        return {}
+    return {i: v - med for i, v in enumerate(t) if math.isfinite(v) and keep(v - med)}
+
+
+def point_reasons(rec, i, stiff=None):
+    """
+    27점 i(0부터)가 재작업 · 불합격 대상인 이유. 대상이 아니거나 판정 전이면 None.
+
+    돌려주는 값: (제목, 색, [줄 HTML]). 누름 시트 색(flagged_points)과 같은 기준입니다.
+    """
+    r = rec['result'] if rec else None
+    if not r or r['grade'] not in (REWORK, FAIL):
+        return None
+    extras = rec.get('extras') or []
+    if i not in flagged_points(r, extras):
+        return None
+    lines = []
+    if r['defect_type'] in (1, 2, 3):
+        marks = [m for m in r.get('marks') or [] if _zone_of(m[1], m[2], extras) == i]
+        lines += _void_reasons(r, marks, (rec.get('check9') or {}).get(i + 1), extras)
+        if stiff is not None:
+            lines.insert(0, f'강성 {stiff:+.0f}% (같은 그룹 중앙값 대비, − = 무름)')
+    else:
+        d = _thick_offsets(r, lambda x: True).get(i)
+        if d is not None and d > THICK_LIMIT:
+            lines.append(f'두께가 시트 중앙값보다 <b>{d:+.1f} mm</b> 두꺼움 '
+                         f'(+{THICK_LIMIT:g} mm 초과) → 재작업 기준')
+        elif d is not None:
+            lines.append(f'두께가 시트 중앙값보다 <b>{d:+.1f} mm</b> 얇음 '
+                         f'(−{THICK_LIMIT:g} mm 초과) → 불합격 기준')
+        lines.append('두께 불량은 기록만 하고 기호는 그리지 않아요')
+    if r['grade'] == FAIL and lines and '불합격' not in ''.join(lines):
+        lines.append('시트에 더 나쁜 결함이 있어 등급은 <b>불합격</b> (가장 나쁜 것이 등급)')
+    title = f'{GRADE_TEXT[r["grade"]]} 대상인 이유'
+    return title, (RED if r['grade'] == FAIL else AMBER), lines
+
+
+def extra_reasons(rec, extra):
+    """3×3 확인 점에 기호가 그려지면 그 이유. 아니면 None."""
+    r = rec['result'] if rec else None
+    if not r or r['grade'] not in (REWORK, FAIL) or r['defect_type'] not in (1, 2, 3):
+        return None
+    marks = [m for m in r.get('marks') or []
+             if math.hypot(m[1] - extra['x_mm'], m[2] - extra['y_mm']) <= SAME_MM]
+    if not marks:
+        return None
+    status = (rec.get('check9') or {}).get(extra['zone'])
+    lines = [f'{extra["zone"]}번 점 둘레 3×3 확인에서 <b>가장 이상한 점</b> (이상 영역의 중심)']
+    lines += _void_reasons(r, marks, status, rec.get('extras') or [])[1:]
+    title = f'{GRADE_TEXT[r["grade"]]} 대상인 이유'
+    return title, (RED if r['grade'] == FAIL else AMBER), lines
+
+
+def reason_html(reason):
+    """(제목, 색, 줄) → 점 상세에 넣는 상자."""
+    title, color, lines = reason
+    body = ''.join(f'<li style="margin:2px 0">{line}</li>' for line in lines)
+    return (f'<p style="font-size:16px;margin:12px 0 2px 0"><b style="color:{color}">'
+            f'▍{title}</b></p><ul style="margin:0 0 0 -18px;font-size:15px;color:{TEXT}">'
+            f'{body}</ul>')
