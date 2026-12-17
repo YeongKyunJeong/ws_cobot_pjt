@@ -6,12 +6,12 @@ from seat_interfaces.msg import InspectionResult as R, Mark
 S = {'check9_step_x_mm': 30.0, 'check9_step_y_mm': 24.0, 'height_deviation_mm': 2.5}
 
 
-def analysis(thick=None):
+def analysis():
     pts = []
     for i in range(1, 28):
         pts.append({'point_idx': i, 'x_mm': 335. + (i % 5) * 60, 'y_mm': -97.5 + (i // 5) * 48,
                     'physical_loss_pct': {'late_k': 1.0}, 'check9_reasons': [],
-                    'thickness_delta_mm': 3.0 if i == thick else 0.1})
+                    'thickness_delta_mm': 0.1})
     pts[12]['check9_reasons'] = ['late_k']
     return {'method': 'bands', 'points': pts}
 
@@ -48,9 +48,19 @@ def test_wide_region_or_two_regions_fail():
     assert two['grade'] == R.FAIL and len(two['marks']) == 2
 
 
-def test_thickness_outlier_fails():
-    g = grade(analysis(thick=5), [], S, RAW)
-    assert g['grade'] == R.FAIL and g['defect_type'] == R.THICK
+def test_thickness_plus_3_rework_minus_3_fail_no_mark():
+    a = analysis()
+    a['points'][4]['thickness_delta_mm'] = 3.2
+    g = grade(a, [], S, RAW)
+    assert g['grade'] == R.REWORK and g['defect_type'] == R.THICK and g['marks'] == []
+    a['points'][4]['thickness_delta_mm'] = -3.2
+    g = grade(a, [], S, RAW)
+    assert g['grade'] == R.FAIL and g['defect_type'] == R.THIN and g['marks'] == []
+    a['points'][4]['thickness_delta_mm'] = 2.8           # suspect only
+    assert grade(a, [], S, RAW)['grade'] == R.PASS
+    a['points'][4]['thickness_delta_mm'] = -3.2           # thin + small void: worst wins
+    g = grade(a, [region(13, [(1, 0)])], S, RAW)
+    assert g['grade'] == R.FAIL and [m.symbol for m in g['marks']] == [Mark.X]
 
 
 def test_inconclusive_or_no_analysis_is_manual():
