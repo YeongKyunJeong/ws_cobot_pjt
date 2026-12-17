@@ -42,8 +42,10 @@ LOOSE = {
 QUIET = {'print_result': False}
 
 # CHECK9 ring NORMAL: press the suspect once more, the same suspect metric again
-# = a void smaller than the ring (12-17: the 25 mm void near #9 was always missed).
-SMALL_VOID = {'check9_center_repeat': True}
+# = a void smaller than the ring. Off: 12-17 18:01 a NORMAL sheet had #9 as a
+# suspect too and this rule made it a small void, so the sheet failed (#9 stands
+# out on any sheet: its place, not a void).
+SMALL_VOID = {'check9_center_repeat': False}
 
 # Faster inspection moves that leave the pressing stroke as measured
 # (seat_scan.yaml values in brackets). The stroke speed is the probe_speed
