@@ -57,6 +57,9 @@ def read_scan_settings(node):
     settings['point_retries'] = node.declare_parameter('point_retries', 1).value
     # Print the whole scan JSON to stdout after each sheet (it is also saved to a file).
     settings['print_result'] = node.declare_parameter('print_result', True).value
+    # Ring NORMAL: press the suspect once more; the same suspect metric again = small void.
+    settings['check9_center_repeat'] = node.declare_parameter(
+        'check9_center_repeat', False).value
     if settings['point_retries'] not in (0, 1, 2):
         raise ValueError('point_retries must be 0, 1 or 2')
     if not settings['gripper_check9']:

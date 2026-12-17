@@ -45,8 +45,19 @@ def duplicate(candidate, region, settings):
     return None
 
 
+def repeat_reasons(center, again):
+    """Suspect metrics the second press of the center shows again (thickness aside)."""
+    return sorted((set(center['reasons']) & set(again['reasons'])) - {'HIGH', 'LOW'})
+
+
 def run_check9(analysis, measure, *, settings=None, regions=None, log=None):
-    """Call measure(x, y, parent_idx, phase) only on a cache miss in this scan."""
+    """
+    Call measure(x, y, parent_idx, phase) only on a cache miss in this scan.
+
+    check9_center_repeat: when the ring is NORMAL, press the suspect center once more
+    (phase 'center'). The same suspect metric again makes the region an ANOMALY of
+    one point: a void smaller than the ring spacing.
+    """
     if analysis['layout'] != 'PRESS27' or analysis['stiffness_status'] != 'READY':
         raise ValueError('CHECK9 requires PRESS27 and a good-sheet reference')
     step = value(settings or {}, 'check9_step_mm')
@@ -69,6 +80,20 @@ def run_check9(analysis, measure, *, settings=None, regions=None, log=None):
     if adaptive:
         indexed = {p['point_idx']: p for p in analysis['points']}
         pending = [indexed[i] for i in analysis['check9_queue']]
+
+    def small_void(region, center, x0, y0, parent):
+        raw = measure(x0, y0, parent, 'center')
+        again = score_extra(raw, ref, settings)
+        raw.update(again)
+        region['samples'].append({**again, 'phase': 'center', 'reused': False})
+        region['center_repeat_reasons'] = repeat_reasons(center, again)
+        if region['center_repeat_reasons']:
+            region.update(status='ANOMALY', small=True,
+                          peak=dict(again, check9_score=again['score']))
+        if log:
+            log(f"CHECK9 #{parent} center again: score={again['score']:.3f}, "
+                f"reasons={again['reasons']}, small void={bool(region.get('small'))}")
+
     while pending:
         center = pending.pop(0)
         parent = center['point_idx']
@@ -121,8 +146,11 @@ def run_check9(analysis, measure, *, settings=None, regions=None, log=None):
                 status = ('NORMAL' if all(p['check9_evaluable'] for p in readings.values())
                           else 'INCONCLUSIVE')
                 region.update(status=status, direction=[0, 0], peak=None)
+                if status == 'NORMAL' and (settings or {}).get('check9_center_repeat'):
+                    small_void(region, center, x0, y0, parent)
                 if log:
-                    log(f'CHECK9 #{parent} {status}, score={score(direction):.3f}, no extension')
+                    log(f"CHECK9 #{parent} {region['status']}, score={score(direction):.3f}, "
+                        'no extension')
                 continue
             region['status'] = 'ANOMALY'
         if direction != (0, 0):

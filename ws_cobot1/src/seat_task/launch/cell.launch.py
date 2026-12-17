@@ -41,6 +41,10 @@ LOOSE = {
 # filled cell.log with over a million lines and held inspect_server for seconds.
 QUIET = {'print_result': False}
 
+# CHECK9 ring NORMAL: press the suspect once more, the same suspect metric again
+# = a void smaller than the ring (12-17: the 25 mm void near #9 was always missed).
+SMALL_VOID = {'check9_center_repeat': True}
+
 # Faster inspection moves that leave the pressing stroke as measured
 # (seat_scan.yaml values in brackets). The stroke speed is the probe_speed
 # argument: the grading limits were set at 2.5 mm/s.
@@ -61,8 +65,9 @@ def inspect_server(context, scan):
     """inspect_server with seat_scan.yaml; scan_dir (if given) replaces output_dir."""
     folder = LaunchConfiguration('scan_dir').perform(context)
     return [Node(package='seat_inspection', executable='inspect_server', output='screen',
-                 parameters=[scan, LOOSE, QUIET, FAST, {'probe_velocity_mm_s': ParameterValue(
-                     LaunchConfiguration('probe_speed'), value_type=float)}]
+                 parameters=[scan, LOOSE, QUIET, FAST, SMALL_VOID,
+                             {'probe_velocity_mm_s': ParameterValue(
+                                 LaunchConfiguration('probe_speed'), value_type=float)}]
                  + ([{'output_dir': folder}] if folder else []))]
 
 

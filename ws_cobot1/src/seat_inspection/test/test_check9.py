@@ -172,3 +172,42 @@ def test_targeted_normal_never_extends_or_skips():
     assert all(r['status'] == 'NORMAL' and r['peak'] is None for r in regions)
     assert all(0 < r['ring_max_score'] < 1 for r in regions)
     assert not data['skipped_candidates']
+
+
+@pytest.mark.parametrize('again, small', [(['late_k'], True), (['early_work'], False),
+                                          (['HIGH'], False), ([], False)])
+def test_center_repeat_confirms_a_small_void(monkeypatch, again, small):
+    import seat_inspection.check9 as check9
+    from seat_inspection.parameters import DEFAULTS
+
+    data = analysis()
+    data.update(method='bands', check9_queue=[6], skipped_candidates=[])
+    for p in data['points']:
+        p.update(check9_score=0., check9_evaluable=True, reasons=[], score=0.)
+    data['points'][5].update(reasons=['late_k', 'HIGH'], score=1.3)
+    data['reference'] = {}
+    phases = []
+
+    def measure(x, y, parent, phase):
+        phases.append(phase)
+        return {'x_mm': x, 'y_mm': y, 'phase': phase}
+
+    def score(raw, ref, s):
+        center = raw['phase'] == 'center'
+        return {'x_mm': raw['x_mm'], 'y_mm': raw['y_mm'], 'check9_score': 0.,
+                'check9_evaluable': True, 'check9_reasons': [],
+                'reasons': again if center else [], 'score': 1.2 if center else 0.}
+
+    monkeypatch.setattr(check9, 'score_extra', score)
+    settings = dict(DEFAULTS, check9_center_repeat=True)
+    region, = check9.run_check9(data, measure, settings=settings)
+    assert phases.count('center') == 1 and phases[-1] == 'center'
+    assert region['status'] == ('ANOMALY' if small else 'NORMAL')
+    assert (region['peak'] is not None) == small
+    if small:
+        assert (region['peak']['x_mm'], region['peak']['y_mm']) == (
+            data['points'][5]['x_mm'], data['points'][5]['y_mm'])
+    # off: no second press
+    phases.clear()
+    check9.run_check9(data, measure, settings=dict(DEFAULTS))
+    assert 'center' not in phases

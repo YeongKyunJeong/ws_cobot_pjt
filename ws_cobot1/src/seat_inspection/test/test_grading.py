@@ -91,3 +91,15 @@ def test_no_board_height_gives_the_relative_thickness_map():
     raw = [{'contact_z_mm': None}] * 27
     g = grade(analysis(), [region(13, [], 'NORMAL')], S, raw)
     assert g['thickness_map'] == [0.1] * 27        # thickness_delta_mm vs the group median
+
+
+def test_small_void_from_the_center_repeat_is_rework():
+    a = analysis()
+    c = a['points'][8]
+    small = {'parent_idx': 9, 'status': 'ANOMALY', 'small': True,
+             'samples': [{'x_mm': c['x_mm'] + 30., 'y_mm': c['y_mm'], 'check9_reasons': []},
+                         dict(c, phase='center', check9_reasons=[])],
+             'peak': dict(c, check9_score=1.2)}
+    g = grade(a, [small], S, RAW)
+    assert g['grade'] == R.REWORK and g['defect_type'] == R.VOID
+    assert [(m.x_mm, m.y_mm) for m in g['marks']] == [(c['x_mm'], c['y_mm'])]
