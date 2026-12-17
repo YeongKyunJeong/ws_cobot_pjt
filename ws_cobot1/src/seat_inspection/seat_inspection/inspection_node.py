@@ -8,6 +8,7 @@ from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from seat_motion.gripper import Gripper, MAX_WIDTH_MM
 
+from .bands import validate_bands
 from .dsr_driver import DsrDriver
 from .indenter import (
     approach_path, pick_indenter, pickup_path, read_pickup_settings,
@@ -86,6 +87,14 @@ def main(args=None):
         if cycle and not settings['use_indenter']:
             settings.update(gripper_scan=True, pickup_scan_return=False)
         if settings['gripper_scan']:
+            if settings['gripper_check9']:
+                validate_bands(settings)
+                if (settings['count_x'], settings['count_y']) != (5, 6):
+                    raise ValueError('Gripper CHECK9 requires the PRESS27 grid')
+                mode = (f"targeted {settings['check9_targets']}" if settings['check9_targeted']
+                        else 'blind, no region limit')
+                log.info(f"physical_v1 PRESS27 -> CHECK9 {settings['check9_step_x_mm']} x "
+                         f"{settings['check9_step_y_mm']} mm, {mode}")
             width = settings['gripper_scan_width_mm']
             if not 0 <= width <= MAX_WIDTH_MM:
                 raise ValueError('Invalid RG2 scan width')

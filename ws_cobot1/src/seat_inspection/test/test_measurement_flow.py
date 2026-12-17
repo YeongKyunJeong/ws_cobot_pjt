@@ -255,7 +255,7 @@ def test_check9_after_press27(tmp_path, monkeypatch):
     for point in result['check9_points']:
         assert point['item_id'] == 42 and point['point_idx'] == -1
         assert point['kind'] == MeasurePoint.CHECK9
-        assert point['zone'] == {12: 1, 13: 2}[point['parent_idx']]
+        assert point['zone'] == point['parent_idx']
     json.dumps(result, allow_nan=False)
 
 
@@ -458,3 +458,34 @@ def test_yaml_first_depth_limit_wins(contact_z, stop_z):
     assert not run_scan(driver, settings, [point])
     assert point['status'] == 'TARGET_NOT_REACHED'
     assert point['samples'][-1]['z_mm'] == stop_z
+
+
+@pytest.mark.parametrize('peak, expected', [(False, [12, 13, 7, 21]), (True, [12, 7, 21])])
+def test_direct_check9_no_cap_and_post_check_skip(monkeypatch, peak, expected):
+    settings = config(use_yaml=True)
+    settings.update(gripper_scan=True, height_slope_x=0.)
+    calls = []
+    result = {}
+
+    def stroke(driver, settings, point, zero, hover):
+        xy = tuple(hover[:2])
+        assert xy not in calls
+        calls.append(xy)
+        k = {12: .7, 13: .75, 7: .8, 21: .81}.get(point['point_idx'], 1.)
+        if peak and xy == (485., -1.5):
+            k = .6
+        point.update(ok=True, status='OK', force_n=25., depth_mm=17 / k,
+                     samples=[dict(z_mm=z, force_z_raw_n=4 + max(0, 165-z)*k)
+                              for z in range(173, 120, -1)])
+
+    monkeypatch.setattr('seat_inspection.scan.measure_point', stroke)
+    assert run_scan(FakeDriver(), settings, measurement_points(settings), result=result)
+    assert [p['point_idx'] for p in result['analysis']['suspects']] == [12, 13, 7, 21]
+    assert [r['parent_idx'] for r in result['check9_regions']] == expected
+    assert (485., 22.5) in calls and (425., -25.5) in calls
+    assert [v['point_idx'] for v in result['analysis']['skipped_candidates']] == (
+        [13] if peak else [])
+    for p in result['check9_points']:
+        assert p['zone'] == p['parent_idx'] and p['tool'] == MeasurePoint.FINGER
+        assert p['kind'] == MeasurePoint.CHECK9
+    json.dumps(result, allow_nan=False)

@@ -97,3 +97,78 @@ def test_configurable_step_and_sheet_boundary():
     run_check9(analysis(1), measure, settings={'check9_step_mm': 15., 'sheet_side_mm': 250.})
     assert (-105., -96.) in calls
     assert (-135., -96.) not in calls
+
+
+def test_overlap_requires_shared_evidence():
+    from seat_inspection.check9 import duplicate
+    from seat_inspection.parameters import DEFAULTS
+
+    peak = dict(x_mm=0., y_mm=0., check9_reasons=['K1'])
+    sample = dict(x_mm=30., y_mm=0., check9_reasons=['K1'])
+    region = dict(peak=peak, samples=[sample])
+    candidate = dict(x_mm=60., y_mm=0., check9_reasons=['K2'])
+    assert duplicate(candidate, region, DEFAULTS) is None
+    candidate['check9_reasons'] = ['K1']
+    assert duplicate(candidate, region, DEFAULTS) == 'shared_anomaly'
+    candidate['x_mm'] = 60.01
+    assert duplicate(candidate, region, DEFAULTS) is None
+    candidate['x_mm'] = 35.
+    sample['check9_reasons'] = []
+    assert duplicate(candidate, region, DEFAULTS) is None
+
+
+@pytest.mark.parametrize('losses, expected, confirmed', [
+    ([0, 0, 0, 0], [], False),
+    ([6, 0, 0, 0], ['late_k'], False),
+    ([0, 8, 12, 0], ['early_work', 'total_work'], False),
+    ([4, 5, 0, 0], ['late_k', 'early_work'], False),
+    ([6, 0, 11, 0], ['late_k', 'total_work'], True),
+    ([None, 7, 0, 35], ['early_work', 'slope_gain'], True),
+])
+def test_blind_candidates(losses, expected, confirmed):
+    from seat_inspection.bands import score_point
+    from seat_inspection.parameters import DEFAULTS
+
+    k, early, total, gain = [None if v is None else 1-v/100 for v in losses]
+    point = dict(group='INNER', corrected_z_mm=160., work_mj=[early, 1., total],
+                 band_k=[1., 1., 1., 1., k], gain_n_per_mm=gain)
+    ref = dict(INNER=[1.] * 5, physical={'INNER': [1.] * 4}, height_mm=160.)
+    assert score_point(point, ref, DEFAULTS)['reasons'] == expected
+    assert (point['check9_score'] >= 1) == confirmed
+
+
+def test_linear_loading_work_and_missing_depth():
+    import numpy as np
+    from seat_inspection.bands import loading_metrics
+    from seat_inspection.parameters import DEFAULTS
+
+    x = np.arange(0., 12., .25)
+    metrics = loading_metrics(160-x, 3 + 2*x, 160, DEFAULTS)
+    assert metrics['work_mj'] == [40., 130., None]
+    assert metrics['slopes_n_per_mm'][:2] == pytest.approx([2., 2.])
+    assert metrics['gain_n_per_mm'] is None
+
+
+def test_targeted_normal_never_extends_or_skips():
+    from seat_inspection.parameters import DEFAULTS
+
+    data = analysis()
+    data.update(method='bands', check9_queue=[6, 21], skipped_candidates=[])
+    for p in data['points']:
+        p.update(check9_score=0., check9_evaluable=True)
+    settings = dict(DEFAULTS, check9_targeted=True, height_slope_x=0.)
+    data['reference'] = dict(cx=0, cy=24, edge_mm=120, height_mm=162.,
+                             INNER=[1.] * 5, EDGE=[1.] * 5,
+                             physical={g: [1., 27.5, 157.5, 0.] for g in ('INNER', 'EDGE')})
+
+    def measure(x, y, parent, phase):
+        assert phase == 'ring'
+        return dict(x_mm=x, y_mm=y,
+                    samples=[dict(z_mm=z, force_z_raw_n=max(0, 165-z)*.98)
+                             for z in range(173, 140, -1)])
+
+    regions = run_check9(data, measure, settings=settings)
+    assert [r['parent_idx'] for r in regions] == [6, 21]
+    assert all(r['status'] == 'NORMAL' and r['peak'] is None for r in regions)
+    assert all(0 < r['ring_max_score'] < 1 for r in regions)
+    assert not data['skipped_candidates']
