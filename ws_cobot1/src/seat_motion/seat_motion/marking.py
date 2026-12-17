@@ -69,7 +69,7 @@ SETTINGS = {
     # vertical). The pick angle itself cannot reach the far row at drawing height.
     'pen_abc': [5.65, 155.55, -80.76],
     'leave_sol': 2,                 # solution space of the joint move out of home
-    'joint_vel': 60.0, 'joint_acc': 120.0,      # deg/s for leaving home (was 30, 60)
+    'joint_vel': 50.0, 'joint_acc': 60.0,       # deg/s for leaving home (vel was 30)
     'pen_tip_mm': (35.0, 45.0),     # (min, max) pen tip below the gripper tip (was 50-60)
     'pen_min_width_mm': 15.0,       # gripper narrower than this = no pen (pen is 15-20 mm)
 
@@ -80,7 +80,7 @@ SETTINGS = {
     # Home at the end of run(): joint pose [j1..j6] in degrees, or 'user' for
     # the user home set in DART.
     'home': [0.0, 0.0, 90.0, 0.0, 90.0, 180.0],   # = motion_server HOME_JOINTS (J6 180)
-    'home_vel': 60.0, 'home_acc': 120.0,        # deg/s, deg/s^2 (was 30, 60)
+    'home_vel': 50.0, 'home_acc': 60.0,         # deg/s, deg/s^2 (vel was 30)
 
     'safe_z': 274.71,               # travel height = sponge top + 100 mm (TCP)
     'approach_mm': 8.0,             # start probing this far above the expected touch
@@ -92,10 +92,13 @@ SETTINGS = {
     'draw_force_n': 1.0,            # pressing force while drawing (plan: 1 N)
     'draw_z_stiffness': 200.0,      # N/m in Z under compliance (X, Y stay 3000)
 
-    'travel_vel': 250.0, 'travel_acc': 500.0,   # mm/s, mm/s^2 (was 150, 300)
+    # Speeds raised within the joint speeds of the robot-tested fast Load / Unload
+    # (max 58-80 deg/s); accelerations kept: marking already peaks near their max
+    # (J4 ~100 deg/s^2). Measured from cell_runs 2026-12-17 bags.
+    'travel_vel': 200.0, 'travel_acc': 300.0,   # mm/s, mm/s^2 (vel was 150)
     'probe_vel': 10.0, 'probe_acc': 50.0,
     'draw_vel': 30.0, 'draw_acc': 100.0,
-    'turn_vel': 90.0, 'turn_acc': 180.0,        # deg/s for turning in the air (was 60, 120)
+    'turn_vel': 80.0, 'turn_acc': 120.0,        # deg/s for turning in the air (vel was 60)
     'free_z': 240.0,                # empty hand: move at this TCP z (base), not safe_z
     'pen_insert_mm': 30.0,          # last part of the pen return, under compliance
     'pen_return_offset_mm': [-5.0, 0.0],  # return x, y vs the pick pose (pen slid -x on 12-17)
