@@ -26,9 +26,10 @@ Pause / resume / reset / emergency stop
 - collision (12-18): while RUNNING the robot state is read 5 times a second; a
   safety stop (SAFE_STOP / SAFE_OFF, what the controller does on a collision) or
   a failed Action with the robot in one -> PAUSED like the pause button, alarm
-  EX-14. Resume first clears the safety stop (set_robot_control), then goes on.
+  EX-10. Resume first clears the safety stop (set_robot_control), then goes on.
 """
 
+import re
 import threading
 import time
 
@@ -58,13 +59,24 @@ SAFETY_STOP = {3: ('SAFE_OFF', [3]), 5: ('SAFE_STOP', [2]), 9: ('SAFE_STOP2', [4
 STANDBY = 1
 
 
-def resume_blocked(sheet):
-    """Why resume cannot go on from where the pause cut the sheet ('' = it can)."""
+def resume_blocked(sheet, held=None):
+    """
+    Why resume cannot go on from where the pause cut the sheet ('' = it can).
+
+    held: does the RG2 hold something now (True / False / None = unknown). 12-18:
+    a Load cut while carrying resumes once the RG2 is empty (the person opened it,
+    put the sheet back in its slot and sent the robot home): Load starts again
+    from the pick.
+    """
     if sheet is None:
         return ''
     if sheet.phase == 'load' and sheet.stage in ('carry', 'place'):
-        return (f'재개 불가: 로봇이 시트를 들고 있어요. 시트를 받친 채 RG2를 열어 빼고 '
-                f'투입대 {sheet.slot}번 칸에 둔 뒤 리셋하세요.')
+        if held is False:
+            return ''
+        why = '로봇이 시트를 들고 있어요' if held else 'RG2가 비었는지 확인하지 못했어요'
+        return (f'재개 불가: {why}. 수동 조작에서 시트를 받친 채 RG2를 열어 빼고 '
+                f'투입대 {sheet.slot}번 칸에 넣은 뒤 홈 위치로 → 재개 (1단계부터 다시 집음). '
+                '또는 리셋.')
     if sheet.phase == 'load' and sheet.stage in ('align', 'home'):
         return (f'재개 불가: 시트가 이미 검사대 위에 있어요. 시트를 투입대 {sheet.slot}번 칸에 '
                 '돌려놓고 리셋한 뒤 시작하세요.')
@@ -73,6 +85,9 @@ def resume_blocked(sheet):
                 '등급 칸(1 합격 · 2 재작업 · 3 불합격/수작업)에 둔 뒤 리셋하세요.')
     return ''
 
+
+# RG2 opened at least this wide and no grip detected = it holds nothing (open = 96 mm)
+GRIP_EMPTY_MM = 50.0
 
 # Phases after which resume sends the robot home before going on
 RESUME_HOME_PHASES = ('load', 'inspect', 'unload')
@@ -156,6 +171,8 @@ class TaskManager(Node):
 
         self.create_subscription(Alarm, '/motion/weight_fault', self._weight_fault,
                                  reliable, callback_group=cb)
+        self.grip_status = self.create_client(
+            Trigger, '/motion_server/grip_status', callback_group=cb)
         self.weight_ready = self.create_client(
             Trigger, '/motion_server/check_weight_ready', callback_group=cb
         ) if p('require_weight_check', True).value else None
@@ -255,7 +272,15 @@ class TaskManager(Node):
             # overwrite it (a finished reset would otherwise start a new sheet).
             if self._state != CellState.PAUSED or self._homing:
                 return self._answer(res, False, 'resume: 기다리는 동안 상태가 바뀜, 재개 안 함')
-            why = resume_blocked(self._sheet)
+            sheet = self._sheet
+        held = None
+        if (sheet is not None and sheet.phase == 'load'
+                and sheet.stage in ('carry', 'place')):
+            held = self._gripper_held()               # outside the lock: RG2 over TCP
+        with self._lock:
+            if self._state != CellState.PAUSED or self._homing:
+                return self._answer(res, False, 'resume: 기다리는 동안 상태가 바뀜, 재개 안 함')
+            why = resume_blocked(self._sheet, held)
             if why:
                 return self._answer(res, False, why)
             self._speed = self._speed_set
@@ -269,6 +294,22 @@ class TaskManager(Node):
             self._set_state(CellState.RUNNING)
         self._wake.set()
         return self._answer(res, True, 'RUNNING (멈춘 단계부터)')
+
+    def _gripper_held(self):
+        """RG2 holds something now: True / False / None (motion_server grip_status)."""
+        c = self.grip_status
+        try:
+            if c is None or not c.wait_for_service(timeout_sec=.5):
+                return None
+            reply = c.call(Trigger.Request(), timeout_sec=6.)
+        except Exception:
+            return None
+        if not reply or not reply.success:
+            return None
+        m = re.search(r'폭 ([\d.]+) mm.*파지 감지=(True|False)', reply.message)
+        if not m:
+            return None
+        return m.group(2) == 'True' or float(m.group(1)) < GRIP_EMPTY_MM
 
     def _on_reset(self, req, res):
         with self._lock:
@@ -350,7 +391,7 @@ class TaskManager(Node):
             self._set_state(CellState.PAUSED)
             self._cancel_goals()
         name = SAFETY_STOP.get(st, (str(st),))[0]
-        self._alarm('EX-14', Alarm.WARN,
+        self._alarm('EX-10', Alarm.WARN,
                     f'로봇 충돌 감지 (안전 정지 {name}) → 일시정지. 주변을 확인하고 재개하세요 '
                     '(재개하면 안전 정지를 풀고 이어서 함)')
         return True

@@ -8,7 +8,7 @@ def test_only_when_stopped():
 
 
 def test_paused_by_step():
-    assert '재개할 수 없어요' in guide(PAUSED, 2, 2)[1] and '2번 칸' in guide(PAUSED, 2, 2)[1]
+    assert 'RG2를 열어' in guide(PAUSED, 2, 2)[1] and '2번 칸' in guide(PAUSED, 2, 2)[1]
     assert '검사대 위' in guide(PAUSED, 3, 1)[1]
     assert '처음부터' in guide(PAUSED, 5, 1)[1]
     assert '펜' in guide(PAUSED, 8, 1)[1]
@@ -33,7 +33,7 @@ def test_weight_alarm():
 
 def test_collision_pause_guide():
     from seat_ui.guide import guide, PAUSED
-    title, text = guide(PAUSED, 5, 1, '', 'EX-14')
+    title, text = guide(PAUSED, 5, 1, '', 'EX-10')
     assert '충돌' in title and '티치 펜던트' in text and '처음부터' in text
 
 

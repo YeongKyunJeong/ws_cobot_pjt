@@ -1909,9 +1909,9 @@ class MainPage(QWidget):
         alarm = open_[-1]['message'] if open_ else ''
         code = open_[-1]['code'] if open_ else ''
         if s['state'] == PAUSED:                 # 일시정지 이유: 그 뒤 마지막 알람이 충돌이면
-            recent = [a for a in self.alarms if a['code'] == 'EX-14']
+            recent = [a for a in self.alarms if a['code'] == 'EX-10']
             if recent and recent[-1] is self.alarms[-1]:
-                code = 'EX-14'
+                code = 'EX-10'
         g = guide(s['state'], s.get('step') or 0, s.get('slot') or 0, alarm, code)
         warn = False
         if not self.link_ok:

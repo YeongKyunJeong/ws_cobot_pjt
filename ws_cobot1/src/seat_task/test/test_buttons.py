@@ -127,7 +127,7 @@ def test_collision_pauses_like_the_button():
     cell._interrupt = None
     assert TaskManager._collision(cell, 5)
     assert cell._state == CellState.PAUSED and cell._interrupt == 'pause'
-    assert cell.alarms[0][0] == 'EX-14' and 'SAFE_STOP' in cell.alarms[0][1]
+    assert cell.alarms[0][0] == 'EX-10' and 'SAFE_STOP' in cell.alarms[0][1]
 
 
 def test_collision_ignored_unless_running():

@@ -21,12 +21,10 @@ def _paused(step, slot):
     where = f'투입대 {slot}번 칸' if slot else '투입대 그 칸'
     if step == 0:
         return '재개하면 다음 시트부터 이어 갑니다.'
-    if step == 1:
+    if step in (1, 2):
         return (f'재개: 로봇이 홈으로 간 뒤 {where}의 시트를 처음부터 다시 집습니다.\n'
-                f'로봇이 시트를 들고 있으면 재개가 거절돼요 → {OPEN_RG2} {where}에 둔 뒤 리셋.')
-    if step == 2:
-        return (f'로봇이 시트를 들고 있어서 재개할 수 없어요.\n'
-                f'→ {OPEN_RG2} {where}에 둔 뒤 리셋 → 작업 시작.')
+                f'로봇이 시트를 들고 있으면 → 수동 조작에서 시트를 받친 채 RG2를 열어 빼고 {where}에 '
+                '넣은 뒤 홈 위치로 → 재개 (RG2가 비어 있으면 재개돼요). 처음부터 하려면 리셋.')
     if step == 3:
         return (f'시트가 이미 검사대 위에 있어서 재개할 수 없어요.\n'
                 f'→ 시트를 {where}에 돌려놓고 리셋 → 작업 시작 (1단계부터 다시).')
@@ -71,7 +69,7 @@ def _error(alarm, slot, code=''):
 def guide(state, step, slot, alarm='', code=''):
     """(title, text) for PAUSED / ERROR / ESTOP, else None."""
     if state == PAUSED:
-        if code == 'EX-14':
+        if code == 'EX-10':
             return ('충돌 감지 · 일시정지 · 이렇게 하세요',
                     '로봇이 무언가에 부딪혀 안전 정지했어요.\n'
                     '→ 로봇 주변 · 손가락 · 시트 · 펜을 확인하고 걸린 것을 치우세요. 재개하면 안전 정지를 '
@@ -130,6 +128,6 @@ def notice(code, message, slot=0):
                '펜꽂이에 꽂으세요. ')
         return ('기호 못 그림 (기록만)',
                 pen + '배출된 시트의 못 그린 기호는 이력의 기공 위치를 보고 손으로 표시하세요.')
-    if code == 'EX-14':
+    if code == 'EX-10':
         return ('충돌 감지', '로봇이 안전 정지했어요. 주변을 확인하세요.')
     return None

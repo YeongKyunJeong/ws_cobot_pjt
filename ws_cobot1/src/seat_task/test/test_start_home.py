@@ -63,13 +63,29 @@ def test_resume_homes_after_a_cut_motion_but_not_after_mark():
 def test_resume_refused_while_the_sheet_is_held_or_already_on_the_bed():
     from types import SimpleNamespace
     from seat_task.task_manager import resume_blocked
-    cases = [('load', 'pick', ''), ('load', 'carry', '들고'), ('load', 'place', '들고'),
+    cases = [('load', 'pick', ''), ('load', 'carry', '확인하지 못했'), ('load', 'place', '확인하지 못했'),
              ('load', 'align', '검사대 위'), ('load', 'home', '검사대 위'),
              ('inspect', '', ''), ('unload', 'push', ''), ('unload', 'place', '들고')]
     for phase, stage, word in cases:
         why = resume_blocked(SimpleNamespace(phase=phase, stage=stage, slot=2))
         assert (word in why and why) if word else why == '', (phase, stage, why)
     assert resume_blocked(None) == ''
+    # 12-18: carrying when paused, the RG2 opened by hand and the sheet put back: resume
+    for stage in ('carry', 'place'):
+        sheet = SimpleNamespace(phase='load', stage=stage, slot=2)
+        assert '들고' in resume_blocked(sheet, held=True)
+        assert resume_blocked(sheet, held=False) == ''
+
+
+def test_gripper_held_reads_grip_status():
+    from seat_task.task_manager import TaskManager
+    for msg, want in (('폭 95.8 mm, 동작 중=False, 파지 감지=False, 파지 설정 40 N', False),
+                      ('폭 22.0 mm, 동작 중=False, 파지 감지=True, 파지 설정 40 N', True),
+                      ('폭 30.0 mm, 동작 중=False, 파지 감지=False, 파지 설정 40 N', True),
+                      ('이미 실행 중입니다.', None)):
+        c = MagicMock()
+        c.grip_status.call.return_value = Trigger.Response(success='폭' in msg, message=msg)
+        assert TaskManager._gripper_held(c) is want, msg
 
 
 def test_missing_calibration_keeps_ready_without_home():
