@@ -138,7 +138,8 @@ class FakeRobot:
             self.target = None
         else:
             self.pos[:3] = [c + v / n * step for c, v in zip(self.pos[:3], d)]
-        if self.holding and self.surface() > self.pos[2] - TIP:
+        # the pen draws touching the sheet too (12-18: drawn at the touch height)
+        if self.holding and self.surface() > self.pos[2] - TIP - 0.5:
             self.drawn.append(tuple(self.pos[:2]))
             self.touched = True
         return 2
