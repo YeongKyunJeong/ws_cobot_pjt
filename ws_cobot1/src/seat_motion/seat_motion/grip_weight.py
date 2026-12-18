@@ -65,9 +65,9 @@ class GripWeight:
         try:
             for pose in POSES:
                 calibration(self.path, pose)
-            first = self.fresh()[0]
+            first = self.wait_fresh()[0]
             sleep(.05)
-            self.fresh(first)
+            self.wait_fresh(first)
             res.success = True
             res.message = '세 자세 보정 및 Fz 수신 확인'
         except WeightFault as exc:
@@ -83,6 +83,24 @@ class GripWeight:
                 or not 0 <= time() - frame[0] <= MAX_AGE or frame[0] <= previous):
             raise WeightFault(f'{TOPIC} 최신 Fz 데이터 없음 또는 유효하지 않음')
         return frame
+
+    def wait_fresh(self, previous=0.):
+        # Allow DDS scheduling jitter without relaxing the age or ordering checks.
+        deadline = monotonic() + MAX_AGE
+        while True:
+            try:
+                return self.fresh(previous)
+            except WeightFault:
+                if monotonic() >= deadline:
+                    frame = self.frame
+                    if not frame or len(frame) != 3 or not all(map(math.isfinite, frame)):
+                        raise WeightFault(f'{TOPIC} 프레임 누락 또는 형식 오류') from None
+                    raise WeightFault(
+                        f'{TOPIC} 새 프레임 대기 초과, 지연 {(time()-frame[0])*1000:.1f} ms, '
+                        f'이전 대비 {(frame[0]-previous)*1000:.1f} ms'
+                        if previous else f'{TOPIC} 수신 지연 {(time()-frame[0])*1000:.1f} ms'
+                    ) from None
+                sleep(.005)
 
     def prepare(self, pose):
         baseline = calibration(self.path, pose)
@@ -114,14 +132,17 @@ class GripWeight:
         for _ in range(10):
             sleep(.05)
             running()
-            stamp, height, force = self.fresh(stamp)
+            stamp, height, force = self.wait_fresh(stamp)
             z.append(height)
             forces.append(force)
         idle()
         running()
-        if (time() - start > 1. or stamp - start < .40 or time() - stamp > MAX_AGE
+        if (time() - start > 3.0 or stamp - start < .40 or time() - stamp > MAX_AGE
                 or max(z) - min(z) > .5 or max(forces) - min(forces) > .50):
-            raise WeightFault('인양 위치 또는 Fz 불안정')
+            raise WeightFault(f'인양 측정 불안정 · Z 편차 {max(z)-min(z):.3f} mm, '
+                              f'Fz 편차 {max(forces)-min(forces):.3f} N, '
+                              f'경과 {time()-start:.3f}초, 표본 구간 {stamp-start:.3f}초, '
+                              f'마지막 수신 지연 {time()-stamp:.3f}초')
         return median(forces)
 
     def check(self, pose, baseline, running):

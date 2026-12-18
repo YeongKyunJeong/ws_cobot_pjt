@@ -440,6 +440,8 @@ class MotionServer(Node):
         self.line = self.create_client(MoveLine, prefix + 'motion/move_line')
         if self.real:
             self.declare_parameter('taught_tcp', 'GripperDA_v1')
+            self.create_service(Trigger, '~/open_grip', self.open_grip,
+                                callback_group=ReentrantCallbackGroup())
             self.create_service(Trigger, '~/check_path', self.check_path,
                                 callback_group=ReentrantCallbackGroup())
             self.tcp_name = self.create_client(GetCurrentTcp, prefix + 'tcp/get_current_tcp')
@@ -722,6 +724,33 @@ class MotionServer(Node):
             self.call_driver(self.home, MoveJoint.Request(
                 pos=list(HOME_JOINTS), vel=10.0, acc=20.0))
         self.verify_home()
+
+    def open_grip(self, request, response):
+        if not self.busy.acquire(False):
+            return Trigger.Response(success=False, message='모션 또는 측정 중')
+        try:
+            if not self.real or self.uncertain:
+                raise RuntimeError('실물 로봇 상태 확인 필요')
+            self.check_cancel()
+            self.check_mode()
+            self.verify_home()
+            with socket.create_connection((self.rg_ip, 502), timeout=5) as stream:
+                rg = RG2(stream, self.unit)
+                flags, width = rg.status()
+                if flags & 3:
+                    raise RuntimeError('RG2 동작 중 또는 물체 감지')
+                if self.call_driver(self.state, GetRobotState.Request()).robot_state != 1:
+                    raise RuntimeError('로봇 정지 확인 필요')
+                if abs(width - OPEN) > 2:
+                    rg.before_write = self.check_cancel
+                    width = rg.set_width(OPEN)
+                response.success = True
+                response.message = f'RG2 개방 확인 {width:.1f} mm'
+        except Exception as exc:
+            response.message = str(exc)
+        finally:
+            self.busy.release()
+        return response
 
     def grip_status(self, request, response):
         if not self.busy.acquire(blocking=False):

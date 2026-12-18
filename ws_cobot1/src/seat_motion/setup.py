@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'calibrate_weight = seat_motion.calibrate_weight:main',
+            'calibrate_lift = seat_motion.calibrate_lift:main',
             'motion_server = seat_motion.motion_server:main',
             'cancel_panel = seat_motion.vr16_cancel:main',
             'marking = seat_motion.marking:main',
