@@ -12,12 +12,17 @@ report/ (UTF-8 with BOM, opens in Excel):
   sheets.csv   /inspection/result per sheet: grade, defect, marks, the 11 step
                times, cycle time, note
   alarms.csv   every alarm
+  weight.csv   every lift weight check (motion_server grip_weight, 12-18): pose,
+               grams and Fz from cell.log, and the RT frames of the stationary
+               sample window just before it (n, Fz median/range, Z range)
   summary.md   grades, cycle times, per-step mean / max, failed goals, alarms
 """
+import bisect
 import csv
 import datetime
 import math
 import os
+import re
 import statistics
 import sys
 from collections import defaultdict
@@ -40,7 +45,14 @@ def clock(ns):
 
 def read(bag):
     reader = rosbag2_py.SequentialReader()
-    reader.open(rosbag2_py.StorageOptions(uri=bag, storage_id=''),
+    storage = ''
+    if not os.path.exists(os.path.join(bag, 'metadata.yaml')):
+        # The recorder was killed before it wrote metadata.yaml (12-18 10:01 run):
+        # open the one .mcap file directly.
+        files = sorted(f for f in os.listdir(bag) if f.endswith('.mcap'))
+        if len(files) == 1:
+            bag, storage = os.path.join(bag, files[0]), 'mcap'
+    reader.open(rosbag2_py.StorageOptions(uri=bag, storage_id=storage),
                 rosbag2_py.ConverterOptions('cdr', 'cdr'))
     types = {t.name: t.type for t in reader.get_all_topics_and_types()}
     classes = {}
@@ -134,13 +146,52 @@ class Report:
             g['stages'].append((stage, t))
 
 
+WEIGHT_OK = re.compile(r'\[(\d+\.\d+)\] \[motion_server\]: (\S+) 인양 하중 ([-\d.]+) g '
+                       r'\(Fz ([-\d.]+) N\)')
+WEIGHT_BAD = re.compile(r'\[(\d+\.\d+)\] \[motion_server\]: 인양 하중 오류 \[(\S+)\] (.*)')
+WINDOW_S = 0.55             # grip_weight: 10 frames 0.05 s apart, right before the log line
+
+
+def weight_rows(run, rt):
+    """Lift weight checks from cell.log plus the RT frames of their sample window."""
+    rows = []
+    try:
+        log = open(os.path.join(run, 'cell.log'), encoding='utf-8', errors='replace')
+    except OSError:
+        return rows
+    stamps = [f[0] for f in rt]
+    with log:
+        for line in log:
+            ok, bad = WEIGHT_OK.search(line), WEIGHT_BAD.search(line)
+            if not ok and not bad:
+                continue
+            t = float((ok or bad).group(1))
+            lo, hi = bisect.bisect_left(stamps, t - WINDOW_S), bisect.bisect_right(stamps, t)
+            w = rt[lo:hi]
+            fz = [f[2] for f in w]
+            z = [f[1] for f in w]
+            stats = ([len(w), r(statistics.median(fz), 3), r(max(fz) - min(fz), 3),
+                      r(max(z) - min(z), 3)] if w else [0, '', '', ''])
+            if ok:
+                rows.append([clock(t * 1e9), ok.group(2), 'PASS', ok.group(3), ok.group(4)]
+                            + stats + [''])
+            else:
+                rows.append([clock(t * 1e9), bad.group(2), 'FAULT', '', ''] + stats
+                            + [bad.group(3).strip()])
+    return rows
+
+
 def main(run):
     bag = os.path.join(run, 'bag')
     out = os.path.join(run, 'report')
     os.makedirs(out, exist_ok=True)
     rep = Report()
+    rt = []
     for topic, m, t in read(bag):
-        if topic == '/cell/state':
+        if topic == '/rt_topic/seat_probe':
+            if len(m.data) == 3:
+                rt.append(tuple(m.data))        # (stamp s, TCP Z mm, Fz N)
+        elif topic == '/cell/state':
             rep.on_state(m, t)
         elif topic == '/dsr01/joint_states':
             rep.on_joints(m, t)
@@ -184,6 +235,12 @@ def main(run):
           [[clock(t), m.item_id, ('INFO', 'WARN', 'ERROR')[m.level] if m.level < 3 else m.level,
             m.code, m.message] for t, m in rep.alarms])
 
+    rt.sort()
+    weights = weight_rows(run, rt)
+    write(os.path.join(out, 'weight.csv'),
+          ['time', 'pose', 'result', 'grams', 'fz_n (log)', 'rt_frames', 'rt_fz_median_n',
+           'rt_fz_range_n', 'rt_z_range_mm', 'fault'], weights)
+
     lines = [f'# Run {os.path.basename(run.rstrip(os.sep))}', '']
     grades = defaultdict(int)
     for _, m in rep.sheets:
@@ -207,6 +264,28 @@ def main(run):
     bad = [g for g in goals if g['start'] and g['result'] != 'SUCCEEDED']
     lines += ['', f'- action goals: {len(goals)}, not succeeded: {len(bad)}']
     lines += [f"  - {clock(g['start'])} {g['action']} {g['result'] or 'NO END'}" for g in bad]
+    lines += [f'- lift weight checks: {len(weights)} '
+              f"(fault {sum(w[2] == 'FAULT' for w in weights)}), see weight.csv"]
+    lines += [f'  - {w[0]} {w[1]} {w[2]} {w[3]} g {w[9]}' for w in weights]
+    lines += ['', '- inspection judge per sheet (scans/*_judge.json):']
+    scans = os.path.join(run, 'scans')
+    for name in sorted(os.listdir(scans)) if os.path.isdir(scans) else []:
+        if not name.endswith('_judge.json'):
+            continue
+        try:
+            import json
+            j = json.load(open(os.path.join(scans, name), encoding='utf-8'))
+            raw = json.load(open(os.path.join(scans, name.replace('_judge', '')),
+                                 encoding='utf-8'))
+            tc, ts = j.get('top_curve') or {}, j.get('top_score') or {}
+            lines.append(
+                f"  - {name}: {GRADE.get(j['grade'], j['grade'])}, voids {len(j['voids'])}, "
+                f"max curve {tc.get('value')}% {tc.get('points')} / {j['thresholds']['curve_pct']}"
+                f", max score {ts.get('value')} {ts.get('points')} / "
+                f"{j['thresholds']['pair_z']}, scan {raw.get('total_s', 0):.0f} s, "
+                f"{len(raw.get('points', []))} points")
+        except (OSError, ValueError, KeyError) as exc:
+            lines.append(f'  - {name}: unreadable ({exc})')
     lines += [f'- alarms: {len(rep.alarms)}']
     lines += [f'  - {clock(t)} {m.code} {m.message}' for t, m in rep.alarms]
     with open(os.path.join(out, 'summary.md'), 'w', encoding='utf-8') as f:
