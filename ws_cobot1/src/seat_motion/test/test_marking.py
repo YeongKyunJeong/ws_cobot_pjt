@@ -775,3 +775,25 @@ def test_extra_steps_never_draw_above_the_touch():
     m._touch_z = None
     assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, False)
     assert m._stop_z <= m._touch_z - m.s['surface_draw_mm'] + 1e-6
+
+
+def test_air_steps_are_aimed_down_even_if_the_reading_stays_up():
+    # 12-18 19:57: under compliance the measured z stayed up on the sponge; steps from it
+    # never pushed hard enough (41 s, 'no touch'). Aimed steps go down and find it.
+    top = REAL['sheet_top_z'] + TIP
+    robot = _on_sheet_robot(top + 2.0)
+    robot.get_tool_force = lambda: [0.0, 0.0, max(0.0, 5.0 * (top - 1.5 - robot.pos[2]))]
+    m = make(robot)
+    real_now = m._now
+    m._now = lambda: [*real_now()[:2], max(real_now()[2], top), *real_now()[3:]]
+    assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, True)
+    zs = [b[2] for _, b in robot.moves]
+    assert all(b < a for a, b in zip(zs, zs[1:])) and zs[-1] < top - 1.5
+
+
+def test_feedback_only_while_drawing():
+    robot = FakeRobot()
+    seen = []
+    m = make(robot)
+    m.run([mark(Mark.X)], feedback=lambda i, f: seen.append(m._track is not None))
+    assert seen and all(seen)

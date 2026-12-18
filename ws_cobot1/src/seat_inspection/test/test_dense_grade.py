@@ -34,7 +34,7 @@ def test_two_small_voids_are_rework():
 def test_a_large_void_is_fail():
     out = dense.grade(rows(), [void('LARGE', 4), void('SMALL', 2)], PRESS27)
     assert out['grade'] == R.FAIL and out['reasons'][0].startswith('불합격: 큰 기공 1곳')
-    assert all(m.symbol == Mark.X for m in out['marks'])
+    assert [m.symbol for m in out['marks']] == [Mark.X, Mark.TRI]     # each void its own
 
 
 def test_size_is_the_span_not_the_point_count():

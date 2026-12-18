@@ -1165,6 +1165,11 @@ class Marking:
         step = s['surface_step_mm']
         on, extra, aim = None, 0, None
         first = s.get('surface_draw_mm', 0.0) or step
+        # 12-18 19:57: in the air the steps were aimed from the measured z; on the sponge
+        # under compliance the measured z stays up, so each step pushed ~0.5 mm (0.5 N)
+        # more and never reached surface_confirm_n: 40 steps, 41 s, 'no touch'. The air
+        # steps are aimed down from where the pen stopped, like the press below.
+        down = self._now()[2]
         for i in range(int(abs(self._now()[2] - z_to) / step) + 3 + s['surface_draw_steps']):
             time.sleep(s['surface_rest_s'])
             push = self._rest_fz() - air
@@ -1198,9 +1203,10 @@ class Marking:
                 continue
             if i == 0 and touched:
                 self.log(f'펜 공중 멈춤: 멈춘 뒤 힘 {push:+.1f} N (공중) → {step:g} mm씩 내림')
-            if z - step < z_to:
+            down = min(down, z) - step
+            if down < z_to:
                 return False
-            self._call(self.dr.amovel(self._posx(x, y, z - step), vel=s['probe_vel'],
+            self._call(self.dr.amovel(self._posx(x, y, down), vel=s['probe_vel'],
                                       acc=s['probe_acc']), 'amovel')
             self._wait()
         return False
@@ -1273,7 +1279,9 @@ class Marking:
             self._fmax = max(self._fmax, fz)
             if self._track is not None:
                 self._track.append((time.monotonic(), fz, self._now()[2]))
-            if self._feedback:
+            # 12-18 19:57: feedback only while drawing (or putting the pen in): the moves
+            # in the air read 1-6 N off the zero and the web drew them as ink.
+            if self._feedback and self._track is not None:
                 self._feedback(self._index, fz)
             over = over + 1 if fz > touch_n else 0
             if over == 1:                             # touch height: the first poll over

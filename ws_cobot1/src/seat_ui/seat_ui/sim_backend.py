@@ -637,7 +637,6 @@ class SimBackend(QObject):
                 res['thickness_map'][i] = s['thick'][cell]
                 res['stiffness_map'][i] = round(-s['pct'][cell], 1)
             grade, voids, top = judge(s['pct'])
-            symbol = MARK_X if grade == FAIL else MARK_TRI
             reasons, marks = [], []
             order = {g[:2]: k + 1 for k, g in enumerate(DENSE_GRID)}
             pos = {(r, c): (x, y) for r, c, x, y in DENSE_GRID}
@@ -646,7 +645,7 @@ class SimBackend(QObject):
                 sx = sum(pos[c][0] * a for c, a in zip(v['cells'], w)) / sum(w)
                 sy = sum(pos[c][1] * a for c, a in zip(v['cells'], w)) / sum(w)
                 x, y = to_robot(sx, sy)
-                marks.append((symbol, x, y, MARK_SIZE))
+                marks.append((MARK_X if v['large'] else MARK_TRI, x, y, MARK_SIZE))   # 기공마다
                 reasons.append(f"{'큰' if v['large'] else '작은'} 기공 ({x:.0f}, {y:.0f}) "
                                f"점 {sorted(order[c] for c in v['cells'])} 곡선 {v['curve']}% "
                                f"걸친 줄 {v['span']}")

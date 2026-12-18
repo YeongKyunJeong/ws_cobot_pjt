@@ -566,10 +566,13 @@ def grade(rows, voids, press27, board_z=None):
         out['stiffness_map'][i] = -r['loss_pct'] if math.isfinite(r['loss_pct']) else nan
     large = [v for v in voids if v['size'] == 'LARGE']
     if large:
-        out['grade'], symbol = R.FAIL, Mark.X
+        out['grade'] = R.FAIL
     elif voids:
-        out['grade'], symbol = R.REWORK, Mark.TRI
+        out['grade'] = R.REWORK
     for v in voids:
+        # 12-18 19:56: each void gets its own symbol (large X, small triangle), so a
+        # FAIL sheet with a small void too shows which one is which.
+        symbol = Mark.X if v['size'] == 'LARGE' else Mark.TRI
         out['marks'].append(Mark(symbol=symbol, x_mm=v['x'], y_mm=v['y'],
                                  size_mm=MARK_SIZE_MM, drawn=Mark.PENDING))
         span = v.get('span', 0)

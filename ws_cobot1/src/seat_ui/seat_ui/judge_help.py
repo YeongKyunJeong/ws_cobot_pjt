@@ -34,7 +34,7 @@ GRADES = [
     (REWORK, f'작은 기공만 있음 (몇 곳이든, 모두 {LARGE_POINTS - 1}점 이하)',
      f'{MARK_TEXT[1]} (기공마다)'),
     (FAIL, f'큰 기공이 하나라도 있음 ({LARGE_POINTS}점 이상, 또는 {LARGE_SPAN}줄 · 열 이상에 걸침)',
-     f'{MARK_TEXT[0]} (기공마다)'),
+     f'큰 기공 {MARK_TEXT[0]} · 작은 기공 {MARK_TEXT[1]}'),
     (MANUAL, f'유효 점이 {MIN_VALID}점 미만 (121점의 80 %), 또는 측정을 끝내지 못함', '없음 (알람)'),
 ]
 
