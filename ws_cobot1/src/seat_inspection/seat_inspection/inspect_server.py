@@ -312,15 +312,24 @@ class InspectServer:
             feedback('press27', f"고밀도 {r['idx']}/{dense.NX * dense.NY}")
 
         feedback('press27', '고밀도 측정 시작')
+        saved = []
+
+        def done(r):
+            saved.append(dense.save(r, settings, item))
+            log.info(f'dense scan saved: {saved[-1]}')
+
         run = dense.scan(driver, self.gripper, settings, log=log, on_start=on_start,
-                         on_point=on_point, open_mm=OPEN_MM,
-                         on_done=lambda r: log.info(
-                             f'dense scan saved: {dense.save(r, settings, item)}'))
+                         on_point=on_point, open_mm=OPEN_MM, on_done=done)
         feedback('home', '홈 복귀')
         self.go_home()
         self.gripper.move(OPEN_MM)
         rows, voids = dense.judge(run)
         judged = dense.grade(rows, voids, press27, board)
+        if saved:
+            try:
+                log.info(f'dense judge saved: {dense.save_judge(saved[-1], rows, voids, judged)}')
+            except Exception as exc:        # the grade still goes out
+                log.error(f'dense judge save: {exc}')
         # The 27-point maps for the HMI heatmap (nearest dense point).
         for i, p in enumerate(press27[:27]):
             pub.publish(dense.to_msg(item, MeasurePoint.PRESS27, p['point_idx'], 0, p['x_mm'],

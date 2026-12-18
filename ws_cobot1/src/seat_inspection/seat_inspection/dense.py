@@ -11,11 +11,12 @@ contact (+12 mm) and may go up to 10 mm above the start Z.
 
 Judge (local_tests/analyze_dense.py v3): every point re-zeroed from the air
 just above the touch; deep stiffness F(end-1)-F(6) and F(end)-F(end-4) against
-its group (EDGE ring / INNER), robust z (+ = softer). Void = touching points
-all z >= 2.0 with the strongest >= 2.8, or one inner point >= 2.8 (a corner
-alone never). LARGE = 3+ points or 2+ points >= 2.8. FAIL: a LARGE void or 2+
-voids, REWORK: one small void, PASS: none. 12-17: all three large voids found,
-no false void on the normal sheet; the small voids (z 0.9-1.4) are not seen.
+its group (EDGE ring / INNER), robust z (+ = softer). Void (12-18, 30 mm minimum):
+a pair of touching points (corners out) over both the curve criterion (slope of the
+force-depth curve 5-14 mm, % softer than the group median curve) and the score
+criterion (pair mean z); see CURVE_PCT / PAIR_Z. LARGE = 3+ points. FAIL: a LARGE
+void or 2+ voids, REWORK: one void, PASS: none. The result note gives each
+criterion's strongest pair, so a near miss shows.
 
 Messages (no interface change): each pressed point goes to /inspection/point as
 CHECK9 (point_idx -1, zone = nearest PRESS27 point) while scanning; after the
@@ -42,11 +43,56 @@ REPRESS_GAP_MM = TOUCH_MM + 1.0 - AIR_MM   # press again only without 1 mm of ai
 HOVER_CAP_MM = 10.0         # the hover may go this far above the start Z
 DEBOUNCE = 3
 SPEED, ACC, DECEL = 25.0, 300.0, 150.0
-DEPTH, CONTACT_N, CLEAR = 18.0, 1.5, 12.0
-BOTTOM_S, SETTLE_S = 0.1, 0.05
-LIFT_ACC, TRAVEL_ACC, GRIP_TOL = 120.0, 250.0, 1.0
-Z_CORE, Z_NEAR, Z_ALONE = 2.8, 2.0, 2.8
+# 12-18 timing (cell run, 3.62 s a point): stroke 1.35 s + 0.35 s creep at the end,
+# 0.1 s bottom, lift 0.85 s (acc 120), 0.25 s idle, sideways 0.6 s (acc 250).
+# Now: stop the stroke 0.15 mm before its end (< 6 mm/s), no bottom or hover wait,
+# lift only out of the sponge (OUT_MM above the contact) at acc 250, then one
+# diagonal move to the next hover at acc 400; hover 10 mm above the prediction
+# (the online zero needs ramp 2.4 + 3 mm; the judge re-zeroes from >= 1 mm of air).
+DEPTH, CONTACT_N, CLEAR = 18.0, 1.5, 10.0
+BOTTOM_S, SETTLE_S = 0.0, 0.0
+LIFT_ACC, TRAVEL_ACC, GRIP_TOL = 250.0, 400.0, 1.0
+OUT_MM = 6.0                # lift to this far above the contact before moving sideways
+ARRIVE_MM = 0.15            # stop the planned stroke this close to its end
 MIN_AIR_MM = 1.0
+# 12-18 (local): void criteria for the 30 mm minimum void, both on PAIRS of
+# touching points (a 30 mm void always spans two 24 mm grid points), corners left
+# out. A = force-depth curve: the slope dF/dd over 3 mm steps from 5 to 14 mm past
+# the contact against its group's median curve, % softer, pair mean >= CURVE_PCT.
+# B = score: the robust z (deep stiffness, + = softer), pair mean >= PAIR_Z.
+# Set from the only 30 mm void at the cell settings (v5: A 21.0 %, B 3.5) and the
+# normal sheets (cell 12-18: A 16.8 %, B 2.7; v3 hand-placed: 11.4 %, 1.6), at the
+# middle. A void needs both. The 12-17 v1 / v3 voids (fingers half open, A 13.5-14.1 %,
+# B 2.4-2.8) stay under them.
+CURVE_D = np.arange(0.0, 16.01, 0.5)
+CURVE_LO, CURVE_HI, CURVE_STEP = 5.0, 14.0, 3.0
+CURVE_PCT, PAIR_Z = 19.0, 3.1
+# 12-18: curve criterion only (no score), corners included, 20 %. Replayed on
+# the scans with the current grip: normals max 17.1 % (no void), every >= 30 mm void
+# found (12-18 12:09: #5 corner 30 mm as [10, 11, 13], 50 and 60 mm; 12-17 v5: 21 %).
+# The score missed the corner 30 mm (z 2.2). False: the two-criteria rule above.
+CURVE_ONLY, CURVE_ONLY_PCT, CURVE_ONLY_CORNERS = True, 20.0, True
+# 12-18 13:30: the sponge creeps -x during the scan (12:50: the last corner,
+# x 575, read 22.7-57.1 % on a normal area). Halfway, right after the middle row ends
+# at its -x point, push the sheet back: closed fingers go down beside its -x edge and
+# move +x until their face is at the edge's place (sheet 300 mm, grid 30 mm in from
+# the edge: robot x 305). A sheet in place is only touched. Z: RESEAT_DOWN_MM below
+# the median contact (the probe goes 18 mm below it at every point).
+RESEAT = True
+RESEAT_AFTER = (5, 0)           # (row, col): the middle row ends here, at -x
+RESEAT_EDGE_X = 305.0           # the sheet's -x edge, robot x, when in place
+RESEAT_FINGER_MM = 15.0         # closed fingers: half the x footprint (gripper_footprint_x_mm)
+RESEAT_CLEAR_MM = 15.0          # start this far out from the edge
+RESEAT_DOWN_MM = 8.0
+RESEAT_SPEED = 40.0             # mm/s, the push itself
+RESEAT_BACK_MM = 3.0            # back off before lifting
+# 12-18 14:10: a 30 mm void centred on a grid point reaches only that point (its
+# neighbours are 24 mm away, the void's edge 15 mm): #52 read 25.3 % (score 4.5) alone,
+# its neighbours 12.5 % at most, pair mean 18.9 %: missed. So one point also counts when
+# both its curve and its score are clearly soft. Normal scans: highest single point
+# 18.4 % / score 2.9 (non-corner); real voids 25.3-46 % / 4.5-5.2. Thresholds in between.
+# Corners never alone (the sheet's creep shows there). False: pairs only.
+SINGLE, SINGLE_PCT, SINGLE_Z = True, 22.0, 3.5
 MARK_SIZE_MM = 30.0
 
 
@@ -62,6 +108,22 @@ def grid(start_pose, spacing=24.0):
         for c in cols:
             pts.append({'row': r, 'col': c, 'x_mm': x0 + c * spacing, 'y_mm': y0 + r * spacing})
     return pts
+
+
+def reseat(driver, hover, contacts, top, monitor, log):
+    """Push the sheet back +x from its -x side (see RESEAT). Returns what it did."""
+    t = time.monotonic()
+    z = median(contacts.values()) - RESEAT_DOWN_MM
+    face = RESEAT_EDGE_X - RESEAT_FINGER_MM
+    out = [face - RESEAT_CLEAR_MM, hover[1], top, *hover[3:]]
+    driver.move(out, monitor=monitor)
+    driver.move(out[:2] + [z] + out[3:], monitor=monitor)
+    driver.move([face, out[1], z, *out[3:]], monitor=monitor, speed_limit=RESEAT_SPEED)
+    driver.move([face - RESEAT_BACK_MM, out[1], z, *out[3:]], monitor=monitor)
+    driver.move([face - RESEAT_BACK_MM, out[1], top, *out[3:]], monitor=monitor)
+    info = {'x_to': face, 'y': hover[1], 'z': z, 's': time.monotonic() - t}
+    log.info(f"dense: sheet pushed back +x to x {face:.0f} at z {z:.1f} ({info['s']:.1f} s)")
+    return info
 
 
 def _sd(v):
@@ -102,6 +164,8 @@ def press(driver, s, hover, bottom_z=None, speed=SPEED, acc=DECEL, over=0.5):
             if st['contact_z'] is None and z <= top - SEARCH_MM:
                 st['stop'] = st['no_contact'] = True
             return
+        if z <= bottom_z + ARRIVE_MM:
+            st['stop'] = True                       # the last creep (0.35 s, 12-18)
         if st['contact_z'] is None and z <= bottom_z + DEPTH - 5.0:
             st['stop'] = st['no_contact'] = True
         if st['contact_z'] is not None and z < st['contact_z'] - DEPTH - 3.0:
@@ -209,7 +273,7 @@ def scan(driver, gripper, settings, *, log, on_start=None, on_point=None, on_don
             if r['too_deep']:
                 # 12-18 cell run #11 (575, -97.5): the corner by the guides stood ~10 mm
                 # above its neighbour after the Load push. Search again from the top.
-                log.warn(f"dense #{i+1}: contact {r['contact_z_mm']:.1f} far above the "
+                log.warn(f"dense #{i + 1}: contact {r['contact_z_mm']:.1f} far above the "
                          f'prediction {pred:.1f}: searching again from the top')
                 time.sleep(BOTTOM_S)
                 hover[2] = top
@@ -225,7 +289,7 @@ def scan(driver, gripper, settings, *, log, on_start=None, on_point=None, on_don
                 r['first_try'] = first
             if r['zero_gap_mm'] < REPRESS_GAP_MM:
                 c = r['contact_z_mm']
-                log.warn(f"dense #{i+1}: zero window {r['zero_gap_mm']:.1f} mm above contact, "
+                log.warn(f"dense #{i + 1}: zero window {r['zero_gap_mm']:.1f} mm above contact, "
                          'pressing again higher')
                 time.sleep(BOTTOM_S)
                 hover[2] = min(top, c + CLEAR + 4.0)
@@ -239,7 +303,7 @@ def scan(driver, gripper, settings, *, log, on_start=None, on_point=None, on_don
             width = gripper.width_mm()
             r['grip_width_mm'] = width
             if closed is not None and width is not None and width > closed + GRIP_TOL:
-                log.warn(f'dense #{i+1}: RG2 {width:.1f} mm (closed {closed:.1f}): re-grip')
+                log.warn(f'dense #{i + 1}: RG2 {width:.1f} mm (closed {closed:.1f}): re-grip')
                 time.sleep(BOTTOM_S)
                 hover[2] = min(top, r['contact_z_mm'] + CLEAR)
                 driver.move(hover, monitor=lift_out)
@@ -257,13 +321,15 @@ def scan(driver, gripper, settings, *, log, on_start=None, on_point=None, on_don
             last = r['contact_z_mm']
             contacts[p['row'], p['col']] = last
             lift = list(hover)
-            lift[2] = min(top, last + CLEAR)
+            lift[2] = min(top, last + OUT_MM)        # the next hover move goes up the rest
             lift_to(lift)
             r.update(p, idx=i + 1, point_s=time.monotonic() - t,
                      samples=[{'t': a, 'z_mm': b, 'fz_raw_n': c} for a, b, c in samples])
             result['points'].append(r)
             if on_point:
                 on_point(r)
+            if RESEAT and (p['row'], p['col']) == RESEAT_AFTER and i + 1 < len(pts):
+                result['reseat'] = reseat(driver, hover, contacts, top, transfer, log)
     finally:
         result['total_s'] = time.monotonic() - started
         lifted = False
@@ -331,7 +397,8 @@ def curves(run):
         rows.append({'idx': p['idx'], 'x': p['x_mm'], 'y': p['y_mm'], 'row': p['row'],
                      'col': p['col'], 'contact': contact, 'air': air_mm,
                      'valid': air_mm >= MIN_AIR_MM, 'depth': float(depth[-1]),
-                     'force': float(f[-1]), 'k1': f12 - f6, 'k2': f13 - f9})
+                     'force': float(f[-1]), 'k1': f12 - f6, 'k2': f13 - f9,
+                     'curve': np.interp(CURVE_D, depth, f, right=np.nan)})
     return rows
 
 
@@ -339,6 +406,23 @@ def _robust(v):
     v = np.asarray(v, float)
     sd = 1.4826 * np.nanmedian(np.abs(v - np.nanmedian(v)))
     return (v - np.nanmedian(v)) / sd if sd > 0 else v * 0.0
+
+
+def curve_softness(rows):
+    """curve_pct: % softer slope than the group's median curve, CURVE_LO..CURVE_HI mm."""
+    step = int(round(CURVE_STEP / 0.5))
+    idx = [i for i, d in enumerate(CURVE_D) if CURVE_LO <= d <= CURVE_HI - CURVE_STEP]
+    for r in rows:
+        r['slope'] = np.array([r['curve'][i + step] - r['curve'][i] for i in idx])
+        r['curve_pct'] = float('nan')
+    for edge in (True, False):
+        g = [r for r in rows if r['edge'] == edge and r['valid']]
+        if not g:
+            continue
+        with np.errstate(all='ignore'):
+            med = np.nanmedian([r['slope'] for r in g], 0)
+            for r in g:
+                r['curve_pct'] = float(100 * (1 - np.nanmean(r['slope'] / med)))
 
 
 def judge(run):
@@ -366,33 +450,68 @@ def judge(run):
     for r, v in zip(use, _robust([np.mean(r['zk']) for r in use])):
         r['z'] = float(v)
         r['loss_pct'] = float(100 * np.mean(r['lk']))
-    at = {(r['row'], r['col']): r for r in rows}
-    near = {k for k, r in at.items() if r['z'] >= Z_NEAR}
+    curve_softness(rows)
+    corner = {(0, 0), (0, nc - 1), (nr - 1, 0), (nr - 1, nc - 1)}
+    if CURVE_ONLY and CURVE_ONLY_CORNERS:
+        corner = set()
+    at = {(r['row'], r['col']): r for r in rows
+          if (r['row'], r['col']) not in corner and r['valid']}
+    pairs = []
+    for k, r in at.items():
+        for d in ((0, 1), (1, 0), (1, 1), (1, -1)):
+            q = at.get((k[0] + d[0], k[1] + d[1]))
+            if q is None:
+                continue
+            a = (r['curve_pct'] + q['curve_pct']) / 2
+            b = (r['z'] + q['z']) / 2
+            if CURVE_ONLY and np.isfinite(a):
+                pairs.append({'keys': (k, (q['row'], q['col'])), 'a': a,
+                              'b': b if np.isfinite(b) else float('-inf'),
+                              'hit_a': a >= CURVE_ONLY_PCT, 'hit_b': True})
+            elif np.isfinite(a) and np.isfinite(b):
+                pairs.append({'keys': (k, (q['row'], q['col'])), 'a': a, 'b': b,
+                              'hit_a': a >= CURVE_PCT, 'hit_b': b >= PAIR_Z})
+    if CURVE_ONLY and SINGLE:
+        real_corner = {(0, 0), (0, nc - 1), (nr - 1, 0), (nr - 1, nc - 1)}
+        for k, r in at.items():
+            if (k not in real_corner and np.isfinite(r['curve_pct']) and np.isfinite(r['z'])
+                    and r['curve_pct'] >= SINGLE_PCT and r['z'] >= SINGLE_Z):
+                pairs.append({'keys': (k, k), 'a': r['curve_pct'], 'b': r['z'],
+                              'hit_a': True, 'hit_b': True, 'single': True})
+    hit = [p for p in pairs if p['hit_a'] and p['hit_b']]
+    # Touching hit pairs form one void.
     seen, voids = set(), []
-    for k in sorted(near, key=lambda k: -at[k]['z']):
-        if k in seen:
+    for p in sorted(hit, key=lambda p: -(p['a'] if CURVE_ONLY else p['b'])):
+        if p['keys'][0] in seen:
             continue
-        group, todo = [], [k]
+        group, todo = set(), set(p['keys'])
         while todo:
             c = todo.pop()
-            if c in seen:
+            if c in group:
                 continue
-            seen.add(c)
-            group.append(c)
-            todo += [(c[0] + a, c[1] + b) for a in (-1, 0, 1) for b in (-1, 0, 1)
-                     if (c[0] + a, c[1] + b) in near]
-        zs = sorted((at[c]['z'] for c in group), reverse=True)
-        # A 25 mm+ void spans 2+ points; a corner alone stood out with no void (12-17).
-        lone_ok = not all(at[c]['row'] in (0, nr - 1) and at[c]['col'] in (0, nc - 1)
-                          for c in group)
-        if (len(group) >= 2 and zs[0] >= Z_CORE) or (zs[0] >= Z_ALONE and lone_ok):
-            w = np.array([at[c]['z'] for c in group])
-            large = len(group) >= 3 or sum(v >= Z_CORE for v in zs) >= 2
-            voids.append({
-                'size': 'LARGE' if large else 'SMALL',
-                'x': float(np.average([at[c]['x'] for c in group], weights=w)),
-                'y': float(np.average([at[c]['y'] for c in group], weights=w)),
-                'points': sorted(at[c]['idx'] for c in group), 'z': round(zs[0], 1)})
+            group.add(c)
+            for h in hit:
+                if c in h['keys']:
+                    todo |= set(h['keys']) - group
+        seen |= group
+        mine = [h for h in hit if set(h['keys']) <= group]
+        w = np.array([max(at[c]['curve_pct' if CURVE_ONLY else 'z'], 0.1)
+                      if np.isfinite(at[c]['curve_pct' if CURVE_ONLY else 'z']) else 0.1
+                      for c in group])
+        voids.append({
+            'size': 'LARGE' if len(group) >= 3 else 'SMALL',
+            'x': float(np.average([at[c]['x'] for c in group], weights=w)),
+            'y': float(np.average([at[c]['y'] for c in group], weights=w)),
+            'points': sorted(at[c]['idx'] for c in group),
+            'z': round(max(h['b'] for h in mine), 1)
+            if np.isfinite(max(h['b'] for h in mine)) else 0.0,
+            'curve_pct': round(max(h['a'] for h in mine), 1)})
+    # For the log: the strongest pair of each criterion, also below the line.
+    for key in ('a', 'b'):
+        top = max(pairs, key=lambda p: p[key], default=None)
+        if top is not None:
+            rows[0][f'top_{key}'] = {'value': round(top[key], 2),
+                                     'points': sorted(at[c]['idx'] for c in top['keys'])}
     return rows, voids
 
 
@@ -422,12 +541,24 @@ def grade(rows, voids, press27, board_z=None):
         out['marks'].append(Mark(symbol=symbol, x_mm=v['x'], y_mm=v['y'],
                                  size_mm=MARK_SIZE_MM, drawn=Mark.PENDING))
         out['reasons'].append(f"{'큰' if v['size'] == 'LARGE' else '작은'} 기공 "
-                              f"({v['x']:.0f}, {v['y']:.0f}) 점 {v['points']} z {v['z']}")
+                              f"({v['x']:.0f}, {v['y']:.0f}) 점 {v['points']} "
+                              f"곡선 {v['curve_pct']}% 점수 {v['z']}")
     if voids:
         main = max(voids, key=lambda v: (v['size'] == 'LARGE', len(v['points']), v['z']))
         out.update(defect_type=R.VOID, defect_x_mm=main['x'], defect_y_mm=main['y'])
     else:
         out['reasons'].append('기공 없음 (고밀도 121점)')
+    if rows:
+        ta, tb = rows[0].get('top_a'), rows[0].get('top_b')
+        if ta and tb:
+            if CURVE_ONLY:
+                out['reasons'].append(f"최대 곡선 {ta['value']:.1f}%/{CURVE_ONLY_PCT:g} 점 "
+                                      f"{ta['points']} (곡선 기준만), 참고 점수 "
+                                      f"{tb['value']:.1f} 점 {tb['points']}")
+            else:
+                out['reasons'].append(f"최대 곡선 {ta['value']:.1f}%/{CURVE_PCT:g} 점 "
+                                      f"{ta['points']}, 최대 점수 {tb['value']:.1f}/"
+                                      f"{PAIR_Z:g} 점 {tb['points']}")
     return out
 
 
@@ -439,6 +570,35 @@ def to_msg(item, kind, idx, zone, x, y, contact, depth, force, stiffness, ok=Tru
     m.contact_z_mm, m.depth_mm, m.force_n = float(contact), float(depth), float(force)
     m.stiffness_pct = float(stiffness)
     return m
+
+
+def save_judge(path, rows, voids, judged):
+    """Write the judge beside the scan file: per point values, voids, thresholds, grade."""
+    keep = ('idx', 'x', 'y', 'row', 'col', 'contact', 'air', 'valid', 'depth', 'force',
+            'k1', 'k2', 'z', 'loss_pct', 'curve_pct', 'edge')
+
+    def num(v):
+        if isinstance(v, (bool, np.bool_)):
+            return bool(v)
+        if isinstance(v, (int, float, np.floating, np.integer)):
+            v = float(v)
+            return v if math.isfinite(v) else None
+        return v
+    out = {
+        'thresholds': {'curve_pct': CURVE_PCT, 'pair_z': PAIR_Z, 'curve_mm': [
+            CURVE_LO, CURVE_HI, CURVE_STEP], 'curve_only': CURVE_ONLY,
+            'curve_only_pct': CURVE_ONLY_PCT, 'corners': CURVE_ONLY_CORNERS,
+            'single': SINGLE, 'single_pct': SINGLE_PCT, 'single_z': SINGLE_Z},
+        'grade': int(judged['grade']), 'reasons': judged.get('reasons', []),
+        'voids': voids,
+        'top_curve': rows[0].get('top_a') if rows else None,
+        'top_score': rows[0].get('top_b') if rows else None,
+        'points': [{k: num(r.get(k)) for k in keep} for r in rows],
+    }
+    p = Path(path)
+    target = p.with_name(p.stem + '_judge.json')
+    target.write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    return target
 
 
 def save(run, settings, item):
