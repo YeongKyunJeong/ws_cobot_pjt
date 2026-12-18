@@ -738,3 +738,21 @@ def test_press_in_keeps_the_xy_where_the_pen_went_in():
     xy = {tuple(round(v, 3) for v in b[:2]) for _, b in robot.moves}
     assert xy == {(round(p[0] + 5.0, 3), round(p[1] + 1.3, 3))}
     assert REAL['pen_cap_tilt_deg'] == 0.0               # straight down (user, 12-18)
+
+
+def test_a_light_touch_steps_down_until_the_pen_draws():
+    # 12-18 16:57: symbol 1 stopped at +0.8..1 N and drew no line
+    top = REAL['sheet_top_z'] + TIP
+    robot = _on_sheet_robot(top - 0.2)                  # 1.0 N in the fake (5 N/mm)
+    m = make(robot)
+    assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, False)
+    assert m._touch_z == pytest.approx(top - 0.2)       # the touch stays where it was
+    assert m._stop_z == pytest.approx(top - 0.7)        # one more step: 3.5 N >= 1.8
+
+
+def test_a_soft_sheet_stops_after_the_extra_steps():
+    top = REAL['sheet_top_z'] + TIP
+    robot = _on_sheet_robot(top - 0.2)
+    m = make(robot, surface_draw_n=99.0)
+    assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, False)
+    assert m._stop_z == pytest.approx(top - 0.2 - 0.5 * m.s['surface_draw_steps'])

@@ -84,8 +84,8 @@ def judge(z):
     """
     dense.judge의 기공 묶기와 등급 (z = {(행, 열): z}, + = 무름) → (등급, 기공 목록).
 
-    z ≥ Z_NEAR인 점을 8방향으로 묶고, 최고 z ≥ Z_CORE면 기공 (모서리 한 점만은 뺌). 3점 이상 또는
-    Z_CORE 이상 2점이면 큰 기공. 큰 기공 · 기공 2곳 이상 = 불합격, 작은 기공 1곳 = 재작업.
+    z ≥ Z_NEAR인 점을 8방향으로 묶고, 최고 z ≥ Z_CORE면 기공 (모서리 한 점만은 뺌). 3줄 또는
+    3열 이상에 걸치면 큰 기공 (dense.LARGE_SPAN). 큰 기공이 있으면 불합격, 작은 기공만 = 재작업.
     """
     near = {c for c, v in z.items() if v >= Z_NEAR}
     seen, voids = set(), []
@@ -104,9 +104,10 @@ def judge(z):
         zs = sorted((z[c] for c in group), reverse=True)
         corner = all(c[0] in (0, 10) and c[1] in (0, 10) for c in group)
         if zs[0] >= Z_CORE and not corner:
-            voids.append({'cells': group, 'z': zs[0],
-                          'large': len(group) >= 3 or sum(v >= Z_CORE for v in zs) >= 2})
-    if any(v['large'] for v in voids) or len(voids) >= 2:
+            span = max(max(c[0] for c in group) - min(c[0] for c in group),
+                       max(c[1] for c in group) - min(c[1] for c in group)) + 1
+            voids.append({'cells': group, 'z': zs[0], 'large': span >= 3})
+    if any(v['large'] for v in voids):
         return FAIL, voids
     return (REWORK if voids else PASS), voids
 

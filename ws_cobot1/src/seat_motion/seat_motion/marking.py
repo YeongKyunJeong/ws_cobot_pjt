@@ -133,6 +133,12 @@ SETTINGS = {
     # Else step down surface_step_mm at a time (at rest, same check) to the bottom.
     'surface_confirm_n': 0.8,
     'surface_step_mm': 0.5,
+    # 12-18 16:57: symbol 1 stopped at +0.8..1 N (0.1-0.3 mm into the sponge) and drew
+    # no line; symbol 2 had stepped 3.8 mm in and drew well. After the touch, keep
+    # stepping down (at rest, same check) until Fz is >= surface_draw_n, at most
+    # surface_draw_steps more steps (3 mm).
+    'surface_draw_n': 1.8,
+    'surface_draw_steps': 6,
     'surface_rest_s': 0.25,         # wait at rest before each check (compliance settles)
     'surface_air_settle_s': 0.6,    # extra wait before the air reading (the arm floats up)
     'floor_z_mm': 115.9,
@@ -1150,17 +1156,29 @@ class Marking:
         if self.dr.check_motion() != 0:
             self._stop(self.dr.DR_QSTOP)
         step = s['surface_step_mm']
-        for i in range(int(abs(self._now()[2] - z_to) / step) + 2):
+        on, extra = None, 0
+        for i in range(int(abs(self._now()[2] - z_to) / step) + 2 + s['surface_draw_steps']):
             time.sleep(s['surface_rest_s'])
             push = self._rest_fz() - air
             z = self._now()[2]
-            if push >= s['surface_confirm_n']:
+            if on is None and push >= s['surface_confirm_n']:
+                on = z
                 if i or not touched:
                     self.log(f'펜 접촉 확인: 멈춘 뒤 힘 {push:+.1f} N, z {z:.1f} '
                              f'({i}번 {step:g} mm씩 더 내림)')
                     self._touch_z = z
-                self._stop_z = z
-                return True
+            if on is not None:
+                if push >= s['surface_draw_n'] or extra >= s['surface_draw_steps'] \
+                        or z - step < z_to:
+                    self.log(f'그리는 높이: 힘 {push:+.1f} N, z {z:.1f} '
+                             f'(닿은 뒤 {extra}번 더 내림)')
+                    self._stop_z = z
+                    return True
+                extra += 1
+                self._call(self.dr.amovel(self._posx(x, y, z - step), vel=s['probe_vel'],
+                                          acc=s['probe_acc']), 'amovel')
+                self._wait()
+                continue
             if i == 0 and touched:
                 self.log(f'펜 공중 멈춤: 멈춘 뒤 힘 {push:+.1f} N (공중) → {step:g} mm씩 내림')
             if z - step < z_to:

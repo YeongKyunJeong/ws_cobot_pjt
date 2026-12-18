@@ -63,7 +63,10 @@ def heat_values(points, kind):
 # 12-18 16:20 판정 글: '작은 기공 (503, -2) 점 [52, 53] 곡선 18.9%' (곡선 기준만).
 # 그 전: '... 곡선 25.3% 점수 4.5', 더 전: '... 점 [..] z 3.1' (이력에 남은 글도 읽음)
 VOID_RE = re.compile(r'(큰|작은) 기공 \((-?[\d.]+), (-?[\d.]+)\) 점 \[([\d, ]*)\] '
-                     r'(?:z (-?[\d.]+|nan)|곡선 (-?[\d.]+|nan)%(?: 점수 (-?[\d.]+|nan))?)')
+                     r'(?:z (-?[\d.]+|nan)|곡선 (-?[\d.]+|nan)%(?: 점수 (-?[\d.]+|nan))?)'
+                     r'(?: 걸친 줄 \d+)?')
+# 12-18 17:05: 판정 글 맨 앞의 등급 기준 줄 ('재작업: 작은 기공 2곳 (...)') — 화면이 따로 보여 줌
+GRADE_LINE_RE = re.compile(r'(?:재작업|불합격): [^(]*\([^)]*\)')
 NO_VOID = '기공 없음 (고밀도 121점)'
 
 
@@ -99,5 +102,5 @@ def void_cells(result):
 
 def note_rest(note):
     """판정 글에서 기공 줄(화면이 따로 보여 줌)을 뺀 나머지 (수작업 이유 등). 없으면 ''."""
-    rest = VOID_RE.sub('', note or '').replace(NO_VOID, '')
+    rest = GRADE_LINE_RE.sub('', VOID_RE.sub('', note or '')).replace(NO_VOID, '')
     return ', '.join(p.strip() for p in rest.split(',') if p.strip())

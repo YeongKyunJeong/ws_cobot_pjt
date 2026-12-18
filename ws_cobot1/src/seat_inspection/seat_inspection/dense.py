@@ -14,8 +14,10 @@ just above the touch; deep stiffness F(end-1)-F(6) and F(end)-F(end-4) against
 its group (EDGE ring / INNER), robust z (+ = softer). Void (12-18, 30 mm minimum):
 a pair of touching points whose force-depth curve (slope 5-14 mm, % softer than
 the group median curve) is soft on both: see PAIR_PCT / PAIR_MIN_PCT. No score
-(12-18 16:20). LARGE = 3+ points. FAIL: a LARGE
-void or 2+ voids, REWORK: one void, PASS: none. The result note gives each
+(12-18 16:20). Grade (12-18 17:05, see LARGE_SPAN): LARGE = the void's points span
+3+ rows or 3+ columns (48 mm+ from first to last point, a 55 mm void: the plan's VL).
+FAIL: any LARGE void. REWORK: only small voids (each within 2 x 2 points), any
+number of them. PASS: none. The result note gives each
 criterion's strongest pair, so a near miss shows.
 
 Messages (no interface change): each pressed point goes to /inspection/point as
@@ -35,6 +37,10 @@ from seat_motion.gripper import MAX_WIDTH_MM
 
 from .parameters import value
 
+# A void whose points span this many rows or columns is LARGE (FAIL). 3 = 48 mm from
+# first to last point on the 24 mm grid: the plan's VL (55 mm+) always does, a 30 mm
+# void can touch 3 points in an L (12-18 16:57 [63, 64, 70]) but spans 2.
+LARGE_SPAN = 3
 NX, NY = 11, 11
 AIR_SKIP_MM, AIR_MM = 1.2, 3.0
 SEARCH_MM, LIMIT_N = 25.0, 30.0
@@ -481,6 +487,11 @@ def judge(run):
     for r in use:
         r['loss_pct'] = float(100 * np.mean(r['lk']))
     curve_softness(rows)
+    return rows, group_voids(rows)
+
+
+def group_voids(rows):
+    """Void pairs (curve_pct) -> touching groups with size / span; rows[0]['top_a'] for the log."""
     at = {(r['row'], r['col']): r for r in rows
           if r['valid'] and np.isfinite(r['curve_pct'])}
     pairs = []
@@ -511,8 +522,11 @@ def judge(run):
         seen |= group
         mine = [h for h in hit if set(h['keys']) <= group]
         w = np.array([max(at[c]['curve_pct'], 0.1) for c in group])
+        span = max(max(c[0] for c in group) - min(c[0] for c in group),
+                   max(c[1] for c in group) - min(c[1] for c in group)) + 1
         voids.append({
-            'size': 'LARGE' if len(group) >= 3 else 'SMALL',
+            'size': 'LARGE' if span >= LARGE_SPAN else 'SMALL',
+            'span': int(span),
             'x': float(np.average([at[c]['x'] for c in group], weights=w)),
             'y': float(np.average([at[c]['y'] for c in group], weights=w)),
             'points': sorted(at[c]['idx'] for c in group),
@@ -523,7 +537,7 @@ def judge(run):
     if top is not None:
         rows[0]['top_a'] = {'value': round(top['a'], 2), 'min': round(top['min'], 2),
                             'points': sorted(at[c]['idx'] for c in top['keys'])}
-    return rows, voids
+    return voids
 
 
 def grade(rows, voids, press27, board_z=None):
@@ -544,16 +558,21 @@ def grade(rows, voids, press27, board_z=None):
         out['thickness_map'][i] = float(r['contact'] - ref)
         out['stiffness_map'][i] = -r['loss_pct'] if math.isfinite(r['loss_pct']) else nan
     large = [v for v in voids if v['size'] == 'LARGE']
-    if large or len(voids) >= 2:
+    if large:
         out['grade'], symbol = R.FAIL, Mark.X
     elif voids:
         out['grade'], symbol = R.REWORK, Mark.TRI
     for v in voids:
         out['marks'].append(Mark(symbol=symbol, x_mm=v['x'], y_mm=v['y'],
                                  size_mm=MARK_SIZE_MM, drawn=Mark.PENDING))
+        span = v.get('span', 0)
         out['reasons'].append(f"{'큰' if v['size'] == 'LARGE' else '작은'} 기공 "
                               f"({v['x']:.0f}, {v['y']:.0f}) 점 {v['points']} "
-                              f"곡선 {v['curve_pct']}%")
+                              f"곡선 {v['curve_pct']}% 걸친 줄 {span}")
+    if large:
+        out['reasons'].insert(0, f'불합격: 큰 기공 {len(large)}곳 ({LARGE_SPAN}줄/열 이상에 걸침)')
+    elif voids:
+        out['reasons'].insert(0, f'재작업: 작은 기공 {len(voids)}곳 (모두 2×2점 안)')
     if voids:
         main = max(voids, key=lambda v: (v['size'] == 'LARGE', len(v['points']),
                                          v['curve_pct']))
