@@ -57,10 +57,14 @@ from .convert import Converter, gripper_command, joint_torques, place_torques, t
 from .live import LiveFeed
 
 try:
-    from dsr_msgs2.srv import (GetCurrentPosx, GetCurrentVelx, GetJointTorque, MoveJoint,
-                               MoveLine, MoveStop)
+    from dsr_msgs2.srv import (GetCurrentPosx, GetCurrentVelx, GetJointTorque, GetRobotState,
+                               MoveJoint, MoveLine, MoveStop, SetRobotControl)
 except ImportError:                 # 두산 패키지가 없는 PC (토크 대신 effort만, 속도 · 수동 관절 없음)
     GetCurrentPosx = GetCurrentVelx = GetJointTorque = MoveJoint = MoveLine = MoveStop = None
+    GetRobotState = SetRobotControl = None
+# 충돌 등 안전 정지 상태 → 풀 때 보낼 set_robot_control (task_manager와 같음)
+SAFETY_STOP = {3: ('SAFE_OFF', [3]), 5: ('SAFE_STOP', [2]), 9: ('SAFE_STOP2', [4, 7]),
+               10: ('SAFE_OFF2', [5, 7])}
 try:
     from onrobot_rg_msgs.srv import SetCommand
 except ImportError:                 # OnRobot 패키지가 없는 PC (수동 그리퍼 없음)
@@ -108,7 +112,9 @@ class RosBackend(QObject):
             'move_stop_service': '/dsr01/dsr_controller2/motion/move_stop',
             'move_line_service': '/dsr01/dsr_controller2/motion/move_line',
             'posx_service': '/dsr01/dsr_controller2/aux_control/get_current_posx',
-            'home_via_z_mm': 220.0,         # 홈 위치로: 이 TCP 높이까지 수직 이동한 뒤 홈 (위면 내려옴)
+            'home_via_z_mm': 220.0,         # 홈 위치로: TCP z가 이보다 낮으면 이 높이로 수직 상승 후 홈
+            'robot_state_service': '/dsr01/dsr_controller2/system/get_robot_state',
+            'robot_control_service': '/dsr01/dsr_controller2/system/set_robot_control',
             'home_line_vel': 50.0,          # 그 수직 이동 mm/s (가속도는 두 배)
             'home_joint_vel': 30.0,         # 홈 관절 이동 °/s (가속도는 두 배)
             'gripper_service': '/onrobot/sendCommand',
@@ -153,12 +159,17 @@ class RosBackend(QObject):
                            self._poll_torque)
         self.move_client = self.stop_client = self.grip_client = None
         self.line_client = self.posx_client = None
+        self.state_client = self.control_client = None
         if self.params['manual_control']:
             if MoveJoint is not None:
                 self.move_client = n.create_client(MoveJoint, self.params['move_joint_service'])
                 self.stop_client = n.create_client(MoveStop, self.params['move_stop_service'])
                 self.line_client = n.create_client(MoveLine, self.params['move_line_service'])
                 self.posx_client = n.create_client(GetCurrentPosx, self.params['posx_service'])
+                self.state_client = n.create_client(GetRobotState,
+                                                    self.params['robot_state_service'])
+                self.control_client = n.create_client(SetRobotControl,
+                                                      self.params['robot_control_service'])
             if SetCommand is not None:
                 self.grip_client = n.create_client(SetCommand, self.params['gripper_service'])
         # 수동 조작 · 홈 위치로: motion_server의 /motion/home (들어 올림 → 홈 → 확인 → RG2 열기)
@@ -278,9 +289,10 @@ class RosBackend(QObject):
 
     def go_home(self):
         """
-        홈 위치로 (12-18): z 220mm까지 수직 이동, 홈 관절 이동, /motion/home 순서.
+        홈 위치로 (12-18): (낮으면) z 220mm로 수직 상승, 홈 관절 이동, /motion/home 순서.
 
-        수직 이동은 지금 자리에서 TCP z home_via_z_mm까지. /motion/home은 홈 확인 · RG2 열기 ·
+        먼저 로봇이 안전 정지(충돌)면 풉니다. TCP z가 home_via_z_mm보다 낮을 때만 그 높이로
+        똑바로 올리고, 이미 높으면 그 자리에서 바로 홈 관절로 갑니다. /motion/home은 홈 확인 · RG2 열기 ·
         motion_server 불확실 풀기 (쥔 게 있으면 안 엶).
 
         뒤쪽 스레드에서 차례로 하고 바로 돌아옵니다. 끝은 home_status()로 봅니다. 정지를 누르면 멈춥니다.
@@ -291,9 +303,9 @@ class RosBackend(QObject):
             return False, '홈 위치로: 이미 가는 중'
         self.home_busy, self.home_abort = True, False
         z = float(self.params['home_via_z_mm'])
-        self.home_note = f'z {z:.0f}mm까지 수직 이동 중'
+        self.home_note = f'z {z:.0f}mm보다 낮으면 수직 상승 중'
         threading.Thread(target=self._home_worker, args=(z,), daemon=True).start()
-        return True, f'홈으로 가요 (z {z:.0f}mm까지 수직 → 홈 → RG2 열기)'
+        return True, f'홈으로 가요 (z {z:.0f}mm보다 낮으면 {z:.0f}mm로 수직 상승 → 홈 → RG2 열기)'
 
     def _wait_future(self, future, timeout):
         deadline = time.monotonic() + timeout
@@ -303,9 +315,35 @@ class RosBackend(QObject):
             time.sleep(0.02)
         return future.result()
 
+    def _clear_safety_stop(self):
+        """충돌 등으로 로봇이 안전 정지면 풀고 대기(STANDBY)까지 기다림. 못 풀면 RuntimeError."""
+        c = self.state_client
+        if c is None or not c.wait_for_service(timeout_sec=0.5):
+            return
+        r = self._wait_future(c.call_async(GetRobotState.Request()), 2.0)
+        st = r.robot_state if r is not None else None
+        if st not in SAFETY_STOP:
+            return
+        name, steps = SAFETY_STOP[st]
+        self.home_note = f'로봇 안전 정지({name}) 푸는 중'
+        ctl = self.control_client
+        if ctl is None or not ctl.wait_for_service(timeout_sec=0.5):
+            raise RuntimeError(f'로봇 안전 정지({name}) — 티치 펜던트에서 해제하세요')
+        for code in steps:
+            self._wait_future(self.control_client.call_async(
+                SetRobotControl.Request(robot_control=code)), 2.0)
+        end = time.monotonic() + 3.0
+        while time.monotonic() < end:
+            r = self._wait_future(c.call_async(GetRobotState.Request()), 1.0)
+            if r is not None and r.robot_state == 1:
+                return
+            time.sleep(0.2)
+        raise RuntimeError(f'로봇 안전 정지({name})가 안 풀림 — 티치 펜던트에서 해제하세요')
+
     def _home_worker(self, z):
         try:
             p = self.params
+            self._clear_safety_stop()
             req = GetCurrentPosx.Request(ref=0)
             res = self._wait_future(self.posx_client.call_async(req), 3.0)
             if res is None or not res.task_pos_info:
@@ -313,16 +351,17 @@ class RosBackend(QObject):
             pos = list(res.task_pos_info[0].data[:6])
             if self.home_abort:
                 raise RuntimeError('정지로 멈춤')
-            v = float(p['home_line_vel'])
-            req = MoveLine.Request()
-            req.pos = [pos[0], pos[1], z, pos[3], pos[4], pos[5]]
-            req.vel, req.acc = [v, 30.0], [2 * v, 60.0]
-            req.time, req.radius, req.ref, req.mode, req.blend_type, req.sync_type = \
-                0.0, 0.0, 0, MOVE_ABS, 0, 0                  # sync: 끝나면 응답
-            r = self._wait_future(self.line_client.call_async(req), 60.0)
-            if r is None or not r.success or self.home_abort:
-                raise RuntimeError('정지로 멈춤' if self.home_abort else
-                                   f'z {z:.0f}mm 수직 이동 실패')
+            if pos[2] < z:                       # 낮을 때만: z 220 높이로 똑바로 올림
+                v = float(p['home_line_vel'])
+                req = MoveLine.Request()
+                req.pos = [pos[0], pos[1], z, pos[3], pos[4], pos[5]]   # 절대 높이 z (BASE)
+                req.vel, req.acc = [v, 30.0], [2 * v, 60.0]
+                req.time, req.radius, req.ref, req.mode, req.blend_type, req.sync_type = \
+                    0.0, 0.0, 0, MOVE_ABS, 0, 0              # sync: 끝나면 응답
+                r = self._wait_future(self.line_client.call_async(req), 60.0)
+                if r is None or not r.success or self.home_abort:
+                    raise RuntimeError('정지로 멈춤' if self.home_abort else
+                                       f'z {pos[2]:.0f} → {z:.0f}mm 수직 상승 실패')
             self.home_note = '홈 관절로 이동 중'
             vj = float(p['home_joint_vel'])
             req = MoveJoint.Request()

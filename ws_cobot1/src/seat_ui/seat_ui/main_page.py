@@ -77,8 +77,8 @@ HELP_TEXT = [
     ('수동 조작',
      '작동 중이 아닐 때(대기 · 일시정지 · 오류 · 비상정지) 써요. 수동 조작 켜기를 누른 뒤 슬라이더를 끌어 '
      f'놓거나 − / +를 누르면 그 관절 · 그리퍼가 움직여요. {MANUAL_BIG_DEG:.0f}°보다 크게 움직이면 한 번 더 '
-     '물어요. 켜 둔 동안은 작업 시작 · 재개 · 리셋이 막히고, 다른 탭으로 가면 꺼져요. 홈 위치로는 z 220mm까지 '
-     '수직으로 간 뒤 홈으로 가고 RG2를 열어요. 일시정지 중에 수동으로 움직였으면 홈 위치로를 누른 뒤 재개할 수 있어요.'),
+     '물어요. 켜 둔 동안은 작업 시작 · 재개 · 리셋이 막히고, 다른 탭으로 가면 꺼져요. 홈 위치로는 z 220mm보다 '
+     '낮으면 220mm로 수직 상승한 뒤 홈으로 가고 RG2를 열어요. 일시정지 중에 수동으로 움직였으면 홈 위치로를 누른 뒤 재개할 수 있어요.'),
 ]
 TAB_NOW, TAB_DETAIL, TAB_MANUAL, TAB_ALARM = range(4)
 TAB_PAGE = (0, 0, 1, 2)     # 탭 → side_stack 쪽 (현재 점과 점 상세는 같은 글 자리를 씀)
@@ -454,7 +454,7 @@ class MainPage(QWidget):
         self.mhome_btn = QPushButton('⌂ 홈 위치로')
         self.mhome_btn.setObjectName('mhome')
         self.mhome_btn.setMinimumHeight(44)
-        self.mhome_btn.setToolTip('TCP z 220mm까지 수직 이동 → 홈 관절 → /motion/home으로 홈 확인 · '
+        self.mhome_btn.setToolTip('(낮으면) z 220mm로 수직 상승 → 홈 관절 → /motion/home으로 홈 확인 · '
                                   'RG2 열기. 무언가 쥐고 있으면 열지 않아요. 정지를 누르면 멈춰요')
         self.mhome_btn.clicked.connect(self._manual_home)
         top.addWidget(self.mhome_btn)
@@ -1234,7 +1234,7 @@ class MainPage(QWidget):
         return bool(fn and fn()[0])
 
     def _manual_home(self):
-        """홈 위치로: z 220mm까지 수직 → 홈 관절 → /motion/home (확인 · RG2 열기)."""
+        """홈 위치로: (낮으면) z 220mm로 수직 상승 → 홈 관절 → /motion/home (확인 · RG2 열기)."""
         why = self._joint_block()
         if why is None and (self._manual_busy() or self._home_busy()):
             why = '움직이는 중이에요. 멈춘 뒤 다시 하세요'
@@ -1243,7 +1243,7 @@ class MainPage(QWidget):
         if why:
             self._say(f'홈으로 갈 수 없어요: {why}')
             return False
-        if not self._confirm('홈 위치로', '지금 자리에서 TCP z 220mm까지 똑바로 위(또는 아래)로 간 뒤 '
+        if not self._confirm('홈 위치로', 'TCP z가 220mm보다 낮으면 220mm 높이로 똑바로 올린 뒤 '
                              '홈 자세로 가고 RG2를 열어요.\n'
                              '시트 · 펜을 쥐고 있으면 먼저 빼 두세요. 로봇 주변에 사람 · 물건이 없나요?'):
             return False
