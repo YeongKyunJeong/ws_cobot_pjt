@@ -101,7 +101,7 @@ def test_signed_text_has_no_negative_zero():
 # ---------------------------------------------------------------- 판정 설명
 def test_method_mentions_every_step_and_grade():
     html = method_html()
-    for word in ('121점', '깊은 강성', '테두리 40점', 'z', '큰 기공', '작은 기공', '합격', '재작업',
+    for word in ('121점', '깊은 곳 확인', '테두리 40점', 'z', '큰 기공', '작은 기공', '합격', '재작업',
                  '불합격', '수작업', '97점'):
         assert word in html
 

@@ -154,6 +154,39 @@ def sheet_scores(curves, edge):
     return dict(zip(cells, _robust([sum(zk[c]) / len(zk[c]) for c in cells])))
 
 
+def sheet_deep(curves, edge):
+    """
+    {칸: 곡선} → {칸: 깊은 곳 비교}. 한 점 규칙의 두 번째 조건을 그림으로 보이려고.
+
+    me / ref: 6 → 14 mm에서 힘이 오른 양 (N), 이 점 / 같은 묶음 중앙값.
+    less: 이 점이 몇 % 덜 올랐나. spread: 보통 점들끼리의 차이 (±%, 중앙 절대 편차 × 1.4826).
+    times: 판정의 z (= 그 흩어짐의 몇 배만큼 덜 단단한가, sheet_scores와 같음).
+    """
+    z = sheet_scores(curves, edge)
+    a, b = K_MM[0]
+    rise = {}
+    for c, cur in curves.items():
+        if cur:
+            v = _force_at(cur, b) - _force_at(cur, a)
+            if math.isfinite(v):
+                rise[c] = v
+    out = {}
+    for flag in (True, False):
+        g = [c for c in rise if edge(c) == flag]
+        if len(g) < 3:
+            continue
+        ref = median(rise[c] for c in g)
+        if ref <= 0:
+            continue
+        less = {c: 100.0 * (1 - rise[c] / ref) for c in g}
+        m = median(less.values())
+        spread = 1.4826 * median(abs(v - m) for v in less.values())
+        for c in g:
+            out[c] = {'me': rise[c], 'ref': ref, 'less': less[c], 'spread': spread,
+                      'times': z.get(c, math.nan)}
+    return out
+
+
 NEIGHBOURS = ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1))
 
 
@@ -257,6 +290,23 @@ class PressChart(QWidget):
             line(void, QPen(QColor(c['void']), 2, Qt.DashLine), LO_MM, HI_MM)
         if self.cur:
             line(self.cur, QPen(QColor(c['cur']), 3))
+            # 깊은 곳 확인 (② 아래 막대): 6 mm와 14 mm 점, 그 사이 힘이 오른 양
+            d0, d1 = K_MM[0]
+            f0, f1 = _force_at(self.cur, d0), _force_at(self.cur, d1)
+            if math.isfinite(f0) and math.isfinite(f1):
+                p.setPen(QPen(QColor(c['text']), 1.5))
+                p.setBrush(QColor(c['panel']))
+                for d, f in ((d0, f0), (d1, f1)):
+                    p.drawEllipse(xy(d, f), 4, 4)
+                p.setPen(QPen(QColor(c['text']), 1, Qt.DotLine))
+                p.drawLine(xy(d0, f0), xy(d1, f0))
+                p.setPen(QPen(QColor(c['text']), 2))
+                p.drawLine(xy(d1, f0), xy(d1, f1))
+                q = xy(d1, (f0 + f1) / 2)
+                p.setFont(QFont(self.font().family(), 9))
+                p.drawText(QRectF(q.x() + 4, q.y() - 8, 90, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                           f'+{f1 - f0:.1f} N')
+                p.setBrush(Qt.NoBrush)
 
         p.setPen(QColor(c['text']))
         p.setFont(QFont(self.font().family(), 11, QFont.Bold))
@@ -307,17 +357,17 @@ class PairChart(QWidget):
         super().__init__(parent)
         self.c = colors
         self.title, self.rows, self.note = '', [], ''
-        self.score, self.corner = math.nan, False
-        self.setMinimumSize(260, 190)
+        self.deep, self.corner = None, False
+        self.setMinimumSize(260, 250)
 
-    def set_data(self, title, rows, note='', score=math.nan, corner=False):
+    def set_data(self, title, rows, note='', deep=None, corner=False):
         """
         rows: [(이름, 값 %)], 맨 앞은 이 점 자신, 나머지는 짝 평균.
 
-        score: 이 점의 점수 (sheet_scores), corner: 네 모서리 (한 점 규칙에서 빠짐).
+        deep: 이 점의 깊은 곳 비교 (sheet_deep), corner: 네 모서리 (한 점 규칙에서 빠짐).
         """
         self.title, self.rows, self.note = title, rows, note
-        self.score, self.corner = score, corner
+        self.deep, self.corner = deep, corner
         self.update()
 
     def paintEvent(self, _):
@@ -333,7 +383,7 @@ class PairChart(QWidget):
         p.setPen(QColor(c['muted']))
         p.drawText(QRectF(10, 22, w - 20, 16), Qt.AlignLeft | Qt.AlignVCenter,
                    f'붙은 두 점 평균 {VOID_PCT:g} % ↑, 또는 한 점 혼자 {SINGLE_PCT:g} % ↑이면서 '
-                   f'점수 {SINGLE_Z:g} ↑면 기공')
+                   f'깊은 곳도 유난히 무르면(아래) 기공')
         rows = [(n, v) for n, v in self.rows if math.isfinite(v)]
         if not rows:
             p.drawText(QRectF(10, 40, w - 20, h - 46), Qt.AlignCenter,
@@ -348,16 +398,16 @@ class PairChart(QWidget):
             who = best[0].replace('+ ', '').replace(' 평균', '')
             verdict, color = f'→ 기공: {who}과 평균 {best[1]:.0f} %', c['void']
         elif alone >= SINGLE_PCT:
-            sc = self.score
+            sc = self.deep['times'] if self.deep else math.nan
             if self.corner:
                 verdict, color = f'→ 정상: 혼자 {alone:.0f} %지만 모서리라 한 점 규칙 안 씀', c['ok']
             elif not math.isfinite(sc):
-                verdict, color = f'→ 기공 후보: 혼자 {alone:.0f} % (점수를 아직 못 셈)', c['void']
+                verdict, color = f'→ 기공 후보: 혼자 {alone:.0f} % (깊은 곳을 아직 못 셈)', c['void']
             elif sc >= SINGLE_Z:
-                verdict = f'→ 기공: 혼자 {alone:.0f} % · 점수 {sc:.1f} ≥ {SINGLE_Z:g}'
+                verdict = f'→ 기공: 혼자 {alone:.0f} % · 깊은 곳도 보통 차이의 {sc:.1f}배'
                 color = c['void']
             else:
-                verdict = f'→ 정상: 혼자 {alone:.0f} %지만 점수 {sc:.1f} < {SINGLE_Z:g}'
+                verdict = f'→ 정상: 혼자 {alone:.0f} %지만 깊은 곳은 보통 차이의 {sc:.1f}배뿐'
                 color = c['ok']
         elif best is None:
             verdict, color = '→ 붙은 이웃을 아직 안 쟀어요', c['muted']
@@ -366,7 +416,7 @@ class PairChart(QWidget):
         p.setPen(QColor(color))
         p.drawText(QRectF(10, 38, w - 20, 18), Qt.AlignLeft | Qt.AlignVCenter, verdict)
         p.setFont(QFont(self.font().family(), 9))
-        left, right, top, bottom = 104, 44, 60, 50
+        left, right, top, bottom = 104, 44, 60, 112
         pw = max(10, w - left - right)
         lo = min(-20.0, min(v for _, v in rows) - 5)
         hi = max(40.0, max(v for _, v in rows) + 5)
@@ -396,13 +446,40 @@ class PairChart(QWidget):
         y0 = top                                           # '이 점 혼자' row: its own line
         p.setPen(QPen(QColor(c['void']), 1, Qt.DotLine))
         p.drawLine(QPointF(x(SINGLE_PCT), y0), QPointF(x(SINGLE_PCT), y0 + rh))
-        # 점수: 한 점 규칙의 두 번째 조건 (깊은 강성이 이 시트의 보통 점보다 얼마나 낮은가)
-        sc = self.score
-        p.setFont(QFont(self.font().family(), 9))
-        p.setPen(QColor(c['void'] if math.isfinite(sc) and sc >= SINGLE_Z else c['muted']))
-        txt = (f'이 점 점수 {sc:.1f}' if math.isfinite(sc) else '이 점 점수 -') + \
-            f' (한 점 기공 기준 {SINGLE_Z:g} 이상) · 점수 = 깊은 곳(6~15 mm) 단단함이 이 시트의 ' \
-            '보통 점보다 얼마나 낮은지 (0 = 보통, 클수록 무름)'
-        p.drawText(QRectF(10, yb + 15, w - 20, 40), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap,
-                   txt)
+        self._draw_deep(p, yb + 20, w)
         p.end()
+
+    def _draw_deep(self, p, y, w):
+        """한 점 규칙의 두 번째 조건: 깊은 곳(6 → 14 mm)에서 힘이 오른 양, 보통 점과 이 점."""
+        c, d = self.c, self.deep
+        f = self.font().family()
+        p.setFont(QFont(f, 10, QFont.Bold))
+        p.setPen(QColor(c['text']))
+        p.drawText(QRectF(10, y, w - 20, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   '깊은 곳 확인 · 6 → 14 mm 누르는 동안 힘이 오른 양 (한 점 규칙용)')
+        p.setFont(QFont(f, 9))
+        if not d:
+            p.setPen(QColor(c['muted']))
+            p.drawText(QRectF(10, y + 20, w - 20, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                       '14 mm까지 누른 점이 묶음에 3개 이상 모이면 나와요')
+            return
+        sc = d['times']
+        bad = math.isfinite(sc) and sc >= SINGLE_Z
+        left, right = 104, 120
+        pw = max(10, w - left - right)
+        top = max(d['ref'], d['me'], 0.1)
+        for k, (name, v, col) in enumerate((('보통 점 (중앙값)', d['ref'], c['ref']),
+                                            ('이 점', d['me'], c['void'] if bad else c['cur']))):
+            yy = y + 22 + k * 20
+            p.fillRect(QRectF(left, yy + 3, pw * max(v, 0) / top, 14), QColor(col))
+            p.setPen(QColor(c['text'] if k else c['muted']))
+            p.drawText(QRectF(4, yy, left - 8, 20), Qt.AlignRight | Qt.AlignVCenter, name)
+            more = f'{abs(d["less"]):.0f} % ' + ('덜 오름' if d['less'] >= 0 else '더 오름')
+            txt = f'{v:.1f} N' + (f'  ({more})' if k else '')
+            p.drawText(QRectF(left + pw * max(v, 0) / top + 4, yy, right + 40, 20),
+                       Qt.AlignLeft | Qt.AlignVCenter, txt)
+        p.setPen(QColor(c['void'] if bad else c['muted']))
+        times = f'{sc:.1f}배' if math.isfinite(sc) else '-'
+        p.drawText(QRectF(10, y + 64, w - 20, 30), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap,
+                   f'보통 점들끼리도 ±{d["spread"]:.0f} % 정도는 달라요 → 이 점의 차이는 그 약 '
+                   f'{times} (한 점 기공 기준 {SINGLE_Z:g}배)')
