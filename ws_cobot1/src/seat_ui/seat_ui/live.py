@@ -43,6 +43,7 @@ class LivePress:
     def reset(self):
         """새 점: 최대 힘 · 깊이를 지우고 다음 누름을 기다립니다."""
         self.max_force = self.depth = math.nan
+        self.trace = []             # 12-18: 이번 누름의 [(접촉 뒤 깊이, 힘)] (깊이-힘 그래프)
         self._prev = None
         self._wait(None)
 
@@ -83,14 +84,17 @@ class LivePress:
                 return
             self._contact, self._bottom = self._run[0], z
             self.max_force = f                      # 새 접촉: 이 누름부터 다시 셈
+            self.trace = []
         self.max_force = max(self.max_force, f)
         self._bottom = min(self._bottom, z)
         self.depth = self._contact - self._bottom
+        self.trace.append((self._contact - z, f))
 
     def snapshot(self):
         """화면에 넘길 값. pressed = 접촉해서 값이 있음, contact = 지금 누르는 중."""
         return {'force': self.force, 'max_force': self.max_force, 'depth': self.depth,
-                'pressed': math.isfinite(self.max_force), 'contact': self._contact is not None}
+                'pressed': math.isfinite(self.max_force), 'contact': self._contact is not None,
+                'trace': list(self.trace)}
 
 
 class LiveFeed:
@@ -126,8 +130,11 @@ class LiveFeed:
             self.emit(self.press.snapshot())
 
     def new_point(self):
+        """끝난 점의 깊이-힘 곡선 [(깊이, 힘)]을 돌려주고 다음 점을 셉니다."""
+        trace = self.press.trace
         self.press.reset()
         self._t = -math.inf                         # 다음 프레임에 바로 넘김
+        return trace
 
 
 def meter(frac, color, n=10):

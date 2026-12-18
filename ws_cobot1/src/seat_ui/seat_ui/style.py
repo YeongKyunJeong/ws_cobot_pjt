@@ -62,6 +62,16 @@ QPushButton#estop:pressed {{ background:#991B1B; }}
 QLineEdit {{ background:{PANEL2}; border:1px solid {LINE}; border-radius:8px; padding:10px 12px;
             font-size:18px; }}
 QLineEdit:focus {{ border-color:{BLUE}; }}
+QComboBox {{ background:{PANEL2}; border:1px solid {LINE}; border-radius:8px;
+            padding:6px 36px 6px 14px; font-size:17px; font-weight:bold; color:{TEXT}; }}
+QComboBox:hover, QComboBox:focus {{ border-color:{BLUE}; }}
+QComboBox:disabled {{ color:#7F97BD; background:#E6EDF6; border-color:#D3DFEE; }}
+QComboBox::drop-down {{ subcontrol-origin:padding; subcontrol-position:center right;
+    width:30px; border:none; border-left:1px solid {LINE}; }}
+QComboBox::down-arrow {{ image:none; width:0; height:0; }}
+QComboBox QAbstractItemView {{ background:{PANEL}; border:1px solid {BLUE}; border-radius:6px;
+    selection-background-color:{BLUE}; selection-color:white; font-size:17px; padding:4px;
+    outline:0; }}
 QLineEdit#num {{ padding:4px 8px; font-size:16px; border-radius:6px; }}
 QLineEdit#num:disabled {{ color:#7F97BD; background:#E6EDF6; border-color:#D3DFEE; }}
 QPlainTextEdit {{ background:#F8FBFF; border:1px solid {LINE}; border-radius:8px;

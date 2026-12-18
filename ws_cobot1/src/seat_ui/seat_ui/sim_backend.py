@@ -208,6 +208,13 @@ class SimBackend(QObject):
         self._emit()
         return True, '홈 이동 후 READY'
 
+    def set_run_slots(self, slots):
+        """데모: 고른 칸 중 가장 작은 칸부터 가장 큰 칸까지 (2칸이라 건너뛰기는 1번 빼기뿐)."""
+        if self.sheet is None:
+            self.slot = min(slots) - 1
+            self.SLOTS = max(slots)
+        return True, '투입대 ' + ', '.join(f'{k}번' for k in slots) + ' 칸으로 작업'
+
     def emergency_stop(self):
         self.homing = 0.0                    # 홈 이동 중이었으면 그 자리에서 멈춤 (ESTOP 유지)
         if self.st != ESTOP:

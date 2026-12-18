@@ -33,6 +33,7 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from seat_interfaces.action import Home, Inspect, Load, Unload
@@ -156,6 +157,12 @@ class TaskManager(Node):
                          ('emergency_stop', self._on_estop)):
             self.create_service(Trigger, '/cell/' + name, fn, callback_group=cb)
         self.create_service(SetSpeed, '/cell/set_speed', self._on_set_speed, callback_group=cb)
+        # 12-18: the HMI picks which feeder slots this run uses (e.g. [2]: skip 1)
+        # by setting run_slots before 작업 시작. max_slots = pick offsets taught.
+        self.max_slots = p('max_slots', 2).value
+        self.run_slots = list(range(1, self.slot_count + 1))
+        p('run_slots', self.run_slots)
+        self.add_on_set_parameters_callback(self._on_params)
 
         self.create_timer(0.2, self._publish_state, callback_group=cb)
         self._worker = threading.Thread(target=self._worker_loop, daemon=True)
@@ -470,6 +477,34 @@ class TaskManager(Node):
             finally:
                 self._worker_idle.set()
 
+    def _on_params(self, params):
+        with self._lock:
+            busy = self._slot > 1 or self._sheet is not None
+        for prm in params:
+            if prm.name == 'run_slots':
+                v = sorted(set(int(k) for k in prm.value or []))
+                if not v or v[0] < 1 or v[-1] > self.max_slots:
+                    return SetParametersResult(
+                        successful=False, reason=f'투입대 칸은 1~{self.max_slots}번에서 1개 이상')
+                if busy:
+                    return SetParametersResult(successful=False,
+                                               reason='작업 중에는 칸을 바꿀 수 없음')
+                self.run_slots = v
+                self.slot_count = v[-1]
+                self.get_logger().info(f'이번 작업 투입대 칸: {v}')
+            elif prm.name == 'slot_count':
+                n = prm.value
+                if type(n) is not int or not 1 <= n <= self.max_slots:
+                    return SetParametersResult(
+                        successful=False, reason=f'시트 수는 1~{self.max_slots}장')
+                if busy:
+                    return SetParametersResult(successful=False,
+                                               reason='작업 중에는 시트 수를 바꿀 수 없음')
+                self.slot_count = n
+                self.run_slots = list(range(1, n + 1))
+                self.get_logger().info(f'이번 작업 시트 수: {n}장')
+        return SetParametersResult(successful=True)
+
     def _run_cell(self):
         if self._home_first:
             # Load starts only from home: /motion/home lifts and goes home if the
@@ -480,7 +515,12 @@ class TaskManager(Node):
             except StepFailed as e:
                 raise CellError('EX-11', f'시작 전 홈 이동 실패: {e}')
             self._home_first = False
-        while self._slot <= self.slot_count:
+        while True:
+            todo = [k for k in self.run_slots if k >= self._slot]
+            if not todo:
+                break
+            if self._sheet is None:
+                self._slot = todo[0]                  # skip the slots not picked
             self._check()
             if self._sheet is None:
                 with self._lock:

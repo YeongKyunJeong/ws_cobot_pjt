@@ -5,7 +5,7 @@ import math
 from PyQt5.QtCore import pyqtSignal, QElapsedTimer, QPointF, QRectF, Qt, QTimer
 from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
 from PyQt5.QtWidgets import (
-    QFrame, QGridLayout, QLabel, QSizePolicy, QSlider, QVBoxLayout, QWidget,
+    QComboBox, QFrame, QGridLayout, QLabel, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
 from .constants import (
@@ -497,3 +497,18 @@ class JointSlider(QSlider):
 
     def wheelEvent(self, e):
         e.ignore()
+
+
+class ArrowCombo(QComboBox):
+    """QComboBox + 오른쪽 칸에 직접 그린 ▼ (스타일시트로는 화살표 그림이 없어서). 12-18."""
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor('#1D4ED8' if self.isEnabled() else '#9FB6DA'))
+        cx, cy = self.width() - 15, self.height() / 2 + 1
+        p.drawPolygon(QPolygonF([QPointF(cx - 6, cy - 3), QPointF(cx + 6, cy - 3),
+                                 QPointF(cx, cy + 4)]))
+        p.end()

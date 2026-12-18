@@ -153,15 +153,28 @@ RG2_L1, RG2_L3 = 0.108505, 0.055
 RG2_THETA1, RG2_THETA3, RG2_DY = 1.41371, 0.76794, -0.0144
 
 
-def grip_width_mm(q):
-    """/onrobot_joint_states의 손가락 관절각(rad) → 그리퍼 폭(mm)."""
+# 12-18: the joint formula reads 11.0 mm fully closed (command 0) and 110.2 mm
+# at the 96 mm open command (12-18 12:21 run bag). Map those two to 0 and 96 so the
+# shown width is the commanded width.
+GRIP_RAW_CLOSED, GRIP_RAW_OPEN, GRIP_CMD_OPEN = 11.0, 110.2, 96.0
+
+
+def _grip_raw_mm(q):
     return 2000.0 * (RG2_L3 * math.cos(q + RG2_THETA3) + RG2_DY
                      + RG2_L1 * math.cos(RG2_THETA1))
 
 
+def grip_width_mm(q):
+    """/onrobot_joint_states의 손가락 관절각(rad) → 그리퍼 폭(mm, 닫힘 0)."""
+    raw = _grip_raw_mm(q)
+    return max(0.0, (raw - GRIP_RAW_CLOSED) * GRIP_CMD_OPEN
+               / (GRIP_RAW_OPEN - GRIP_RAW_CLOSED))
+
+
 def grip_joint(width_mm):
-    """그리퍼 폭(mm) → 손가락 관절각(rad). 데모 백엔드용 역변환."""
-    c = (width_mm / 2000.0 - RG2_DY - RG2_L1 * math.cos(RG2_THETA1)) / RG2_L3
+    """그리퍼 폭(mm, 닫힘 0) → 손가락 관절각(rad). 데모 백엔드용 역변환."""
+    raw = GRIP_RAW_CLOSED + width_mm * (GRIP_RAW_OPEN - GRIP_RAW_CLOSED) / GRIP_CMD_OPEN
+    c = (raw / 2000.0 - RG2_DY - RG2_L1 * math.cos(RG2_THETA1)) / RG2_L3
     return math.acos(max(-1.0, min(1.0, c))) - RG2_THETA3
 
 
@@ -173,4 +186,4 @@ MANUAL_SPEEDS = [('느리게', 10.0), ('보통', 30.0)]     # 관절 속도 °/s
 MANUAL_BIG_DEG = 30.0       # 이보다 크게 움직이면 한 번 더 묻습니다
 MANUAL_STEP_DEG = 1.0       # − / + 버튼 한 번
 GRIP_MAX_MM = 110.0         # RG2 최대 폭 (seat_motion/gripper.py MAX_WIDTH_MM)
-GRIP_OPEN_MM, GRIP_CLOSE_MM = GRIP_MAX_MM, 0.0
+GRIP_OPEN_MM, GRIP_CLOSE_MM = 96.0, 0.0    # 12-18: 수동 슬라이더 · 열기 최대 96 mm (셀이 쓰는 최대)

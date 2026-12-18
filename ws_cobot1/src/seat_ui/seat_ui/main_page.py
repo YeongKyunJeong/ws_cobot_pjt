@@ -37,8 +37,12 @@ from .grid import heat_values, MIN_GROUP, stiffness_pct, void_cells
 from .guide import guide
 from .judge_help import method_html, point_reasons, reason_html, sheet_html
 from .live import DEPTH_MM, FORCE_BAR_N, meter
+from .press_chart import (
+    curve_pct, NEIGHBOURS, PairChart, PressChart, resample, sheet_pcts,
+)
 from .widgets import (
-    CELL_AT, dot_icon, GradeTile, JointSlider, label, Lamp, panel, ResultView, SheetCanvas,
+    ArrowCombo, CELL_AT, dot_icon, GradeTile, JointSlider, label, Lamp, panel, ResultView,
+    SheetCanvas,
     StageBar, StepBar,
 )
 
@@ -88,6 +92,22 @@ LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
 POINT_COLUMNS = ['번호', '행-열', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
 
 
+def slot_choices(n):
+    """투입대 칸 고르기: 전체부터, 그다음 칸이 많은 것부터 (n=2: [1,2], [1], [2])."""
+    from itertools import combinations
+    out = []
+    for k in range(n, 0, -1):
+        out += [list(c) for c in combinations(range(1, n + 1), k)]
+    return out
+
+
+def slot_name(slots, n):
+    names = '·'.join(str(k) for k in slots)
+    if len(slots) == n:
+        return f'전체 ({names}번 칸)'
+    return f'{names}번 칸만'
+
+
 class MainPage(QWidget):
 
     logout = pyqtSignal()
@@ -98,6 +118,7 @@ class MainPage(QWidget):
         self.web_state = web_state            # 작업자용 웹 화면에 내보낼 값 (없으면 안 내보냄)
         params = getattr(backend, 'params', None) or {}
         self.slot_count = max(1, int(params.get('slot_count', getattr(backend, 'SLOTS', 2))))
+        self.max_slots = self.slot_count      # 12-18: 작업 시작 옆에서 1~max_slots장 고름
         self.user = 'admin'
         self.cell = backend.snapshot()
         self.prev_counts = self._counts(self.cell)
@@ -213,14 +234,30 @@ class MainPage(QWidget):
         lay.setContentsMargins(16, 12, 16, 12)
         lay.setSpacing(10)
 
+        # 12-18: 예전 진행 글 줄 자리에 이번 작업 투입대 칸 고르기 (콤보박스).
+        # 고른 칸만 번호 순서대로 (전체 / 1번만 / 2번만 ...). 대기 상태에서만 바뀌고,
+        # 작업 시작 때 task_manager run_slots로 보냅니다. 진행 글은 위 단계 막대에 있음.
         strip = panel()
         s = QHBoxLayout(strip)
         s.setContentsMargins(14, 8, 14, 8)
-        self.item_text = label('', 16, MUTED)
+        s.setSpacing(12)
+        s.addWidget(label('이번 작업 투입대', 16, MUTED))
+        self.slots_box = ArrowCombo()
+        self.slot_choices = slot_choices(self.max_slots)
+        for slots in self.slot_choices:
+            self.slots_box.addItem(slot_name(slots, self.max_slots))
+        self.slots_box.setMinimumWidth(240)
+        self.slots_box.setToolTip('이번 작업에 투입대에서 가져올 칸 (대기 상태에서만 바뀜)')
+        self.slots_box.currentIndexChanged.connect(self._slots_changed)
+        s.addWidget(self.slots_box)
+        self.slots_label = label('', 16, TEXT, True)
+        s.addWidget(self.slots_label)
+        self.item_text = label('', 16, MUTED)       # (예전 진행 글: 이제 안 보임)
+        self.item_text.hide()
         self.detail_text = label('', 17, TEXT, True)
-        self.detail_text.setWordWrap(True)
-        s.addWidget(self.item_text)
+        self.detail_text.setWordWrap(True)          # 연결이 끊겼을 때만 경고를 띄움
         s.addWidget(self.detail_text, 1)
+        self._slots_changed()
         lay.addWidget(strip)
 
         row = QHBoxLayout()
@@ -340,11 +377,18 @@ class MainPage(QWidget):
         dl.setContentsMargins(0, 0, 0, 0)
         dl.setSpacing(10)
         dl.addWidget(side_scroll, 4)
-        # 그래프 자리: 판정 지표는 알고리즘팀이 정하는 대로 넣을 예정이라 지금은 비워 둡니다
-        self.graph_slot = label('그래프 자리\n(판정 지표가 정해지면 추가)', 15, MUTED)
-        self.graph_slot.setAlignment(Qt.AlignCenter)
-        self.graph_slot.setStyleSheet(f'color:{MUTED};font-size:15px;background:{PANEL};'
-                                      f'border:2px dashed {LINE};border-radius:10px;')
+        # 12-18: 판정(곡선 기준)과 맞춘 그래프 2개 (press_chart.py): 위 = 기준 비교
+        # (현재 점 탭은 실시간), 아래 = 이웃과 짝 평균 vs 20 % 기공 선
+        colors = {'panel': PANEL, 'line': PANEL2, 'text': TEXT, 'muted': MUTED, 'cur': BLUE,
+                  'ref': '#8A97AD', 'void': RED, 'band': '#EEF4FD', 'soft': '#FCA5A5',
+                  'stiff': '#BBF7D0', 'ok': GREEN}
+        self.chart, self.pair_chart = PressChart(colors), PairChart(colors)
+        self.graph_slot = QWidget()
+        gl = QVBoxLayout(self.graph_slot)
+        gl.setContentsMargins(0, 0, 0, 0)
+        gl.setSpacing(6)
+        gl.addWidget(self.chart, 3)
+        gl.addWidget(self.pair_chart, 2)
         dl.addWidget(self.graph_slot, 5)
         self.side_stack.addWidget(detail_page)
         self.side_stack.addWidget(self._manual_page())
@@ -811,9 +855,23 @@ class MainPage(QWidget):
         self.feedback.setStyleSheet(f'color:{BAR_ERR if bad else BAR_MUTED};font-size:14px;')
 
     def _start(self):
+        if self.cell['state'] == READY and hasattr(self.backend, 'set_run_slots'):
+            picked = self._picked_slots()
+            if not picked:
+                self._say('투입대 칸을 하나 이상 고르세요')
+                return
+            # 이어서 하는 시트가 있으면 task_manager가 거절함: 그때는 기존 칸 그대로 시작
+            if self._call('투입대 칸', lambda: self.backend.set_run_slots(picked), fail=WARN):
+                self.slot_count = len(picked)
         if not self.run_open and self.cell['state'] == READY:
             self._new_run()
         self._call('작업 시작', self.backend.start)
+
+    def _picked_slots(self):
+        return list(self.slot_choices[max(0, self.slots_box.currentIndex())])
+
+    def _slots_changed(self, *_):
+        self.slots_label.setText(f'· 시트 {len(self._picked_slots())}장')
 
     def _pause_or_resume(self):
         if self.cell['state'] == PAUSED:
@@ -1750,6 +1808,7 @@ class MainPage(QWidget):
         st, ok = self.cell['state'], self.link_ok
         armed = self.manual_armed             # 수동 조작 중에는 셀이 로봇을 움직이지 않게
         self.start_btn.setEnabled(ok and st == READY and not armed)
+        self.slots_box.setEnabled(st == READY)     # 투입대 칸은 대기 상태에서만
         homing = self.resetting
         stuck = st == PAUSED and (armed or self.manual_dirty)   # 수동 조작 중 · 뒤에는 재개 안 함
         self.pause_btn.setEnabled(ok and st in (RUNNING, PAUSED) and not homing and not stuck)
@@ -1807,8 +1866,7 @@ class MainPage(QWidget):
         else:
             self.item_text.setText('')
         if self.link_ok:
-            self.detail_text.setText(s['detail'])
-            self.detail_text.setStyleSheet(f'color:{TEXT};font-size:17px;font-weight:bold;')
+            self.detail_text.setText('')
         else:
             self.detail_text.setText('로봇과 연결이 끊겼습니다. 화면 비상정지가 전달되지 않을 수 있으니 '
                                      '컨트롤러의 비상정지 버튼을 사용하세요.')
@@ -1914,6 +1972,76 @@ class MainPage(QWidget):
             self._fit_side(''.join(self._now_rows()))
         elif self.side_tab == TAB_DETAIL:
             self._fit_side(''.join(self._detail_rows()))
+        if self.side_tab in (TAB_NOW, TAB_DETAIL):
+            self._refresh_chart()
+
+    @staticmethod
+    def _curve(e):
+        """점의 깊이-힘 곡선 (resample, 한 번만 셈). 없으면 None."""
+        if e is None or not e.get('trace'):
+            return None
+        if '_curve' not in e:
+            e['_curve'] = resample(e['trace'])
+        return e['_curve']
+
+    def _sheet_pcts(self, rec):
+        """이 시트 점들의 곡선 % (점이 늘 때만 다시 셈)."""
+        n = len(rec['points'])
+        if rec.get('_pcts', (None,))[0] != n:
+            curves = {k: self._curve(e) for k, e in rec['points'].items()}
+            rec['_pcts'] = (n, sheet_pcts(curves, is_edge))
+        return rec['_pcts'][1]
+
+    def _refresh_chart(self):
+        """그래프 2개: 현재 점 탭은 지금 누르는 점(실시간), 점 상세는 고른 칸."""
+        live = None
+        if self.side_tab == TAB_NOW:
+            rec = self.records.get(self.live_item)
+            cell = self._pressing(rec)
+            lv = self._live_now()
+            if cell is not None:
+                title = f'지금 누르는 점 {DENSE_ORDER[cell] + 1}번 · 실시간'
+                live = resample(lv['trace']) if lv and lv.get('trace') else None
+                cur = live
+                note = '' if cur else '접촉하면 곡선이 그려져요'
+            else:
+                m = self.current_msg
+                cell = m['cell'] if m and rec and m['item_id'] == rec['item'] else None
+                title = f"방금 잰 점 {m['number']}번" if cell is not None else '기준 비교'
+                cur = self._curve(rec['points'].get(cell)) if cell is not None else None
+                note = '' if cell is not None else '측정(4단계)에서 실시간으로 그려져요'
+        else:
+            rec = self.records.get(self.view_item)
+            cell = self.canvas.selected
+            e = rec['points'].get(cell) if rec and cell is not None else None
+            cur = self._curve(e)
+            if cell is None:
+                title, note = '기준 비교', '시트에서 칸을 누르면 그 점을 기준과 견줘요'
+            else:
+                title = f'{DENSE_ORDER[cell] + 1}번 점 ({cell[0] + 1}행 {cell[1] + 1}열)'
+                note = '' if e else '아직 안 잰 점이에요'
+        group, pcts, pct = [], {}, math.nan
+        if rec and cell is not None:
+            group = [self._curve(e) for k, e in rec['points'].items()
+                     if k != cell and is_edge(k) == is_edge(cell)]
+            group = [g for g in group if g]
+            pcts = self._sheet_pcts(rec)
+            if live:
+                pct = curve_pct(live, group + [live])
+            else:
+                pct = pcts.get(cell, math.nan)
+        self.chart.set_data(title, cur, group, note, pct)
+        rows = []
+        if cell is not None and math.isfinite(pct):
+            rows.append(('이 점 혼자', pct))
+            pairs = []
+            for dr, dc in NEIGHBOURS:
+                k = (cell[0] + dr, cell[1] + dc)
+                v = pcts.get(k, math.nan)
+                if math.isfinite(v):
+                    pairs.append((f'+ {DENSE_ORDER[k] + 1}번 평균', (pct + v) / 2))
+            rows += sorted(pairs, key=lambda r: -r[1])
+        self.pair_chart.set_data('② 기공 판정 · 붙은 이웃과 함께 무른가', rows)
 
     def _sheet_head(self, rec):
         now = rec['item'] == self.live_item and not rec['done']

@@ -140,7 +140,7 @@ def test_gripper_buttons(qt):
     p.arm_btn.click()
     p.grip_open_btn.click()
     p.grip_close_btn.click()
-    assert calls == [('grip', 110.0), ('grip', 0.0)]
+    assert calls == [('grip', 96.0), ('grip', 0.0)]
     state(p, ERROR, 4)
     p.arm_btn.click()
     p._confirm = lambda title, text: False                     # 오류 중 열기: 떨어뜨릴 수 있어 물음
@@ -261,9 +261,9 @@ def test_gripper_slider(qt):
     asked = []
     p._confirm = lambda title, text: asked.append(text) or False
     p.grip_slider.setSliderDown(True)
-    p.grip_slider.setValue(1000)                               # 일시정지 중 여는 쪽: 묻고 아니요
+    p.grip_slider.setValue(960)                                # 일시정지 중 여는 쪽: 묻고 아니요
     p.grip_slider.setSliderDown(False)
-    assert asked and '100 mm로 열까요' in asked[0] and len(calls) == 2
+    assert asked and '96 mm로 열까요' in asked[0] and len(calls) == 2
     assert p.grip_slider.value() == 850                        # 지금 폭으로 되돌아감
     p.grip_ctrls[0].click()                                    # 닫는 쪽은 묻지 않음 (다시 켜면 지금 폭 85에서)
     assert calls[-1] == ('grip', pytest.approx(80.0)) and len(asked) == 1
@@ -303,4 +303,21 @@ def test_typed_values_move_on_enter_only(qt):
     assert calls[-1] == ('grip', 42.0) and p.grip_entry.text() == ''
     QTest.keyClicks(p.grip_entry, '120')
     QTest.keyClick(p.grip_entry, Qt.Key_Return)
-    assert calls[-1] == ('grip', 42.0) and '0 ~ 110 mm' in p.feedback.text()
+    assert calls[-1] == ('grip', 42.0) and '0 ~ 96 mm' in p.feedback.text()
+
+
+def test_feeder_slot_combo_picks_all_or_one(qt):
+    """12-18: the strip's combo box: 전체 / 1번만 / 2번만, sent as run_slots on start."""
+    from seat_ui.main_page import slot_choices, slot_name
+    assert slot_choices(2) == [[1, 2], [1], [2]]
+    assert [slot_name(c, 2) for c in slot_choices(2)] == ['전체 (1·2번 칸)', '1번 칸만', '2번 칸만']
+    assert len(slot_choices(3)) == 7
+    p = manual_page([])
+    sent = []
+    p.backend.set_run_slots = lambda slots: sent.append(list(slots)) or (True, 'ok')
+    p.backend.start = lambda: (True, 'ok')
+    assert p._picked_slots() == [1, 2] and '2장' in p.slots_label.text()
+    p.slots_box.setCurrentIndex(2)
+    assert p.slots_box.currentText() == '2번 칸만' and '1장' in p.slots_label.text()
+    p._start()
+    assert sent == [[2]]

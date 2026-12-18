@@ -79,3 +79,24 @@ def test_missing_calibration_keeps_ready_without_home():
     assert not reply.success and '보정 필요' in reply.message
     assert c._state == CellState.READY and not c._home_first
     c._wake.set.assert_not_called()
+
+
+def test_run_only_the_picked_feeder_slots():
+    """12-18: run_slots [2] skips slot 1; the slot resets to 1 at the end."""
+    from types import SimpleNamespace
+    c = cell()
+    c.run_slots, c._sheet, c.next_item_id = [2], None, 7
+    done = []
+
+    def run_sheet(s):
+        done.append(s.slot)
+        s.phase = 'done'
+    c._run_sheet.side_effect = run_sheet
+    import seat_task.task_manager as tm
+    real = tm.Sheet
+    tm.Sheet = lambda item, slot: SimpleNamespace(item_id=item, slot=slot, phase='load')
+    try:
+        TaskManager._run_cell(c)
+    finally:
+        tm.Sheet = real
+    assert done == [2] and c._slot == 1 and c.next_item_id == 8

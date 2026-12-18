@@ -10,6 +10,7 @@
   <depend>rclpy</depend>
   <depend>seat_interfaces</depend>
   <depend>std_srvs</depend>
+  <depend>rcl_interfaces</depend>
   <depend>action_msgs</depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>seat_motion</exec_depend>

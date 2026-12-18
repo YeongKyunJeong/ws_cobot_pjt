@@ -105,7 +105,7 @@ class RosBackend(QObject):
             'move_stop_service': '/dsr01/dsr_controller2/motion/move_stop',
             'gripper_service': '/onrobot/sendCommand',
             'gripper_virtual': False,       # 가상 그리퍼 노드면 True (command = 손가락 관절각 rad)
-            'slot_count': 2,                # 투입대 칸 수 = 웹 대기열 칸 수 (task_manager와 같게)
+            'slot_count': 2,                # 투입대 칸 수 = 고를 수 있는 최대 시트 수 (task_manager max_slots)
             'web_port': 8080,               # 작업자용 웹 화면 포트 (0이면 끔)
         }
         self.params = {k: n.declare_parameter(k, v).value for k, v in p.items()}
@@ -195,6 +195,33 @@ class RosBackend(QObject):
                 # task_manager는 그 시트를 같은 item_id로 1단계부터 다시 검사합니다
                 self.sheet_cleared.emit(before['item_id'])
         return ok, message
+
+    def set_run_slots(self, slots):
+        """12-18: 이번 작업 투입대 칸 (task_manager run_slots 파라미터, 시작 전에만)."""
+        from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+        from rcl_interfaces.srv import SetParameters
+        if getattr(self, 'param_client', None) is None:
+            self.param_client = self.node.create_client(SetParameters,
+                                                        '/task_manager/set_parameters')
+        req = SetParameters.Request(parameters=[Parameter(
+            name='run_slots', value=ParameterValue(
+                type=ParameterType.PARAMETER_INTEGER_ARRAY,
+                integer_array_value=[int(k) for k in slots]))])
+        if (not self.param_client.service_is_ready()
+                and not self.param_client.wait_for_service(timeout_sec=0.5)):
+            return False, '투입대 칸: task_manager 응답 없음'
+        future = self.param_client.call_async(req)
+        deadline = time.monotonic() + float(self.params['service_timeout_s'])
+        while not future.done():
+            if time.monotonic() > deadline:
+                return False, '투입대 칸: 응답 시간 초과'
+            app = QApplication.instance()
+            if app is not None:
+                app.processEvents()
+            time.sleep(0.01)
+        res = future.result().results[0]
+        names = ', '.join(f'{k}번' for k in slots)
+        return bool(res.successful), res.reason or f'투입대 {names} 칸으로 작업'
 
     def emergency_stop(self):
         ok, message = self._trigger('emergency_stop')
@@ -292,7 +319,8 @@ class RosBackend(QObject):
     def _on_point(self, m):
         d = self.conv.point(m)
         if d['kind'] == CHECK9:
-            self.live.new_point()           # 이 점은 끝남: 다음 점을 셈 (같은 스레드라 순서 그대로)
+            # 이 점은 끝남: 다음 점을 셈 (같은 스레드라 순서 그대로). 곡선은 점 상세 그래프용
+            d['trace'] = self.live.new_point()
         self.point.emit(d)
 
     def _on_probe(self, m):
