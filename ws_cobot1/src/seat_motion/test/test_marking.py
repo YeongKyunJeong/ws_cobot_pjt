@@ -257,7 +257,10 @@ def test_turns_only_in_the_air_and_holder_moves_are_vertical():
         if any(abs(p - q) > 0.05 for p, q in zip(a[3:], b[3:])):     # angle changes
             assert a[2] >= SAFE_Z - 0.1 and b[2] >= SAFE_Z - 0.1
         if math.dist(b[:3], PEN) < 1 or math.dist(a[:3], PEN) < 1:   # into / out of the holder
-            assert math.dist(a[:2], b[:2]) < 0.1
+            lean = math.tan(math.radians(REAL['pen_cap_tilt_deg']))    # along the cap's tilt
+            assert abs(b[1] - a[1]) < 0.1
+            dx = b[0] - a[0]                 # straight down, or along the cap's tilt
+            assert abs(dx) < 0.1 or abs(dx - (b[2] - a[2]) * lean) < 0.1
         if math.dist(a[:2], b[:2]) > 30:                             # long moves only up high
             assert a[2] >= SAFE_Z - 0.1 and b[2] >= SAFE_Z - 0.1
 

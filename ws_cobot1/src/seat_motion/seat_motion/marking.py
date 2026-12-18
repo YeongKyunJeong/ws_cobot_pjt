@@ -196,9 +196,20 @@ SETTINGS = {
     # pen_press_n under force control until pen_press_to_mm above the pick height
     # (no deeper: a pen jammed in the cap does not come out) or pen_press_s, then it
     # must be within pen_seated_mm of the pick height, else fail with the pen held.
-    'pen_press_n': 12.0,            # most push from the compliance spring (N)
-    'pen_press_below_mm': 2.0,      # aim this far below the pick height (seated: ~2 N)
-    'pen_press_s': 2.5,
+    # 12-18 15:21: all 3 returns went in (first stop +6.5..+10) but the press
+    # stalled at +4.9..+5.1 every time: k 1 N/mm aimed 2 mm below = only ~7 N left
+    # there. Now a stiffer Z spring (pen_press_stiffness) re-aimed every 0.2 s to
+    # pen_press_n below the pen: a steady ~pen_press_n push down to the pick height,
+    # never aimed deeper than pen_press_below_mm (seated: k * 2 = 6 N, no jam).
+    'pen_press_n': 20.0,            # steady push while it sinks (N)
+    'pen_press_below_mm': 2.0,      # never aim deeper than this below the pick height
+    'pen_press_s': 4.0,             # give up pushing after this long
+    # Z 3 N/mm to push; soft XY / tilt so the pen lines up with the cap by itself
+    'pen_press_stiffness': [1000, 1000, 3000, 100, 100, 100],
+    # 12-18: the pen in the cap leans 5-10 deg counter-clockwise about base +Y (user):
+    # its axis goes down toward -x. Press (and pull out at the pick) along that axis:
+    # x moves tan(tilt) per mm of z. Negative = the other way; 0 = straight down.
+    'pen_cap_tilt_deg': 7.0,
     'pen_seated_mm': 3.0,
     # 12-18 13:59: a press that leaves the pen above this is on the rim, not in the
     # hole: spiral search instead of failing (in the hole the press goes below it).
@@ -549,7 +560,9 @@ class Marking:
         self.holding_pen = True
         if self.s.get('pen_pull_mm'):         # slowly out of the cap first (a snug pen)
             out = self._now()
-            out[2] += self.s['pen_pull_mm']
+            out[2] += self.s['pen_pull_mm']             # up the cap's axis (tilt in x)
+            lean = math.tan(math.radians(self.s.get('pen_cap_tilt_deg', 0.0)))
+            out[0] += self.s['pen_pull_mm'] * lean
             self._move(out, 'probe')
         self._move_z(self.s['safe_z'])        # straight up with the pen
 
@@ -676,38 +689,54 @@ class Marking:
 
     def _press_in(self, p, info, fail=True):
         """
-        Push the pen into the cap under the insert compliance; return dz (StepError if out).
+        Push the pen into the cap under compliance; return dz (StepError if out).
 
-        12-18 14:19: set_desired_force never pushed down here (each press ended
-        exactly the 1.5 mm lift higher: +6.2 -> +8.2), so no force control: aim the
-        compliant move below the pen. The spring pushes k * (z - target) N, at most
-        pen_press_n now and pen_press_below_mm * k once seated (no jam).
+        No force control (12-18 14:19: set_desired_force never pushed down here).
+        The Z spring is pen_press_stiffness; the target is re-aimed every 0.2 s
+        pen_press_n / k below the pen (a steady push) but never deeper than
+        pen_press_below_mm under the pick height, and it follows the cap's tilt
+        (pen_cap_tilt_deg) in x. It ends when the pen stops sinking.
         """
         s, dr = self.s, self.dr
         if not s.get('pen_press_n'):
             return self._now()[2] - p[2]
         from DR_common2 import posx
         before = self._now()[2]
-        k = s['pen_insert_stiffness'][2] / 1000.0          # N/mm
-        target = list(self._now())
-        target[2] = max(p[2] - s['pen_press_below_mm'], before - s['pen_press_n'] / k)
+        stx = s.get('pen_press_stiffness') or s['pen_insert_stiffness']
+        if hasattr(dr, 'set_stiffnessx'):
+            self._call(dr.set_stiffnessx(list(stx), time=0.0), 'set_stiffnessx')
+        else:
+            stx = s['pen_insert_stiffness']
+        k = stx[2] / 1000.0                                # N/mm
+        lean = math.tan(math.radians(s.get('pen_cap_tilt_deg', 0.0)))
+        floor = p[2] - s['pen_press_below_mm']
         vel, acc = self._va('probe')
-        self._call(dr.amovel(posx(target), vel=vel, acc=acc), 'amovel')
-        self._wait()
-        t0, last = time.monotonic(), self._now()[2]
-        while time.monotonic() - t0 < s['pen_press_s']:           # until it stops sinking
-            kind = self._should_stop()
-            if kind:
-                self._halt(kind)
-                raise Stopped(kind)
-            time.sleep(0.2)
-            z = self._now()[2]
-            if abs(z - last) < 0.05:
-                break
-            last = z
+        t0, last, still = time.monotonic(), before, 0
+        try:
+            while time.monotonic() - t0 < s['pen_press_s']:
+                kind = self._should_stop()
+                if kind:
+                    self._halt(kind)
+                    raise Stopped(kind)
+                now = list(self._now())
+                target = list(now)
+                target[2] = max(floor, now[2] - s['pen_press_n'] / k)
+                target[0] -= (now[2] - target[2]) * lean   # down the cap's axis
+                self._call(dr.amovel(posx(target), vel=vel, acc=acc), 'amovel')
+                time.sleep(0.2)
+                z = self._now()[2]
+                still = still + 1 if abs(z - last) < 0.05 else 0
+                if still >= 2 or z <= floor + 0.1:
+                    break                                  # stopped sinking (or at the floor)
+                last = z
+            self._wait()
+        finally:
+            if stx is not s['pen_insert_stiffness'] and hasattr(dr, 'set_stiffnessx'):
+                self._safe(lambda: dr.set_stiffnessx(list(s['pen_insert_stiffness']), time=0.0))
         dz = self._now()[2] - p[2]
         info.update(press_from_dz=before - p[2], press_dz=dz)
-        self.log(f'펜 반납: 눌러 꽂기 {before - p[2]:+.1f} → {dz:+.1f} mm (픽 높이 기준)')
+        self.log(f'펜 반납: 눌러 꽂기 {before - p[2]:+.1f} → {dz:+.1f} mm (픽 높이 기준, '
+                 f'{s["pen_press_n"]:.0f} N · 기울기 {s.get("pen_cap_tilt_deg", 0.0):+.0f}°)')
         if fail and dz > s['pen_seated_mm']:
             raise StepError(f'펜이 덜 꽂힘 ({dz:+.1f} mm, 펜은 쥔 채)')
         return dz
