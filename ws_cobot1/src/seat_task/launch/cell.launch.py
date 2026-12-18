@@ -73,7 +73,8 @@ def inspect_server(context, scan):
     return [Node(package='seat_inspection', executable='inspect_server', output='screen',
                  parameters=[scan, LOOSE, QUIET, FAST, SMALL_VOID,
                              {'probe_velocity_mm_s': ParameterValue(
-                                 LaunchConfiguration('probe_speed'), value_type=float)}]
+                                 LaunchConfiguration('probe_speed'), value_type=float),
+                              'scan_method': LaunchConfiguration('scan_method')}]
                  + ([{'output_dir': folder}] if folder else []))]
 
 
@@ -100,6 +101,8 @@ def generate_launch_description():
                               description='inspection stroke mm/s (grading limits set at 2.5)'),
         DeclareLaunchArgument('speed', default_value='100',
                               description='start speed % (task_manager)'),
+        DeclareLaunchArgument('scan_method', default_value='press27',
+                              description='press27 | dense (121 position-control presses)'),
         DeclareLaunchArgument('scan_dir', default_value='',
                               description='inspection scan folder (empty = seat_scan.yaml)'),
         Node(package='seat_task', executable='task_manager', output='screen',

@@ -25,12 +25,13 @@ from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalRespons
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.task import Future
 from seat_interfaces.action import Home, Inspect
 from seat_interfaces.msg import CellState, MeasurePoint
 from seat_motion.gripper import Gripper, MAX_WIDTH_MM
 
+from . import dense
 from .bands import validate_bands
 from .dsr_driver import DsrDriver
 from .grading import grade
@@ -65,6 +66,10 @@ def read_scan_settings(node):
     if not settings['gripper_check9']:
         raise ValueError('inspect_server needs gripper_check9 (PRESS27 -> CHECK9)')
     validate_bands(settings)
+    # 'dense' = dense.py (121 position-control presses). Default: the PRESS27 -> CHECK9 scan.
+    settings['scan_method'] = node.declare_parameter('scan_method', 'press27').value
+    if settings['scan_method'] not in ('press27', 'dense'):
+        raise ValueError('scan_method must be press27 or dense')
     if not 0 <= settings['gripper_scan_width_mm'] <= MAX_WIDTH_MM:
         raise ValueError('Invalid RG2 scan width')
     return settings
@@ -245,6 +250,9 @@ class InspectServer:
                     or driver.request('motion/check_motion').status != 0):
                 raise RuntimeError('Direct scan requires stationary position control')
             driver.pickup_tcp_pose()
+            if settings.get('scan_method') == 'dense':
+                return self.execute_dense(handle, driver, settings, item, result, feedback,
+                                          count)
             feedback('press27', '측정 시작')
             self.gripper.move(settings['gripper_scan_width_mm'])
             scan = save_scan(self.node, settings, measurement_points(settings, item),
@@ -273,6 +281,60 @@ class InspectServer:
                 handle.succeed()        # home again, ok=False: the sheet goes to MANUAL
         finally:
             self.busy.release()
+        return result
+
+    def execute_dense(self, handle, driver, settings, item, result, feedback, count):
+        """Run the dense.py scan and judge (called inside execute's try)."""
+        log = self.node.get_logger()
+        press27 = measurement_points(settings, item)
+        qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+        if getattr(self, 'point_pub', None) is None:
+            self.point_pub = self.node.create_publisher(MeasurePoint, '/inspection/point', qos)
+        pub = self.point_pub
+        board = settings.get('board_z_mm')
+        board = board if board is not None and math.isfinite(board) else None
+        first = {}
+
+        def zone(x, y):
+            return min(press27, key=lambda p: math.hypot(p['x_mm'] - x, p['y_mm'] - y))[
+                'point_idx']
+
+        def on_start(i, p):
+            feedback('press27', f'고밀도 {i}/{dense.NX * dense.NY} 누르는 중')
+
+        def on_point(r):
+            count['n'] += 1
+            c = r['contact_z_mm']
+            ref = board if board is not None else first.setdefault('z', c)
+            pub.publish(dense.to_msg(item, MeasurePoint.CHECK9, -1, zone(r['x_mm'], r['y_mm']),
+                                     r['x_mm'], r['y_mm'], c - ref, r['depth_mm'],
+                                     r['max_force_n'], float('nan')))
+            feedback('press27', f"고밀도 {r['idx']}/{dense.NX * dense.NY}")
+
+        feedback('press27', '고밀도 측정 시작')
+        run = dense.scan(driver, self.gripper, settings, log=log, on_start=on_start,
+                         on_point=on_point, open_mm=OPEN_MM,
+                         on_done=lambda r: log.info(
+                             f'dense scan saved: {dense.save(r, settings, item)}'))
+        feedback('home', '홈 복귀')
+        self.go_home()
+        self.gripper.move(OPEN_MM)
+        rows, voids = dense.judge(run)
+        judged = dense.grade(rows, voids, press27, board)
+        # The 27-point maps for the HMI heatmap (nearest dense point).
+        for i, p in enumerate(press27[:27]):
+            pub.publish(dense.to_msg(item, MeasurePoint.PRESS27, p['point_idx'], 0, p['x_mm'],
+                                     p['y_mm'], judged['thickness_map'][i], 0.0, 0.0,
+                                     judged['stiffness_map'][i],
+                                     ok=math.isfinite(judged['thickness_map'][i])))
+        reasons = judged.pop('reasons')
+        for key, val in judged.items():
+            setattr(result, key, val)
+        result.ok = True
+        result.note = ', '.join(reasons)
+        log.info(f'item {item}: dense grade {result.grade} {result.note} '
+                 f"({run['total_s']:.0f} s)")
+        handle.succeed()
         return result
 
     def recover(self):
