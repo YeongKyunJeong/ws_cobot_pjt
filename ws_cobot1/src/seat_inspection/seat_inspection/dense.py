@@ -74,16 +74,17 @@ CURVE_PCT, PAIR_Z = 19.0, 3.1
 CURVE_ONLY, CURVE_ONLY_PCT, CURVE_ONLY_CORNERS = True, 20.0, True
 # 12-18 13:30: the sponge creeps -x during the scan (12:50: the last corner,
 # x 575, read 22.7-57.1 % on a normal area). Halfway, right after the middle row ends
-# at its -x point, push the sheet back: closed fingers go down beside its -x edge and
-# move +x until their face is at the edge's place (sheet 300 mm, grid 30 mm in from
-# the edge: robot x 305). A sheet in place is only touched. Z: RESEAT_DOWN_MM below
-# the median contact (the probe goes 18 mm below it at every point).
+# at its -x point, push the sheet back the way Load aligns it (motion_server '1차 밀기'):
+# closed fingers, the alignment's tool orientation, TCP z 128 (12 mm above the table, the
+# whole sheet moves), straight +x to the alignment's end, TCP x 299.2. 14:40 the first
+# version (scan orientation, z 155.5 = 8 mm into the top, to x 290) did not push it home:
+# the top layer gave instead. Only +x here (the alignment also turns 10 deg on the way).
 RESEAT = True
 RESEAT_AFTER = (5, 0)           # (row, col): the middle row ends here, at -x
-RESEAT_EDGE_X = 305.0           # the sheet's -x edge, robot x, when in place
-RESEAT_FINGER_MM = 15.0         # closed fingers: half the x footprint (gripper_footprint_x_mm)
-RESEAT_CLEAR_MM = 15.0          # start this far out from the edge
-RESEAT_DOWN_MM = 8.0
+RESEAT_TO = (299.2, 27.0)       # TCP x, y at the end of '1차 밀기' (P['x1'] + GripperDA 208)
+RESEAT_Z = 128.0                # motion_server ALIGN_TCP_Z_MM
+RESEAT_ABC = (11.33, -178.73, 101.29)   # P['x1'] orientation
+RESEAT_RUN_MM = 30.0            # go down this far -x of the end (sheet crept <= ~20 mm)
 RESEAT_SPEED = 40.0             # mm/s, the push itself
 RESEAT_BACK_MM = 3.0            # back off before lifting
 # 12-18 14:10: a 30 mm void centred on a grid point reaches only that point (its
@@ -111,18 +112,21 @@ def grid(start_pose, spacing=24.0):
 
 
 def reseat(driver, hover, contacts, top, monitor, log):
-    """Push the sheet back +x from its -x side (see RESEAT). Returns what it did."""
+    """Push the sheet back +x like the Load alignment (see RESEAT). Returns what it did."""
     t = time.monotonic()
-    z = median(contacts.values()) - RESEAT_DOWN_MM
-    face = RESEAT_EDGE_X - RESEAT_FINGER_MM
-    out = [face - RESEAT_CLEAR_MM, hover[1], top, *hover[3:]]
-    driver.move(out, monitor=monitor)
-    driver.move(out[:2] + [z] + out[3:], monitor=monitor)
-    driver.move([face, out[1], z, *out[3:]], monitor=monitor, speed_limit=RESEAT_SPEED)
-    driver.move([face - RESEAT_BACK_MM, out[1], z, *out[3:]], monitor=monitor)
-    driver.move([face - RESEAT_BACK_MM, out[1], top, *out[3:]], monitor=monitor)
-    info = {'x_to': face, 'y': hover[1], 'z': z, 's': time.monotonic() - t}
-    log.info(f"dense: sheet pushed back +x to x {face:.0f} at z {z:.1f} ({info['s']:.1f} s)")
+    x1, y = RESEAT_TO
+    z = RESEAT_Z
+    x0 = x1 - RESEAT_RUN_MM
+    out = [x0, y, top, *RESEAT_ABC]
+    driver.move(out, monitor=monitor)                       # turn the wrist up here
+    driver.move([x0, y, z, *RESEAT_ABC], monitor=monitor)
+    driver.move([x1, y, z, *RESEAT_ABC], monitor=monitor, speed_limit=RESEAT_SPEED)
+    driver.move([x1 - RESEAT_BACK_MM, y, z, *RESEAT_ABC], monitor=monitor)
+    driver.move([x1 - RESEAT_BACK_MM, y, top, *RESEAT_ABC], monitor=monitor)
+    driver.move([x1 - RESEAT_BACK_MM, y, top, *hover[3:]], monitor=monitor)   # turn back
+    info = {'x_from': x0, 'x_to': x1, 'y': y, 'z': z, 's': time.monotonic() - t}
+    log.info(f"dense: sheet pushed back +x {x0:.0f} -> {x1:.1f} at y {y:.1f} z {z:.0f} "
+             f"(Load alignment) ({info['s']:.1f} s)")
     return info
 
 
