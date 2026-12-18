@@ -144,7 +144,7 @@ class PressChart(QWidget):
         c = self.c
         p.fillRect(self.rect(), QColor(c['panel']))
         w, h = self.width(), self.height()
-        left, right, top, bottom = 40, 12, 64, 34
+        left, right, top, bottom = 58, 16, 80, 40
         pw, ph = max(10, w - left - right), max(10, h - top - bottom)
         ref = self._aligned()
         fmax = 5.0
@@ -172,7 +172,29 @@ class PressChart(QWidget):
             q = xy(0, k)
             p.drawText(QRectF(q.x() - 36, q.y() - 7, 32, 14), Qt.AlignRight | Qt.AlignVCenter,
                        str(k))
-        p.drawText(QRectF(left, h - 15, pw, 13), Qt.AlignCenter, '접촉 뒤 깊이 (mm) · 힘 (N)')
+        # 축: 진한 선 + 화살표, 이름은 축 바로 옆에 (가로 = 깊이, 세로 = 힘)
+        axis = QColor(c['text'])
+        o, xe, ye = xy(0, 0), xy(X_MAX, 0), xy(0, fmax)
+        p.setPen(QPen(axis, 2))
+        p.drawLine(o, QPointF(xe.x() + 8, xe.y()))
+        p.drawLine(o, QPointF(ye.x(), ye.y() - 10))
+        p.setBrush(axis)
+        p.drawPolygon(QPointF(xe.x() + 12, xe.y()), QPointF(xe.x() + 3, xe.y() - 4),
+                      QPointF(xe.x() + 3, xe.y() + 4))
+        p.drawPolygon(QPointF(ye.x(), ye.y() - 14), QPointF(ye.x() - 4, ye.y() - 5),
+                      QPointF(ye.x() + 4, ye.y() - 5))
+        p.setBrush(Qt.NoBrush)
+        p.setFont(QFont(self.font().family(), 10, QFont.Bold))
+        p.drawText(QRectF(left, h - 18, pw, 16), Qt.AlignCenter,
+                   '가로 = 누른 깊이 (mm, 닿은 뒤) →')
+        p.drawText(QRectF(ye.x() + 8, ye.y() - 18, 160, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                   '↑ 세로 = 힘 (N)')
+        p.save()                                   # 세로축 옆에 세로 글씨로 한 번 더
+        p.translate(14, top + ph / 2)
+        p.rotate(-90)
+        p.drawText(QRectF(-ph / 2, -8, ph, 16), Qt.AlignCenter, '힘 (N)')
+        p.restore()
+        p.setFont(QFont(self.font().family(), 9))
 
         # 판정 구간에서 이 점과 기준 사이를 칠함: 아래(무름) 빨강, 위(단단) 초록
         if ref and self.cur:
