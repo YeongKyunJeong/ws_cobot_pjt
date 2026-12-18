@@ -433,7 +433,8 @@ def test_pen_is_let_go_only_once_it_sits_in_the_holder():
     assert ok and robot.pen
     near = [b for a, b in robot.moves if math.dist(b[:2], PEN[:2]) < 8]
     assert min(b[2] for b in near) == pytest.approx(PEN[2] - 5.0)    # aimed 5 mm lower
-    assert near[-2][2] == pytest.approx(near[-3][2] + 1.0)         # relieved, then opened
+    # 12-18 17:29: no back-off before opening: let go while still pressed in
+    assert near[-2][2] < PEN[2] and near[-1][2] > PEN[2] + 50     # aimed in, then up empty
 
 
 def test_air_force_offset_is_not_a_touch():
@@ -756,3 +757,20 @@ def test_a_soft_sheet_stops_after_the_extra_steps():
     m = make(robot, surface_draw_n=99.0)
     assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, False)
     assert m._stop_z == pytest.approx(top - 0.2 - 0.5 * m.s['surface_draw_steps'])
+
+
+def test_extra_steps_never_draw_above_the_touch():
+    # 12-18 17:28: the measured z rose under compliance; the draw went 16 mm up
+    top = REAL['sheet_top_z'] + TIP
+    robot = _on_sheet_robot(top - 0.2)
+    m = make(robot, surface_draw_n=99.0)
+    real_now = m._now
+
+    def rising():
+        p = list(real_now())
+        p[2] += 2.5 * len(robot.moves)          # the reading walks up each step
+        return p
+    m._now = rising
+    m._touch_z = None
+    assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, False)
+    assert m._stop_z <= m._touch_z - 0.5 * m.s['surface_draw_steps'] + 1e-6

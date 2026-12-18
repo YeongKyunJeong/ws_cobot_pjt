@@ -14,11 +14,11 @@ just above the touch; deep stiffness F(end-1)-F(6) and F(end)-F(end-4) against
 its group (EDGE ring / INNER), robust z (+ = softer). Void (12-18, 30 mm minimum):
 a pair of touching points whose force-depth curve (slope 5-14 mm, % softer than
 the group median curve) is soft on both: see PAIR_PCT / PAIR_MIN_PCT. No score
-(12-18 16:20). Grade (12-18 17:05, see LARGE_SPAN): LARGE = the void's points span
-3+ rows or 3+ columns (48 mm+ from first to last point, a 55 mm void: the plan's VL).
-FAIL: any LARGE void. REWORK: only small voids (each within 2 x 2 points), any
-number of them. PASS: none. The result note gives each
-criterion's strongest pair, so a near miss shows.
+(12-18 16:20). Grade (12-18 17:35, see LARGE_POINTS / LARGE_SPAN):
+LARGE = 5+ points, or spanning 4+ rows or columns (a 55 mm+ void: the
+plan's VL). FAIL: any LARGE void. REWORK: only small voids (up to 4 points
+within 3 x 3), any number. PASS: none. The result note gives each criterion's
+strongest pair, so a near miss shows.
 
 Messages (no interface change): each pressed point goes to /inspection/point as
 CHECK9 (point_idx -1, zone = nearest PRESS27 point) while scanning; after the
@@ -37,10 +37,12 @@ from seat_motion.gripper import MAX_WIDTH_MM
 
 from .parameters import value
 
-# A void whose points span this many rows or columns is LARGE (FAIL). 3 = 48 mm from
-# first to last point on the 24 mm grid: the plan's VL (55 mm+) always does, a 30 mm
-# void can touch 3 points in an L (12-18 16:57 [63, 64, 70]) but spans 2.
-LARGE_SPAN = 3
+# LARGE (FAIL): LARGE_POINTS+ points, or spanning LARGE_SPAN+ rows or columns (72 mm+
+# from first to last point). A 30 mm void touched 3 points in an L (12-18 16:57
+# [63, 64, 70]) and 4 in a T over 3 columns (17:18 [30, 36, 37, 38]); the 12-18 big
+# clusters were 7-10 points over 3-4 rows.
+LARGE_POINTS = 5
+LARGE_SPAN = 4
 NX, NY = 11, 11
 AIR_SKIP_MM, AIR_MM = 1.2, 3.0
 SEARCH_MM, LIMIT_N = 25.0, 30.0
@@ -530,7 +532,7 @@ def group_voids(rows):
         span = max(max(c[0] for c in group) - min(c[0] for c in group),
                    max(c[1] for c in group) - min(c[1] for c in group)) + 1
         voids.append({
-            'size': 'LARGE' if span >= LARGE_SPAN else 'SMALL',
+            'size': 'LARGE' if len(group) >= LARGE_POINTS or span >= LARGE_SPAN else 'SMALL',
             'span': int(span),
             'x': float(np.average([at[c]['x'] for c in group], weights=w)),
             'y': float(np.average([at[c]['y'] for c in group], weights=w)),
@@ -575,9 +577,10 @@ def grade(rows, voids, press27, board_z=None):
                               f"({v['x']:.0f}, {v['y']:.0f}) 점 {v['points']} "
                               f"곡선 {v['curve_pct']}% 걸친 줄 {span}")
     if large:
-        out['reasons'].insert(0, f'불합격: 큰 기공 {len(large)}곳 ({LARGE_SPAN}줄/열 이상에 걸침)')
+        out['reasons'].insert(0, f'불합격: 큰 기공 {len(large)}곳 ({LARGE_POINTS}점 이상 또는 '
+                                 f'{LARGE_SPAN}줄/열 이상)')
     elif voids:
-        out['reasons'].insert(0, f'재작업: 작은 기공 {len(voids)}곳 (모두 2×2점 안)')
+        out['reasons'].insert(0, f'재작업: 작은 기공 {len(voids)}곳 (모두 {LARGE_POINTS - 1}점 이하)')
     if voids:
         main = max(voids, key=lambda v: (v['size'] == 'LARGE', len(v['points']),
                                          v['curve_pct']))

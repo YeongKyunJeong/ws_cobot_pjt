@@ -194,8 +194,9 @@ SETTINGS = {
     # 12-18 12:3x: soft XY (300) let the pen slide a little to -y at the start of
     # the insert; stiff XY keeps it where it was sent (the spiral does the search)
     'pen_insert_stiffness': [3000, 3000, 1000, 200, 200, 200],
-    'pen_relieve_mm': 1.0,          # 12-18: before opening, stop pushing and back the
-                                    # pen 1 mm out of the cap's snug part (0 = off)
+    # 12-18 17:29: backing 1 mm out under compliance lifted the seated pen before the
+    # grip opened. Open while still pressed in (0 = off).
+    'pen_relieve_mm': 0.0,
     'pen_pull_mm': 15.0,            # 12-18: pick: pull the pen this far out slowly
                                     # (probe speed) before the fast lift (0 = off)
     # 12-18 hole search: past returns stopped 6-11 mm above the pick height
@@ -1156,26 +1157,32 @@ class Marking:
         if self.dr.check_motion() != 0:
             self._stop(self.dr.DR_QSTOP)
         step = s['surface_step_mm']
-        on, extra = None, 0
+        on, extra, aim = None, 0, None
         for i in range(int(abs(self._now()[2] - z_to) / step) + 2 + s['surface_draw_steps']):
             time.sleep(s['surface_rest_s'])
             push = self._rest_fz() - air
             z = self._now()[2]
             if on is None and push >= s['surface_confirm_n']:
-                on = z
                 if i or not touched:
                     self.log(f'펜 접촉 확인: 멈춘 뒤 힘 {push:+.1f} N, z {z:.1f} '
                              f'({i}번 {step:g} mm씩 더 내림)')
                     self._touch_z = z
+                # 12-18 17:28: stepping from the measured z under compliance walked the
+                # pen UP (stop 214.9 above the touch 199.0) and it drew in the air. The
+                # steps are aimed from the touch, down only, and the draw height is
+                # the aimed z, never above the touch.
+                on = min(z, self._touch_z if self._touch_z is not None else z)
+                aim = on
             if on is not None:
                 if push >= s['surface_draw_n'] or extra >= s['surface_draw_steps'] \
-                        or z - step < z_to:
-                    self.log(f'그리는 높이: 힘 {push:+.1f} N, z {z:.1f} '
-                             f'(닿은 뒤 {extra}번 더 내림)')
-                    self._stop_z = z
+                        or aim - step < z_to:
+                    self._stop_z = min(aim, z)
+                    self.log(f'그리는 높이: 힘 {push:+.1f} N, z {self._stop_z:.1f} '
+                             f'(닿은 z {on:.1f}에서 {extra}번 {step:g} mm 더 내림)')
                     return True
                 extra += 1
-                self._call(self.dr.amovel(self._posx(x, y, z - step), vel=s['probe_vel'],
+                aim = on - extra * step
+                self._call(self.dr.amovel(self._posx(x, y, aim), vel=s['probe_vel'],
                                           acc=s['probe_acc']), 'amovel')
                 self._wait()
                 continue

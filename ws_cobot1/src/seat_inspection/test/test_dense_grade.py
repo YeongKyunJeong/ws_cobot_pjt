@@ -32,7 +32,7 @@ def test_two_small_voids_are_rework():
 
 
 def test_a_large_void_is_fail():
-    out = dense.grade(rows(), [void('LARGE', 3), void('SMALL', 2)], PRESS27)
+    out = dense.grade(rows(), [void('LARGE', 4), void('SMALL', 2)], PRESS27)
     assert out['grade'] == R.FAIL and out['reasons'][0].startswith('불합격: 큰 기공 1곳')
     assert all(m.symbol == Mark.X for m in out['marks'])
 
@@ -44,11 +44,19 @@ def test_size_is_the_span_not_the_point_count():
         p['curve_pct'] = soft.get((p['row'], p['col']), 0.0)
     voids = pair_voids(r)
     assert len(voids) == 1 and voids[0]['size'] == 'SMALL' and voids[0]['span'] == 2
-    soft = {(5, 4): 30.0, (5, 5): 30.0, (5, 6): 30.0}       # 3 in a row: 48 mm
+    soft = {(2, 7): 30.0, (3, 6): 30.0, (3, 7): 30.0, (3, 8): 30.0}   # 17:18 T: small
     for p in r:
         p['curve_pct'] = soft.get((p['row'], p['col']), 0.0)
     voids = pair_voids(r)
-    assert voids[0]['size'] == 'LARGE' and voids[0]['span'] == 3
+    assert voids[0]['size'] == 'SMALL' and voids[0]['span'] == 3
+    soft = {(5, c): 30.0 for c in range(3, 7)}              # 4 in a row: 72 mm
+    for p in r:
+        p['curve_pct'] = soft.get((p['row'], p['col']), 0.0)
+    assert pair_voids(r)[0]['size'] == 'LARGE'
+    soft = {(5, 5): 30.0, (5, 6): 30.0, (6, 5): 30.0, (6, 6): 30.0, (4, 5): 30.0}   # 5 points
+    for p in r:
+        p['curve_pct'] = soft.get((p['row'], p['col']), 0.0)
+    assert pair_voids(r)[0]['size'] == 'LARGE'
 
 
 def pair_voids(r):

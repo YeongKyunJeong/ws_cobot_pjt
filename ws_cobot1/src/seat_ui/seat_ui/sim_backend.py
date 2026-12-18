@@ -101,7 +101,7 @@ def judge(pct):
     dense.judge의 곡선 짝 규칙과 등급 (pct = {(행, 열): 곡선 %}, + = 무름) → (등급, 기공 목록, 가장 무른 짝).
 
     붙은 두 점(대각선 포함)의 평균이 PAIR_PCT 이상이고 약한 쪽도 PAIR_MIN_PCT 이상이면 기공 짝. 닿은 짝은 한
-    기공으로 묶고, 3줄 또는 3열 이상에 걸치면 큰 기공 (dense.LARGE_SPAN). 큰 기공이 있으면 불합격,
+    기공으로 묶고, 5점 이상 또는 4줄 · 열 이상이면 큰 기공 (dense.LARGE_*). 큰 기공이 있으면 불합격,
     작은 기공만 = 재작업. 가장 무른 짝 = 판정 글의 '최대 곡선' (둘 다 PAIR_MIN_PCT 이상인 짝 중, 없으면 모든 짝 중).
     """
     pairs = []
@@ -130,7 +130,7 @@ def judge(pct):
         mine = [h['a'] for h in hit if set(h['keys']) <= group]
         span = max(max(c[0] for c in group) - min(c[0] for c in group),
                    max(c[1] for c in group) - min(c[1] for c in group)) + 1
-        voids.append({'cells': sorted(group), 'large': span >= 3, 'span': span,
+        voids.append({'cells': sorted(group), 'large': len(group) >= 5 or span >= 4, 'span': span,
                       'curve': round(max(mine), 1)})
     top = max((p for p in pairs if p['min'] >= PAIR_MIN_PCT), key=lambda p: p['a'], default=None) \
         or max(pairs, key=lambda p: p['a'], default=None)

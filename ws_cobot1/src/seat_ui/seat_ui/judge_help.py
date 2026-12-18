@@ -21,17 +21,19 @@ N = len(DENSE_GRID)
 MIN_VALID = int(0.8 * N) + 1        # dense.grade: 유효 점이 121의 80 % 미만이면 수작업 → 97점
 # dense.py (12-18 16:20, 곡선 기준만): PAIR_PCT 짝 평균 · PAIR_MIN_PCT 짝의 약한 쪽
 PAIR_PCT, PAIR_MIN_PCT = 18.0, 10.0
-# dense.LARGE_SPAN (12-18 17:05): 기공 점들이 3줄 또는 3열 이상에 걸치면 큰 기공 (48 mm 이상)
-LARGE_SPAN = 3
+# dense.LARGE_POINTS / LARGE_SPAN (12-18 17:35): 5점 이상, 또는 4줄 · 열 이상에 걸치면 큰 기공
+LARGE_POINTS, LARGE_SPAN = 5, 4
 
 STEPS = [('①', '121점 누르기', '11 × 11, 24 mm 간격'), ('②', '무른 정도 %', '5~14 mm 곡선'),
          ('③', '기공 찾기', f'짝 평균 {PAIR_PCT:g} % · 둘 다 {PAIR_MIN_PCT:g} %'),
-         ('④', '기공 크기', f'{LARGE_SPAN}줄 · 열 이상 = 큰'), ('⑤', '등급 · 기호', '합격 · 재작업 · 불합격')]
+         ('④', '기공 크기', f'{LARGE_POINTS}점 · {LARGE_SPAN}줄 이상 = 큰'),
+         ('⑤', '등급 · 기호', '합격 · 재작업 · 불합격')]
 
 GRADES = [
     (PASS, '기공 없음', '없음'),
-    (REWORK, '작은 기공만 있음 (몇 곳이든, 모두 2 × 2점 안)', f'{MARK_TEXT[1]} (기공마다)'),
-    (FAIL, f'큰 기공이 하나라도 있음 ({LARGE_SPAN}줄 또는 {LARGE_SPAN}열 이상에 걸침)',
+    (REWORK, f'작은 기공만 있음 (몇 곳이든, 모두 {LARGE_POINTS - 1}점 이하)',
+     f'{MARK_TEXT[1]} (기공마다)'),
+    (FAIL, f'큰 기공이 하나라도 있음 ({LARGE_POINTS}점 이상, 또는 {LARGE_SPAN}줄 · 열 이상에 걸침)',
      f'{MARK_TEXT[0]} (기공마다)'),
     (MANUAL, f'유효 점이 {MIN_VALID}점 미만 (121점의 80 %), 또는 측정을 끝내지 못함', '없음 (알람)'),
 ]
@@ -117,9 +119,10 @@ def method_parts():
         _h('④ 기공 크기'),
         _p('기공으로 걸린 짝 · 점이 붙어 있으면 한 기공으로 묶어요.'),
         _table(('기공 크기', '언제'), [
-            ('<b>큰 기공</b>', f'묶인 점들이 <b>{LARGE_SPAN}줄 또는 {LARGE_SPAN}열 이상</b>에 걸침 '
-             '(처음 점에서 끝 점까지 48 mm 이상, 지름 55 mm쯤 넘는 기공)'),
-            ('<b>작은 기공</b>', '묶인 점들이 2 × 2점 안 (30 mm 기공은 L자로 3점에 걸려도 작은 기공)')],
+            ('<b>큰 기공</b>', f'묶인 점이 <b>{LARGE_POINTS}점 이상</b>, 또는 <b>{LARGE_SPAN}줄 · '
+             f'{LARGE_SPAN}열 이상</b>에 걸침 (72 mm 이상, 지름 55 mm쯤 넘는 기공)'),
+            ('<b>작은 기공</b>', f'{LARGE_POINTS - 1}점 이하이고 3줄 · 3열 안 (30 mm 기공은 L자 · '
+             'T자로 3~4점에 걸릴 수 있어요)')],
                (110, 580)),
         _h('⑤ 등급 · 기호'),
         _table(('등급', '언제', '기호'), grade_rows, (70, 400, 160)),
@@ -147,12 +150,13 @@ def grade_why(grade, voids):
     """등급이 나온 기준 한 줄 (판정 결과 · 점 상세에서 씀)."""
     large = [v for v in voids if v['large']]
     if grade == FAIL and large:
-        return (f'큰 기공 {len(large)}곳 ({LARGE_SPAN}줄 · 열 이상에 걸침) → <b>불합격</b> '
+        return (f'큰 기공 {len(large)}곳 ({LARGE_POINTS}점 이상 또는 {LARGE_SPAN}줄 · 열 이상) → '
+                f'<b>불합격</b> '
                 f'(기준: 큰 기공이 하나라도 있으면 불합격)')
     if grade == FAIL:
         return f'기공 {len(voids)}곳 → <b>불합격</b> (예전 기준: 기공 2곳 이상)'
     if grade == REWORK:
-        return (f'작은 기공 {len(voids)}곳, 모두 2 × 2점 안 → <b>재작업</b> '
+        return (f'작은 기공 {len(voids)}곳, 모두 {LARGE_POINTS - 1}점 이하 → <b>재작업</b> '
                 f'(기준: 큰 기공 없이 작은 기공만 있으면 재작업)')
     if grade == PASS:
         return '기공 없음 → <b>합격</b>'
@@ -223,7 +227,8 @@ def point_reasons(rec, cell):
            f'붙은 점과 평균 {PAIR_PCT:g} % 이상, 둘 다 {PAIR_MIN_PCT:g} % 이상 무름')
     lines = [f"{n}번 점은 기공에 들어요: {how} (점 {', '.join(map(str, nums))})",
              f'{_strength(here)}, {span(here)}줄에 걸침 → <b>{size} 기공</b>'
-             + (f' ({LARGE_SPAN}줄 · 열 이상)' if here['large'] else ' (2 × 2점 안)'),
+             + (f' ({LARGE_POINTS}점 이상 또는 {LARGE_SPAN}줄 · 열 이상)' if here['large']
+                else f' ({LARGE_POINTS - 1}점 이하)'),
              f"기호 자리 ({here['x']:.0f}, {here['y']:.0f}) mm",
              grade_why(r['grade'], voids)]
     return f'{GRADE_TEXT[r["grade"]]} 대상인 이유', (RED if r['grade'] == FAIL else AMBER), lines
