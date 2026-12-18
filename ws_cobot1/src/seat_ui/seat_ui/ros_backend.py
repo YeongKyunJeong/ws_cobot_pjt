@@ -6,22 +6,37 @@ SimBackend(데모)와 같은 시그널 · 메서드라서 화면 코드는 어�
     시그널            토픽                       타입 / QoS
     state            /cell/state                CellState, best effort (task_manager 5 Hz)
     alarm            /cell/alarm                Alarm, reliable 10
-    point            /inspection/point          MeasurePoint, reliable 10
+    point            /inspection/point          MeasurePoint, reliable 10 (고밀도: 점마다 CHECK9)
     judged           /inspection/judged         InspectionResult, reliable 10 (발행되면 받음)
     result           /inspection/result         InspectionResult, reliable 10
     joints           /dsr01/joint_states        JointState, sensor data (effort가 비거나 0 · NaN뿐이면
-                                                토크 서비스)
+                                                토크 서비스. 토크가 화면에 보일 때만 물음)
     gripper          /onrobot_joint_states      JointState, sensor data
-    motion           (서비스, motion_poll_hz)   손끝 속도 · 툴 외력: 두산 aux_control의
-                                                get_current_velx · get_tool_force (base 기준)
+    probe            /rt_topic/seat_probe       Float64MultiArray [시각, TCP Z, Fz], sensor data
+                                                (두산 드라이버 패치 100 Hz, 검사 노드가 재는 값).
+                                                4단계에서만 세어 지금 누르는 점의 최대 힘 · 누른
+                                                깊이를 0.1초마다 넘김 (live.py)
+    motion           (서비스, motion_poll_hz)   손끝 속도: 두산 aux_control get_current_velx (base 기준)
 
     메서드            서비스
     start · pause · resume · reset · emergency_stop   /cell/<이름>   std_srvs/Trigger
     (/cell/set_speed는 부르지 않습니다. 속도는 화면에서 보여 주지도 바꾸지도 않음)
 
+    수동 조작 (점 상세 옆 탭, 대기 · 오류에서만. 화면이 막고, 여기서는 부르기만)
+    move_joints        /dsr01/dsr_controller2/motion/move_joint   dsr_msgs2/MoveJoint
+                       (절대 각도 °, 비동기 sync_type 1: 바로 돌아오고 로봇은 계속 움직임)
+    stop_motion        /dsr01/dsr_controller2/motion/move_stop    dsr_msgs2/MoveStop (2 = 부드럽게)
+    gripper_move       /onrobot/sendCommand                       onrobot_rg_msgs/SetCommand
+                       (폭 mm → 0.1 mm 정수 글, gripper_virtual이면 손가락 관절각 rad 글)
+
 토픽 · 서비스 이름은 ROS 파라미터로 바꿀 수 있습니다 (README 참고).
+
+실제 셀에서 네트워크 · 두산 컨트롤러 부담을 줄이려고 /inspection/live(27점 방식의 실시간 힘)는
+구독하지 않고, 토크 서비스는 메인 화면이 torque_wanted를 켰을 때(로봇 상태 창 · 웹 화면)만 부릅니다.
+툴 외력(get_tool_force)은 부르지 않습니다: 누르는 힘은 검사 노드와 같은 RT 토픽에서 셉니다.
 """
 
+import math
 import threading
 import time
 
@@ -32,19 +47,26 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from seat_interfaces.msg import Alarm, CellState, InspectionResult, MeasurePoint
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import Trigger
 
-from .constants import READY, STEP_NAMES
-from .convert import Converter, joint_torques, place_torques, tcp_speed, tool_force
+from .constants import CHECK9, READY, STEP_NAMES
+from .convert import Converter, gripper_command, joint_torques, place_torques, tcp_speed
+from .live import LiveFeed
 
 try:
-    from dsr_msgs2.srv import GetCurrentVelx, GetJointTorque, GetToolForce
-except ImportError:                 # 두산 패키지가 없는 PC (토크 서비스 대신 effort만, 속도 · 외력 없음)
-    GetCurrentVelx = GetJointTorque = GetToolForce = None
+    from dsr_msgs2.srv import GetCurrentVelx, GetJointTorque, MoveJoint, MoveStop
+except ImportError:                 # 두산 패키지가 없는 PC (토크 대신 effort만, 속도 · 수동 관절 없음)
+    GetCurrentVelx = GetJointTorque = MoveJoint = MoveStop = None
+try:
+    from onrobot_rg_msgs.srv import SetCommand
+except ImportError:                 # OnRobot 패키지가 없는 PC (수동 그리퍼 없음)
+    SetCommand = None
 
 TRIGGERS = {'start': '작업 시작', 'pause': '일시정지', 'resume': '재개', 'reset': '리셋',
             'emergency_stop': '비상정지'}
 
+MOVE_ABS, SYNC_ASYNC, STOP_SOFT = 0, 1, 2     # MoveJoint.mode · sync_type, MoveStop.stop_mode
 TORQUE_CALL_TIMEOUT_S = 1.0   # 이보다 오래 응답이 없으면 다시 묻는다
 TORQUE_KEEP_S = 3.0           # 마지막 토크 값을 보여 주는 시간
 
@@ -54,14 +76,14 @@ class RosBackend(QObject):
 
     state = pyqtSignal(dict)
     point = pyqtSignal(dict)
-    live = pyqtSignal(dict)         # 지금 누르는 점 (힘 · 깊이 실시간)
     judged = pyqtSignal(dict)
     result = pyqtSignal(dict)
     alarm = pyqtSignal(object)
     joints = pyqtSignal(dict)
     gripper = pyqtSignal(dict)
     sheet_cleared = pyqtSignal(int)
-    motion = pyqtSignal(dict)       # {'speed_mm_s'} 또는 {'force_n', 'fz_n'} (오는 대로 따로)
+    motion = pyqtSignal(dict)       # {'speed_mm_s'}
+    probe = pyqtSignal(dict)        # 지금 누르는 점의 값 (live.LivePress.snapshot)
 
     def __init__(self, node_name='ui_bridge'):
         super().__init__()
@@ -74,10 +96,16 @@ class RosBackend(QObject):
             'joint_torque_service': '/dsr01/dsr_controller2/aux_control/get_joint_torque',
             'service_timeout_s': 6.0,       # task_manager의 resume · reset은 3초까지 기다림
             'robot_rate_hz': 10.0,          # 관절 · 그리퍼를 화면에 넘기는 최대 빈도
-            'torque_poll_hz': 5.0,          # effort가 비었을 때(0 · NaN 포함) 토크 서비스 빈도
+            'torque_poll_hz': 5.0,          # effort가 비었을 때(0 · NaN 포함) 토크 서비스 빈도 (0이면 안 읽음)
             'velx_service': '/dsr01/dsr_controller2/aux_control/get_current_velx',
-            'tool_force_service': '/dsr01/dsr_controller2/aux_control/get_tool_force',
-            'motion_poll_hz': 5.0,          # 손끝 속도 · 툴 외력 서비스 빈도 (0이면 안 읽음)
+            'motion_poll_hz': 5.0,          # 손끝 속도 서비스 빈도 (0이면 안 읽음)
+            'probe_rt_topic': '/rt_topic/seat_probe',   # 실시간 최대 힘 · 누른 깊이 ('' 이면 끔)
+            'manual_control': True,         # 수동 조작 탭 (False면 관절 · 그리퍼를 움직이지 않음)
+            'move_joint_service': '/dsr01/dsr_controller2/motion/move_joint',
+            'move_stop_service': '/dsr01/dsr_controller2/motion/move_stop',
+            'gripper_service': '/onrobot/sendCommand',
+            'gripper_virtual': False,       # 가상 그리퍼 노드면 True (command = 손가락 관절각 rad)
+            'slot_count': 2,                # 투입대 칸 수 = 웹 대기열 칸 수 (task_manager와 같게)
             'web_port': 8080,               # 작업자용 웹 화면 포트 (0이면 끔)
         }
         self.params = {k: n.declare_parameter(k, v).value for k, v in p.items()}
@@ -89,6 +117,8 @@ class RosBackend(QObject):
         self._torque, self._torque_t, self._torque_busy = None, 0.0, False
         self._torque_call_t = 0.0      # 마지막 토크 서비스 호출 시각 (걸린 호출을 1초 뒤 풀기)
         self._effort_empty_t = None
+        self.torque_wanted = False      # 메인 화면이 켬: 토크가 화면(로봇 상태 창 · 웹)에 보일 때만
+        self.live = LiveFeed(self.probe.emit)   # live.wanted: 메인 화면이 4단계(측정)에서만 켬
 
         best_effort = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
@@ -96,29 +126,36 @@ class RosBackend(QObject):
         n.create_subscription(CellState, cell + '/state', self._on_state, best_effort)
         n.create_subscription(Alarm, cell + '/alarm', self._on_alarm, reliable)
         n.create_subscription(MeasurePoint, '/inspection/point', self._on_point, reliable)
-        n.create_subscription(MeasurePoint, '/inspection/live', self._on_live, best_effort)
         n.create_subscription(InspectionResult, '/inspection/judged', self._on_judged, reliable)
         n.create_subscription(InspectionResult, '/inspection/result', self._on_result, reliable)
         n.create_subscription(JointState, self.params['joint_states_topic'], self._on_joints,
                               qos_profile_sensor_data)
         n.create_subscription(JointState, self.params['gripper_topic'], self._on_gripper,
                               qos_profile_sensor_data)
+        if self.params['probe_rt_topic']:
+            n.create_subscription(Float64MultiArray, self.params['probe_rt_topic'],
+                                  self._on_probe, qos_profile_sensor_data)
 
         self.clients = {name: n.create_client(Trigger, f'{cell}/{name}') for name in TRIGGERS}
         self.torque_client = None
-        if GetJointTorque is not None:
+        if GetJointTorque is not None and float(self.params['torque_poll_hz']) > 0:
             self.torque_client = n.create_client(GetJointTorque,
                                                  self.params['joint_torque_service'])
             n.create_timer(1.0 / max(1.0, float(self.params['torque_poll_hz'])),
                            self._poll_torque)
+        self.move_client = self.stop_client = self.grip_client = None
+        if self.params['manual_control']:
+            if MoveJoint is not None:
+                self.move_client = n.create_client(MoveJoint, self.params['move_joint_service'])
+                self.stop_client = n.create_client(MoveStop, self.params['move_stop_service'])
+            if SetCommand is not None:
+                self.grip_client = n.create_client(SetCommand, self.params['gripper_service'])
         self.motion_polls = []
         hz = float(self.params['motion_poll_hz'])
         if GetCurrentVelx is not None and hz > 0:
             self.motion_polls = [
                 _Poll(n.create_client(GetCurrentVelx, self.params['velx_service']),
-                      lambda: GetCurrentVelx.Request(ref=0), self._on_velx),
-                _Poll(n.create_client(GetToolForce, self.params['tool_force_service']),
-                      lambda: GetToolForce.Request(ref=0), self._on_force)]
+                      lambda: GetCurrentVelx.Request(ref=0), self._on_velx)]
             n.create_timer(1.0 / hz, self._poll_motion)
 
         # 파이썬 MultiThreadedExecutor는 메시지가 올 때마다(관절 약 110Hz + 그리퍼) 대기 목록을
@@ -165,6 +202,37 @@ class RosBackend(QObject):
             message += ' · 컨트롤러의 비상정지 버튼을 누르세요'
         return ok, message
 
+    def manual_support(self):
+        """수동 조작으로 움직일 수 있는 것 {'joints', 'gripper'}과, 못 하면 그 이유 'note'."""
+        if not self.params['manual_control']:
+            return {'joints': False, 'gripper': False,
+                    'note': 'ui_bridge 파라미터 manual_control이 꺼져 있어요'}
+        missing = [name for name, c in (('dsr_msgs2', self.move_client),
+                                        ('onrobot_rg_msgs', self.grip_client)) if c is None]
+        return {'joints': self.move_client is not None, 'gripper': self.grip_client is not None,
+                'note': f'이 PC에 {" · ".join(missing)} 패키지가 없어요' if missing else ''}
+
+    def move_joints(self, deg, vel, acc):
+        """관절 6개를 절대 각도(°)로. 비동기라 보내면 바로 돌아오고, 움직임은 joint_states로 봅니다."""
+        if self.move_client is None:
+            return False, '관절 이동: 쓸 수 없음 (dsr_msgs2 없음 또는 manual_control 꺼짐)'
+        req = MoveJoint.Request()
+        req.pos = [float(v) for v in deg]
+        req.vel, req.acc, req.time, req.radius = float(vel), float(acc), 0.0, 0.0
+        req.mode, req.blend_type, req.sync_type = MOVE_ABS, 0, SYNC_ASYNC
+        return self._call(self.move_client, req, '관절 이동')
+
+    def stop_motion(self):
+        if self.stop_client is None:
+            return False, '정지: 쓸 수 없음 (dsr_msgs2 없음 또는 manual_control 꺼짐)'
+        return self._call(self.stop_client, MoveStop.Request(stop_mode=STOP_SOFT), '정지')
+
+    def gripper_move(self, width_mm):
+        if self.grip_client is None:
+            return False, '그리퍼: 쓸 수 없음 (onrobot_rg_msgs 없음 또는 manual_control 꺼짐)'
+        cmd = gripper_command(width_mm, bool(self.params['gripper_virtual']))
+        return self._call(self.grip_client, SetCommand.Request(command=cmd), '그리퍼')
+
     def shutdown(self):
         try:
             self.executor.shutdown(timeout_sec=1.0)
@@ -196,7 +264,8 @@ class RosBackend(QObject):
         res = future.result()
         if res is None:
             return False, f'{label}: 응답 없음'
-        return bool(res.success), res.message or ('성공' if res.success else '실패')
+        ok = bool(res.success)              # 두산 서비스는 message가 없음
+        return ok, getattr(res, 'message', '') or f'{label}: {"성공" if ok else "실패"}'
 
     # ================================================================ 구독 (ROS 스레드)
     def _spin_loop(self):
@@ -221,10 +290,16 @@ class RosBackend(QObject):
         self.alarm.emit(self.conv.alarm(m))
 
     def _on_point(self, m):
-        self.point.emit(self.conv.point(m))
+        d = self.conv.point(m)
+        if d['kind'] == CHECK9:
+            self.live.new_point()           # 이 점은 끝남: 다음 점을 셈 (같은 스레드라 순서 그대로)
+        self.point.emit(d)
 
-    def _on_live(self, m):
-        self.live.emit(self.conv.live(m))
+    def _on_probe(self, m):
+        """/rt_topic/seat_probe 100 Hz. live.wanted가 꺼져 있으면 바로 돌아갑니다."""
+        d = m.data
+        if self.live.wanted and len(d) == 3 and all(map(math.isfinite, d)):
+            self.live.frame(d[0], d[1], d[2])
 
     def _on_judged(self, m):
         self.judged.emit(self.conv.result(m))
@@ -268,14 +343,9 @@ class RosBackend(QObject):
         if v is not None:
             self.motion.emit({'speed_mm_s': v})
 
-    def _on_force(self, res):
-        f = tool_force(getattr(res, 'tool_force', None))
-        if f is not None:
-            self.motion.emit({'force_n': f[0], 'fz_n': f[1]})
-
     def _poll_torque(self):
-        """joint_states의 effort가 비었거나 0 · NaN뿐일 때만 두산 토크 서비스를 읽습니다 (계약서)."""
-        if self._effort_empty_t is None:
+        """joint_states의 effort가 비었거나 0 · NaN뿐이고 토크가 화면에 보일 때만 두산 토크 서비스를 읽습니다."""
+        if self._effort_empty_t is None or not self.torque_wanted:
             return
         if self._torque_busy:
             if time.monotonic() - self._torque_call_t < TORQUE_CALL_TIMEOUT_S:

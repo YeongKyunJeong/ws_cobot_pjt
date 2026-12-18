@@ -1,55 +1,57 @@
-"""검사 화면: 상단 바, 시트별 보기, 점 상세 · 알람 이력, 로그 서랍, 팝업 창, 하단 버튼."""
+"""
+검사 화면: 상단 바, 시트별 보기 (121칸 누름 시트 · 히트맵 · 판정), 오른쪽 탭, 로그 서랍, 팝업 창, 하단 버튼.
+
+오른쪽 탭: 현재 점 (지금 누르는 점, 실시간) · 점 상세 (고른 칸) · 수동 조작 (관절 · 그리퍼) · 알람 이력.
+"""
 
 from functools import partial
+import importlib.util
 import math
 import re
 import time
 
-from PyQt5.QtCore import pyqtSignal, QElapsedTimer, Qt, QTimer
-from PyQt5.QtGui import QColor
+from PyQt5.QtCore import pyqtSignal, QElapsedTimer, QRegularExpression, Qt, QTimer
+from PyQt5.QtGui import QColor, QRegularExpressionValidator
 from PyQt5.QtWidgets import (
     QAbstractItemView, QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
     QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .constants import (
     AMBER, BAR_ERR, BAR_MUTED, BAR_TEXT, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT,
-    ERR, ERROR, ESTOP, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN, grip_width_mm, INFO,
-    JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES, MANUAL, MUTED,
-    P_DONE, P_FAIL, P_MISS, P_NOW, P_NOW_LINE, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS,
-    PAUSED, POINTS,
-    POINTS_ROBOT, PRESS27, READY, RED, RED_SOFT, REWORK, RUNNING, STATE_COLOR_BAR,
-    STATE_TEXT, STEP_NAMES, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG,
-    TARGET_NORMAL, TEXT, THICKNESS, TORQUE_REF, VIOLET, WARN,
+    dense_cell, DENSE_GRID, DENSE_ORDER, DENSE_STEP_MM, ERR, ERROR, ESTOP, FAIL, GRADE_COLOR,
+    GRADE_TEXT, GREEN, GRIP_CLOSE_MM, GRIP_OPEN_MM, grip_width_mm, INFO, is_edge,
+    JOINT_LIMITS_DEG, JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT,
+    LOG_LINES, MANUAL, MANUAL_BIG_DEG, MANUAL_SPEEDS, MANUAL_STEP_DEG, MUTED, P_DONE, P_FAIL,
+    P_MISS, P_NOW,
+    P_NOW_LINE, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, PRESS27, READY, RED,
+    RED_SOFT, REWORK, RUNNING, SHEET_MM, STATE_COLOR_BAR, STATE_TEXT, STEP_TEXT, step_text,
+    STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG, TARGET_NORMAL, TEXT, THICKNESS,
+    to_robot, to_sheet, TORQUE_REF, VIOLET, WARN,
 )
-from .convert import (
-    estimate_stiffness, force_text, joint_order, joint_torques, speed_text,
-)
-from .drawing import flagged_points, render_heatmap, thick_text
+from .convert import joint_order, joint_torques, speed_text
+from .drawing import render_heatmap, signed, thick_text, view_frac
+from .grid import heat_values, MIN_GROUP, stiffness_pct, void_cells
 from .guide import guide
-from .judge_help import (
-    extra_reasons, method_html, point_reasons, reason_html, sheet_html,
-)
-from .plots import add_sample, CurvePlot, StiffPlot
-try:                                    # matplotlib 3D 히트맵 (없으면 QPainter로 그린 3D)
-    from .heat3d import Heat3DView
-except ImportError:
-    Heat3DView = None
+from .judge_help import method_html, point_reasons, reason_html, sheet_html
+from .live import DEPTH_MM, FORCE_BAR_N, meter
 from .widgets import (
-    dot_icon, GradeTile, label, Lamp, panel, ResultView, SheetCanvas, StageBar, StepBar,
+    CELL_AT, dot_icon, GradeTile, JointSlider, label, Lamp, panel, ResultView, SheetCanvas,
+    StageBar, StepBar,
 )
+
+HAS_3D = importlib.util.find_spec('matplotlib') is not None     # 3D 히트맵 (처음 볼 때 불러옴)
 
 
 def new_record(item):
     """시트 한 장의 화면 기록."""
-    return {'item': item, 'slot': 0, 'measured': {}, 'extras': [], 'result': None,
-            'final': False,
+    return {'item': item, 'slot': 0, 'result': None, 'final': False,
             'done': False, 'grade': None, 'finished': None,
             'step_times': {}, 'robot_times': {},   # 단계 → 초 (HMI 측정 / InspectionResult.step_times)
-            'check9': {},       # PRESS27 점 번호(1~27) → '의심' · '이상' · '작은 기공' · '정상' · '애매'
-            # 그래프 (/inspection/live): 점 키(27점 = 번호 0부터, CHECK9 = 이름표) → 곡선
-            'curves': {}}
+            'points': {},       # 고밀도 121점: (행, 열) → 점 (MeasurePoint + number 1~121 · cell)
+            'other_warned': False}      # 27점 방식 점을 받아 한 번 알렸는지
 
 
 HELP_TEXT = [
@@ -63,31 +65,39 @@ HELP_TEXT = [
            '1단계부터 다시 검사해요.'),
     ('비상정지', '로봇을 즉시 멈춰요. 언제든 누를 수 있어요. 위험할 때는 컨트롤러의 실물 '
              '비상정지 버튼을 누르세요.'),
+    ('현재 점 · 점 상세',
+     '현재 점은 지금 누르는 점(측정 4단계)의 최대 힘 · 누른 깊이를 실시간으로 보여 줘요. '
+     '점 상세는 시트에서 누른 칸을 보여 줘요. 칸을 누르면 점 상세로 바뀌어요.'),
+    ('수동 조작',
+     '작동 중이 아닐 때(대기 · 일시정지 · 오류 · 비상정지) 써요. 수동 조작 켜기를 누른 뒤 슬라이더를 끌어 '
+     f'놓거나 − / +를 누르면 그 관절 · 그리퍼가 움직여요. {MANUAL_BIG_DEG:.0f}°보다 크게 움직이면 한 번 더 '
+     '물어요. 켜 둔 동안은 작업 시작 · 재개 · 리셋이 막히고, 다른 탭으로 가면 꺼져요. 일시정지 중에 수동으로 '
+     '움직였으면 재개 대신 리셋하세요 (멈춘 자리에서 이어 하면 위험해요).'),
 ]
-LIVE_STALE_S = 1.5      # 이만큼 /inspection/live가 안 오면 실시간 칸을 지움
-LIVE_TARGET_N = 25.0    # 실시간 힘 막대의 끝 (검사 target_force_n)
-MOTION_STALE_S = 2.0    # 속도 · 외력이 이만큼 안 오면 '-'
+TAB_NOW, TAB_DETAIL, TAB_MANUAL, TAB_ALARM = range(4)
+TAB_PAGE = (0, 0, 1, 2)     # 탭 → side_stack 쪽 (현재 점과 점 상세는 같은 글 자리를 씀)
+MANUAL_STATES = (READY, PAUSED, ERROR, ESTOP)     # 수동 조작을 쓸 수 있는 셀 상태 (작동 중만 안 됨)
+GRIP_STEP_MM = 5.0          # 그리퍼 − / + 한 번
+MANUAL_SETTLE_S = 0.6       # 관절 이동을 보낸 뒤 이만큼은 '움직이는 중'으로 봄 (joint_states가 늦게 따라옴)
+MOTION_STALE_S = 2.0    # 속도가 이만큼 안 오면 '-'
+LIVE_STALE_S = 1.0      # 실시간 최대 힘 · 깊이가 이만큼 안 오면 '기다리는 중'
 SIDE_GROW_S = 1.0       # 점 상세 글자를 다시 키우기 전에 기다리는 시간
+WEB_EVERY = 2           # 웹 값은 화면 갱신(0.25초) 2번에 한 번 (웹 화면이 0.5초마다 읽음)
 SCROLL_BG = f'QScrollArea, QScrollArea > QWidget > QWidget {{background:{PANEL};}}'
 LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
-POINT_COLUMNS = ['번호', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
-
-
-def check9_label(extras, zone, x, y):
-    """지금 누르는 CHECK9 점의 이름표. 이미 잰 자리를 다시 누르면 그 이름표를 그대로 씁니다."""
-    same = [e for e in extras if e['zone'] == zone]
-    again = next((e for e in same
-                  if abs(e['x_mm'] - x) < 1 and abs(e['y_mm'] - y) < 1), None)
-    return again['label'] if again else f'{zone}-{len(same) + 1}'
+POINT_COLUMNS = ['번호', '행-열', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
 
 
 class MainPage(QWidget):
 
     logout = pyqtSignal()
 
-    def __init__(self, backend, db):
+    def __init__(self, backend, db, web_state=None):
         super().__init__()
         self.backend, self.db = backend, db
+        self.web_state = web_state            # 작업자용 웹 화면에 내보낼 값 (없으면 안 내보냄)
+        params = getattr(backend, 'params', None) or {}
+        self.slot_count = max(1, int(params.get('slot_count', getattr(backend, 'SLOTS', 2))))
         self.user = 'admin'
         self.cell = backend.snapshot()
         self.prev_counts = self._counts(self.cell)
@@ -96,12 +106,26 @@ class MainPage(QWidget):
         self.run_open = False
         self.run_started = False          # 새 작업을 연 뒤 RUNNING을 한 번이라도 받았는지
         self.alarms, self.logs, self.log_level = [], [], None
-        self.current_pos, self.current_msg = None, None
-        self.live_msg = None                  # 지금 누르는 점의 실시간 값 (/inspection/live)
-        self.live_buf = None                  # 지금 누르는 점의 곡선 (끝나면 rec['curves']로)
+        self.current_pos, self.current_msg = None, None     # 방금 잰 점 (로봇 좌표 · 점)
+        self.live = None                      # 지금 누르는 점의 실시간 값 (RT 토픽, live.py)
+        self.side_tab = TAB_DETAIL            # 오른쪽 탭 (TAB_*)
+        self.manual_armed = False             # 수동 조작 켬 (켜 둔 동안 작업 시작 · 리셋 막힘)
+        self.manual_speed = 0                 # MANUAL_SPEEDS 번호 (처음은 느리게)
+        self.manual_target = [None] * 6       # 보낸 목표 각도 (°), 도착하면 None
+        self.manual_sent_t = -math.inf        # 마지막 관절 이동을 보낸 시각
+        self.manual_moved = False             # 켠 뒤 관절 이동을 보냈는지 (끌 때 정지를 보냄)
+        self.armed_state = None               # 켤 때의 셀 상태 (바뀌면 끔)
+        self.manual_calling = False           # 수동 명령 응답을 기다리는 중 (그동안 다른 명령은 안 보냄)
+        self.manual_dirty = False             # 대기가 아닐 때 수동으로 움직였음 → 재개 막고 리셋 (대기 · 작동에서 풂)
+        self.grip_target = None               # 보낸 그리퍼 목표 폭 (mm), 도착하면 None
+        self.joint_msg, self.joint_rx, self.joint_moving = None, 0.0, False
+        self.grip_msg, self.grip_rx = None, 0.0
         self.view, self.kind = 0, STIFFNESS
         self.dim = 0                          # 히트맵 0 = 2D, 1 = 3D
+        self.heat3d = None                    # 3D 히트맵 (matplotlib, 처음 3D를 누를 때 만듦)
+        self.has_3d = HAS_3D
         self.accum_ms = 0
+        self.ticks = 0
         self.clock = QElapsedTimer()
         self.last_rx, self.latency, self.link_ok = time.monotonic(), None, True
         self.cur_step = None                  # (item, step, 작동 구간 시작 시각 또는 None) 지금 단계
@@ -124,19 +148,17 @@ class MainPage(QWidget):
         self._robot_popup()
         self._judge_popup()
         self.popups = (self.help, self.points, self.times, self.robot_win, self.judge_win)
-        self.heat_cache = None                # (키, 2D 히트맵 그림): 지금 보는 것 한 장만
-        self.joint_msg, self.joint_rx, self.joint_moving = None, 0.0, False
-        self.grip_msg, self.grip_rx = None, 0.0
 
         backend.state.connect(self.on_state)
         backend.point.connect(self.on_point)
-        backend.live.connect(self.on_live)
         backend.judged.connect(self.on_judged)
         backend.result.connect(self.on_result)
         backend.joints.connect(self.on_joints)
         backend.gripper.connect(self.on_gripper)
         if hasattr(backend, 'motion'):
             backend.motion.connect(self.on_motion)
+        if hasattr(backend, 'probe'):
+            backend.probe.connect(self.on_probe)
         backend.alarm.connect(self.on_alarm)
         backend.sheet_cleared.connect(self.on_sheet_cleared)
         self.tick = QTimer(self)
@@ -243,7 +265,7 @@ class MainPage(QWidget):
             head.addWidget(b)
         head.addSpacing(14)
         self.dim_group, self.dim_buttons = self._segmented(['2D', '3D'], self._set_dim)
-        for b in self.dim_buttons:              # 히트맵일 때만 보임
+        for b in self.dim_buttons:              # 히트맵일 때만 보임 (matplotlib가 없으면 3D 없음)
             head.addWidget(b)
         head.addStretch(1)
         self.kind_group, self.kind_buttons = self._segmented(['강성 (%)', '두께 (mm)'], self._set_kind)
@@ -259,9 +281,6 @@ class MainPage(QWidget):
         self.result_view = ResultView()
         self.stack.addWidget(self.canvas)
         self.stack.addWidget(self.result_view)
-        self.heat3d = Heat3DView() if Heat3DView is not None else None
-        if self.heat3d is not None:
-            self.stack.addWidget(self.heat3d)
         sp.addWidget(self.stack, 1)
         row.addWidget(sheet_panel, 1)
 
@@ -281,8 +300,13 @@ class MainPage(QWidget):
         sl.setContentsMargins(14, 10, 14, 12)
         sl.setSpacing(8)
         tabs = QHBoxLayout()
-        self.tab_group, self.tab_buttons = self._segmented(['점 상세', '알람 이력'], self._set_tab)
-        for b in self.tab_buttons:
+        # 현재 점 · 점 상세는 따로 고릅니다 (같은 글 자리를 쓰지만 보여 주는 점이 다름)
+        self.tab_group, self.tab_buttons = self._segmented(
+            ['● 현재 점', '점 상세', '수동 조작', '알람 이력'], self._set_tab, checked=TAB_DETAIL)
+        tips = ('지금 누르는 점의 최대 힘 · 누른 깊이를 실시간으로 봐요 (측정 4단계)',
+                '시트에서 누른 칸의 측정값을 봐요', '관절 · 그리퍼 슬라이더 (작동 중이 아닐 때)', '')
+        for b, tip in zip(self.tab_buttons, tips):
+            b.setToolTip(tip)
             tabs.addWidget(b)
         tabs.addStretch(1)
         sl.addLayout(tabs)
@@ -308,19 +332,22 @@ class MainPage(QWidget):
         self.side_scale = 1.0       # 점 상세 글자 배율: 스크롤 없이 들어가게 (_fit_side)
         self.side_html = ''
         self.side_grow_t = None     # 한 단계 큰 글자가 들어가기 시작한 시각 (1초 넘게 그러면 키움)
-        detail_page = QWidget()                 # 점 상세: 왼쪽 글, 오른쪽 그래프 2개 (위 · 아래)
+        detail_page = QWidget()                 # 점 상세: 왼쪽 글, 오른쪽 그래프 자리
+        detail_page.setObjectName('detail')     # 글과 그래프 자리 사이 틈도 패널 색으로
+        detail_page.setAttribute(Qt.WA_StyledBackground, True)
+        detail_page.setStyleSheet(f'QWidget#detail {{background:{PANEL};}}')
         dl = QHBoxLayout(detail_page)
         dl.setContentsMargins(0, 0, 0, 0)
         dl.setSpacing(10)
         dl.addWidget(side_scroll, 4)
-        graphs = QVBoxLayout()
-        graphs.setSpacing(8)
-        self.curve_plot = CurvePlot()
-        self.stiff_plot = StiffPlot()
-        graphs.addWidget(self.curve_plot, 1)
-        graphs.addWidget(self.stiff_plot, 1)
-        dl.addLayout(graphs, 5)
+        # 그래프 자리: 판정 지표는 알고리즘팀이 정하는 대로 넣을 예정이라 지금은 비워 둡니다
+        self.graph_slot = label('그래프 자리\n(판정 지표가 정해지면 추가)', 15, MUTED)
+        self.graph_slot.setAlignment(Qt.AlignCenter)
+        self.graph_slot.setStyleSheet(f'color:{MUTED};font-size:15px;background:{PANEL};'
+                                      f'border:2px dashed {LINE};border-radius:10px;')
+        dl.addWidget(self.graph_slot, 5)
         self.side_stack.addWidget(detail_page)
+        self.side_stack.addWidget(self._manual_page())
         self.side_stack.addWidget(alarm_scroll)
         self.side_stack.setStyleSheet(f'QStackedWidget {{background:{PANEL};}}')
         sl.addWidget(self.side_stack, 1)
@@ -341,6 +368,150 @@ class MainPage(QWidget):
         lay.addLayout(row, 1)
         self._set_view(0)
         return body
+
+    def _manual_page(self):
+        """
+        수동 조작 탭: 켜기 · 속도 · 정지, 관절 J1~J6 슬라이더, 그리퍼 열기 / 닫기.
+
+        슬라이더는 지금 관절 각도를 따라가고, 손잡이를 끌어 놓으면 그 각도로 움직입니다 (_move_joint).
+        """
+        page = QWidget()
+        page.setObjectName('manual')
+        page.setAttribute(Qt.WA_StyledBackground, True)
+        page.setStyleSheet(f'QWidget#manual {{background:{PANEL};}}')
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 4, 8, 4)
+        lay.setSpacing(10)
+        self.manual_status = QLabel()
+        self.manual_status.setWordWrap(True)
+        self.manual_status.setTextFormat(Qt.RichText)
+        lay.addWidget(self.manual_status)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.arm_btn = QPushButton('수동 조작 켜기')
+        self.arm_btn.setObjectName('arm')
+        self.arm_btn.setCheckable(True)
+        self.arm_btn.setMinimumHeight(44)
+        self.arm_btn.clicked[bool].connect(self._arm)
+        top.addWidget(self.arm_btn)
+        top.addSpacing(6)
+        top.addWidget(label('속도', 15, MUTED))
+        self.mspeed_group, self.mspeed_buttons = self._segmented(
+            [f'{name} {v:.0f}°/s' for name, v in MANUAL_SPEEDS], self._set_manual_speed)
+        for b in self.mspeed_buttons:
+            b.setObjectName('chip')
+            top.addWidget(b)
+        top.addStretch(1)
+        self.mstop_btn = QPushButton('■ 정지')
+        self.mstop_btn.setObjectName('mstop')
+        self.mstop_btn.setMinimumHeight(44)
+        self.mstop_btn.setToolTip('수동으로 보낸 관절 이동을 부드럽게 멈춰요 (두산 move_stop). '
+                                  '위험할 때는 비상정지를 누르세요')
+        self.mstop_btn.clicked.connect(self._manual_stop)
+        top.addWidget(self.mstop_btn)
+        lay.addLayout(top)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        self.joint_ctrls, self.joint_entries = [], []
+        for k, name in enumerate(JOINTS):
+            lo, hi = JOINT_LIMITS_DEG[k]
+            minus, plus = QPushButton('−'), QPushButton('+')
+            for b, d in ((minus, -MANUAL_STEP_DEG), (plus, MANUAL_STEP_DEG)):
+                b.setObjectName('small')
+                b.setFixedSize(44, 36)
+                b.setToolTip(f'{name} {d:+.0f}°')
+                b.clicked.connect(partial(self._nudge, k, d))
+            slider = JointSlider(lo, hi)
+            slider.setToolTip(f'{name}: {lo:+.0f}° ~ {hi:+.0f}° · 끌어 놓으면 그 각도로 움직여요')
+            slider.valueChanged.connect(partial(self._slider_moved, k))
+            slider.sliderReleased.connect(partial(self._slider_released, k))
+            angle = label('-', 17, TEXT, True)
+            angle.setMinimumWidth(76)
+            angle.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            target = label('', 14, MUTED)
+            target.setMinimumWidth(96)
+            entry = self._number_box('°', f'{name} 각도(°)를 넣고 Enter: {lo:+.0f} ~ {hi:+.0f}',
+                                     partial(self._joint_typed, k))
+            row = (label(name, 16, TEXT, True), minus, slider, plus, entry, angle, target)
+            for col, w in enumerate(row):
+                grid.addWidget(w, k, col)
+            self.joint_ctrls.append((minus, slider, plus, angle, target))
+            self.joint_entries.append(entry)
+        # 그리퍼: 관절과 같은 줄 모양 (0.1 mm, 0 = 닫힘 ~ 110 mm = 열림)
+        gminus, gplus = QPushButton('−'), QPushButton('+')
+        for b, d in ((gminus, -GRIP_STEP_MM), (gplus, GRIP_STEP_MM)):
+            b.setObjectName('small')
+            b.setFixedSize(44, 36)
+            b.setToolTip(f'그리퍼 {d:+.0f} mm')
+            b.clicked.connect(partial(self._grip_nudge, d))
+        self.grip_slider = JointSlider(GRIP_CLOSE_MM, GRIP_OPEN_MM)
+        self.grip_slider.setToolTip(f'그리퍼 폭 {GRIP_CLOSE_MM:.0f} ~ {GRIP_OPEN_MM:.0f} mm · '
+                                    '끌어 놓으면 그 폭으로 움직여요')
+        self.grip_slider.valueChanged.connect(self._grip_slider_moved)
+        self.grip_slider.sliderReleased.connect(
+            lambda: self._grip(self.grip_slider.value() / 10))
+        self.grip_width = label('-', 17, TEXT, True)
+        self.grip_width.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.grip_goal = label('', 14, MUTED)
+        self.grip_entry = self._number_box(
+            'mm', f'그리퍼 폭(mm)을 넣고 Enter: {GRIP_CLOSE_MM:.0f} ~ {GRIP_OPEN_MM:.0f}',
+            self._grip_typed)
+        row = (label('그리퍼', 16, TEXT, True), gminus, self.grip_slider, gplus, self.grip_entry,
+               self.grip_width, self.grip_goal)
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f'background:{LINE};')
+        grid.addWidget(line, len(JOINTS), 0, 1, len(row))
+        for col, w in enumerate(row):
+            grid.addWidget(w, len(JOINTS) + 1, col)
+        self.grip_ctrls = (gminus, self.grip_slider, gplus)
+        grid.setColumnStretch(2, 1)
+        lay.addLayout(grid)
+
+        grip = QHBoxLayout()
+        grip.setSpacing(8)
+        self.mgrip_text = QLabel()
+        self.mgrip_text.setTextFormat(Qt.RichText)
+        grip.addWidget(self.mgrip_text, 1)
+        self.grip_open_btn = QPushButton(f'그리퍼 열기 ({GRIP_OPEN_MM:.0f} mm)')
+        self.grip_close_btn = QPushButton(f'그리퍼 닫기 ({GRIP_CLOSE_MM:.0f} mm)')
+        for b, w in ((self.grip_open_btn, GRIP_OPEN_MM), (self.grip_close_btn, GRIP_CLOSE_MM)):
+            b.setMinimumHeight(44)
+            b.clicked.connect(partial(self._grip, w))
+            grip.addWidget(b)
+        lay.addLayout(grip)
+        note = label(f'작동 중이 아닐 때(대기 · 일시정지 · 오류 · 비상정지) 움직여요. 슬라이더 손잡이를 끌어 '
+                     f'놓거나 − / + (관절 {MANUAL_STEP_DEG:.0f}°, 그리퍼 {GRIP_STEP_MM:.0f} mm)를 '
+                     '누르거나, 옆 칸에 수를 넣고 Enter를 누르면 '
+                     f'그것만 움직이고, 관절이 {MANUAL_BIG_DEG:.0f}°보다 크면 한 번 더 물어요. 움직이는 동안에는 '
+                     '다음 관절 명령을 받지 않아요. 켜 둔 동안 작업 시작 · 재개 · 리셋은 막히고, 다른 탭으로 '
+                     '가면 꺼져요. 일시정지 중에 움직였으면 재개 대신 리셋해요 (홈으로 간 뒤 그 시트를 1단계부터).',
+                     13, MUTED)
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        lay.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        scroll.setStyleSheet(SCROLL_BG)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        return scroll
+
+    def _number_box(self, unit, tip, on_enter):
+        """수동 조작 수치 입력 칸. Enter를 눌러야만 움직입니다 (다른 곳을 눌러 칸을 떠나도 안 보냄)."""
+        box = QLineEdit()
+        box.setObjectName('num')
+        box.setPlaceholderText(unit)
+        box.setToolTip(tip)
+        box.setFixedWidth(92)
+        box.setAlignment(Qt.AlignRight)
+        number = QRegularExpression(r'[-+]?\d{0,3}([.,]\d?)?')     # 숫자 · 부호 · 소수 한 자리만
+        box.setValidator(QRegularExpressionValidator(number))
+        box.returnPressed.connect(on_enter)
+        return box
 
     def _log_drawer(self):
         box = panel('drawer')
@@ -418,16 +589,12 @@ class MainPage(QWidget):
         self.help_btn.setObjectName('small')
         self.help_btn.clicked.connect(self._toggle_help)
         foot.addWidget(self.feedback, 1)
-        # 도움말 왼쪽: 로봇 손끝 속도 · 툴(그리퍼) 외력 실시간 (글자만, 누르는 곳 아님)
+        # 도움말 왼쪽: 로봇 손끝 속도 (글자만, 누르는 곳 아님). 누르는 힘은 점 상세의 현재 점에서 봄
         self.speed_text = QLabel()
-        self.force_text = QLabel()
-        for w, tip in ((self.speed_text, '로봇 손끝(TCP) 이동 속도 · 두산 get_current_velx (base 기준)'),
-                       (self.force_text, '툴(그리퍼)이 받는 외력 크기 √(Fx²+Fy²+Fz²) · 두산 get_tool_force\n'
-                                         '힘 센서 없이 관절 토크로 어림한 값이라 쉬고 있어도 몇 N 나올 수 있어요')):
-            w.setTextFormat(Qt.RichText)
-            w.setToolTip(tip)
-            w.setMinimumWidth(150)
-            foot.addWidget(w)
+        self.speed_text.setTextFormat(Qt.RichText)
+        self.speed_text.setToolTip('로봇 손끝(TCP) 이동 속도 · 두산 get_current_velx (base 기준)')
+        self.speed_text.setMinimumWidth(150)
+        foot.addWidget(self.speed_text)
         foot.addSpacing(8)
         foot.addWidget(self.help_btn)
         lay.addLayout(foot)
@@ -462,8 +629,8 @@ class MainPage(QWidget):
             lay.addWidget(w)
 
     def _points_popup(self):
-        self.points, lay, self.points_title = self._popup_frame('점 측정', 760)
-        self.table = QTableWidget(len(POINTS), len(POINT_COLUMNS))
+        self.points, lay, self.points_title = self._popup_frame('점 측정', 820)
+        self.table = QTableWidget(len(DENSE_GRID), len(POINT_COLUMNS))
         self.table.setHorizontalHeaderLabels(POINT_COLUMNS)
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -472,7 +639,7 @@ class MainPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.setFixedHeight(30 * 12 + 34)
-        self.table.cellClicked.connect(lambda r, _c: self._select(self._row_key(r)))
+        self.table.cellClicked.connect(lambda r, _c: self._select(DENSE_GRID[r][:2]))
         lay.addWidget(self.table)
         self.points_note = label('', 14, MUTED)
         self.points_note.setWordWrap(True)
@@ -486,7 +653,7 @@ class MainPage(QWidget):
         self.time_rows = []
         for k in range(1, 12):
             number = label(str(k), 14, MUTED)
-            name = label(STEP_NAMES[k], 15, TEXT)
+            name = label(STEP_TEXT[k], 15, TEXT)
             bar = StepBar()
             value = label('', 15, TEXT)
             value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -508,7 +675,7 @@ class MainPage(QWidget):
         lay.addWidget(self.times_avg)
 
     def _robot_popup(self):
-        self.motion = {}                      # 'speed_mm_s' · 'force_n' · 'fz_n' → (값, 받은 시각)
+        self.motion = {}                      # 'speed_mm_s' → (값, 받은 시각)
         self.robot_win, lay, _t = self._popup_frame('로봇 상태', 620)
         self.robot_age = label('', 14, MUTED)
         lay.addWidget(self.robot_age)
@@ -607,8 +774,8 @@ class MainPage(QWidget):
         self._toggle(self.help)
 
     def _toggle_points(self):
-        self._refresh_points()
         self._toggle(self.points)
+        self._refresh_points()
 
     def _toggle_times(self):
         self._toggle(self.times)
@@ -631,12 +798,17 @@ class MainPage(QWidget):
         QTimer.singleShot(0, lambda: [self._place(f) for f in self.popups if f.isVisible()])
 
     # ================================================================ 버튼
-    def _call(self, name, fn):
+    def _call(self, name, fn, category='명령', fail=ERR):
         ok, message = fn()
         self.feedback.setText(message)
         self.feedback.setStyleSheet(f'color:{BAR_MUTED if ok else BAR_ERR};font-size:14px;')
-        self.log(INFO if ok else ERR, '명령', f'{name} → {"성공" if ok else "실패"}: {message}')
+        self.log(INFO if ok else fail, category, f'{name} → {"성공" if ok else "실패"}: {message}')
         return ok
+
+    def _say(self, text, bad=True):
+        """아래 바 안내 글 (명령을 보내지 않고 막았을 때)."""
+        self.feedback.setText(text)
+        self.feedback.setStyleSheet(f'color:{BAR_ERR if bad else BAR_MUTED};font-size:14px;')
 
     def _start(self):
         if not self.run_open and self.cell['state'] == READY:
@@ -646,6 +818,10 @@ class MainPage(QWidget):
     def _pause_or_resume(self):
         if self.cell['state'] == PAUSED:
             step, item = self.cell['step'], self.cell['item_id']
+            if self.manual_armed or self.manual_dirty:
+                self._say('수동 조작을 끄세요' if self.manual_armed else
+                          '일시정지 중에 수동으로 움직여서 재개할 수 없어요. 리셋하세요')
+                return
             if not self._call('재개', self.backend.resume):
                 # 예: 로봇이 시트를 들고 있음 · 시트가 이미 검사대 위 (task_manager가 이유를 줌)
                 QMessageBox.warning(self, '재개할 수 없어요', self.feedback.text())
@@ -661,12 +837,11 @@ class MainPage(QWidget):
 
         판정이 이미 왔으면 측정이 끝난 것이므로 그대로 둡니다.
         """
-        if rec['result'] or not (rec['measured'] or rec['extras']):
+        if rec['result'] or not rec['points']:
             return
-        rec.update(measured={}, extras=[], check9={}, curves={})
-        self.live_buf = None
+        rec['points'] = {}
         self.db.discard(rec['item'])
-        self.current_pos = self.current_msg = self.live_msg = None
+        self.current_pos = self.current_msg = None
         self.log(INFO, '측정', f"시트 #{rec['item']} {why}: 1번 점부터 다시 재요 (이전 측정값은 버림)")
         if rec['item'] == self.view_item:
             self._refresh_view()
@@ -692,6 +867,7 @@ class MainPage(QWidget):
             return
         for frame in self.popups:
             frame.hide()
+        self._disarm('로그아웃해서 수동 조작을 껐어요')
         self.log(INFO, '접속', f'{self.user} 로그아웃')
         self.logout.emit()
 
@@ -701,12 +877,28 @@ class MainPage(QWidget):
 
     def _set_view(self, i):
         self.view = i
-        for b in self.kind_buttons + self.dim_buttons:
+        self.view_group.button(i).setChecked(True)  # 코드에서 바꿔도 탭 표시가 맞게
+        for b in self.kind_buttons:
             b.setVisible(i == 1)
-        mpl3d = i == 1 and self.dim and self.heat3d is not None
-        self.stack.setCurrentIndex(1 if i == 2 else 2 if mpl3d else 0)
-        self.canvas.mode = ('3d' if self.dim else 'image') if i == 1 else 'press'
+        for b in self.dim_buttons:
+            b.setVisible(i == 1 and self.has_3d)
+        use3d = i == 1 and self.dim and self._heat3d() is not None
+        self.stack.setCurrentIndex(1 if i == 2 else 2 if use3d else 0)
+        self.canvas.mode = 'heat' if i == 1 else 'press'
         self._refresh_canvas()
+
+    def _heat3d(self):
+        """3D 히트맵 위젯. matplotlib가 무거워 처음 3D를 볼 때 불러옵니다 (없으면 None)."""
+        if self.heat3d is None and self.has_3d:
+            try:
+                from .heat3d import Heat3DView
+            except ImportError as e:
+                self.has_3d = False
+                self.log(WARN, '화면', f'3D 히트맵을 띄우지 못했습니다: {e}')
+                return None
+            self.heat3d = Heat3DView()
+            self.stack.addWidget(self.heat3d)
+        return self.heat3d
 
     def _set_dim(self, i):
         """히트맵 2D (그림) / 3D (곡면, 끌어서 돌리기)."""
@@ -718,8 +910,16 @@ class MainPage(QWidget):
         self._refresh_canvas()
 
     def _set_tab(self, i):
-        self.tab_buttons[i].setChecked(True)
-        self.side_stack.setCurrentIndex(i)
+        """오른쪽 탭 (TAB_*). 수동 조작 탭을 떠나면 수동 조작을 끕니다 (움직이는 중이면 멈춤)."""
+        if self.side_tab == TAB_MANUAL and i != TAB_MANUAL:
+            self._disarm('다른 탭으로 옮겨서 수동 조작을 껐어요')
+        self.side_tab = i
+        self.tab_buttons[i].setChecked(True)            # 코드에서 바꿔도 탭 표시가 맞게
+        self.side_stack.setCurrentIndex(TAB_PAGE[i])
+        if i in (TAB_NOW, TAB_DETAIL):
+            self._refresh_side()
+        elif i == TAB_MANUAL:
+            self._refresh_manual()
 
     def _set_filter(self, i):
         self.log_level = None if i == 0 else i - 1
@@ -728,32 +928,15 @@ class MainPage(QWidget):
         for e in shown[-LOG_LINES:]:
             self.log_view.appendHtml(self._log_html(e))
 
-    def _select(self, key):
-        """점 고르기. key = PRESS27 점 번호(0부터) 또는 CHECK9 이름표 (예: '11-3')."""
-        self.canvas.selected = key
-        self.canvas.update()
+    def _select(self, cell):
+        """칸 고르기. cell = (행, 열). 점 상세 탭으로 바꿔 그 칸을 보여 줍니다."""
+        self.canvas.selected = cell
+        self.canvas.refresh()
         if self.view == 1 and self.dim:
-            self._refresh_canvas()              # 3D에도 고른 점 표시
-        self._set_tab(0)
-        self._refresh_side()
-        row = self._key_row(key)
-        if row is not None:
-            self.table.selectRow(row)
-
-    def _key_row(self, key):
-        """점 측정 표의 줄: 27점 다음에 CHECK9 점이 누른 순서대로."""
-        if isinstance(key, int):
-            return key
-        rec = self.records.get(self.view_item)
-        labels = [e['label'] for e in rec['extras']] if rec else []
-        return len(POINTS) + labels.index(key) if key in labels else None
-
-    def _row_key(self, row):
-        if row < len(POINTS):
-            return row
-        rec = self.records.get(self.view_item)
-        extras = rec['extras'] if rec else []
-        return extras[row - len(POINTS)]['label'] if row - len(POINTS) < len(extras) else None
+            self._refresh_canvas()              # 3D에도 고른 칸 표시
+        self._set_tab(TAB_DETAIL)
+        if cell in DENSE_ORDER:
+            self.table.selectRow(DENSE_ORDER[cell])
 
     def _view_sheet(self, item):
         if item not in self.records:
@@ -762,6 +945,339 @@ class MainPage(QWidget):
         self.follow = item == self.live_item
         self._rebuild_chips()
         self._refresh_view()
+
+    # ================================================================ 수동 조작
+    def _confirm(self, title, text):
+        return QMessageBox.question(self, title, text) == QMessageBox.Yes
+
+    def _support(self):
+        fn = getattr(self.backend, 'manual_support', None)
+        return fn() if fn else {'joints': False, 'gripper': False,
+                                'note': '이 백엔드는 수동 조작을 지원하지 않아요'}
+
+    def _manual_block(self):
+        """수동 조작을 못 하는 이유 (할 수 있으면 None). 작동 중 · 리셋으로 홈에 가는 중이면 안 됨."""
+        sup = self._support()
+        st = self.cell['state']
+        if not (sup['joints'] or sup['gripper']):
+            return sup.get('note') or '수동 조작을 쓸 수 없어요'
+        if not self.link_ok:
+            return '로봇과 연결이 끊겼어요'
+        if self.resetting:
+            return '리셋으로 홈에 가는 중이에요'
+        if st not in MANUAL_STATES:
+            return f'{STATE_TEXT[st]}에는 못 써요 (대기 · 일시정지 · 오류 · 비상정지에서만)'
+        return None
+
+    def _manual_q(self):
+        """지금 관절 각도 (°, J1~J6). joint_states가 JOINT_STALE_S 넘게 안 왔으면 None."""
+        m = self.joint_msg
+        if m is None or time.monotonic() - self.joint_rx > JOINT_STALE_S:
+            return None
+        q = self._joint_values(m)[0]
+        if len(q) < 6 or not all(math.isfinite(v) for v in q):
+            return None
+        return [math.degrees(v) for v in q]
+
+    def _joint_block(self):
+        why = self._manual_block()
+        if why:
+            return why
+        if not self.manual_armed:
+            return '수동 조작 켜기를 먼저 누르세요'
+        if not self._support()['joints']:
+            return self._support().get('note') or '관절을 움직일 수 없어요'
+        if self._manual_q() is None:
+            return '관절 값이 안 와요 (/dsr01/joint_states)'
+        return None
+
+    def _grip_block(self):
+        why = self._manual_block()
+        if why:
+            return why
+        if not self.manual_armed:
+            return '수동 조작 켜기를 먼저 누르세요'
+        if not self._support()['gripper']:
+            return self._support().get('note') or '그리퍼를 움직일 수 없어요'
+        return None
+
+    def _manual_busy(self):
+        return self.joint_moving or time.monotonic() - self.manual_sent_t < MANUAL_SETTLE_S
+
+    def _manual_call(self, name, fn):
+        """
+        수동 명령 하나를 보냅니다.
+
+        실제 셀은 응답을 기다리는 동안에도 화면이 돌아서 (비상정지가 눌리게), 그 사이 또 누른
+        관절 · 그리퍼 명령은 보내지 않습니다.
+        """
+        if self.manual_calling:
+            self._say('앞 명령의 응답을 기다리는 중이에요')
+            return False
+        self.manual_calling = True
+        try:
+            return self._call(name, fn, '수동 조작', WARN)
+        finally:
+            self.manual_calling = False
+
+    def _arm(self, on):
+        """수동 조작 켜기 / 끄기."""
+        if not on:
+            self._disarm('수동 조작을 껐어요')
+            return
+        why = self._manual_block()
+        if why:
+            self.arm_btn.setChecked(False)
+            self._say(f'수동 조작을 켤 수 없어요: {why}')
+        else:
+            self.manual_armed, self.manual_moved = True, False
+            self.armed_state = self.cell['state']
+            self.manual_target = [None] * 6
+            self.log(INFO, '수동 조작', '수동 조작을 켰어요 (작업 시작 · 리셋은 끌 때까지 막힘)')
+            self._say('수동 조작 켜짐 · 작업 시작 · 리셋은 끄면 다시 눌려요', bad=False)
+        self._apply_buttons()
+        self._refresh_manual()
+
+    def _disarm(self, why, stop=True):
+        """수동 조작을 끕니다. stop이면 수동으로 보낸 이동이 아직 움직이는 중일 때 정지를 보냅니다."""
+        if not self.manual_armed:
+            return
+        self.manual_armed = False
+        self.arm_btn.setChecked(False)
+        if stop and self.manual_moved and self._manual_busy():
+            self._call('정지', self.backend.stop_motion, '수동 조작', WARN)
+        self.manual_moved = False
+        self.manual_target = [None] * 6
+        self.grip_target = None
+        self.log(INFO, '수동 조작', why)
+        self._apply_buttons()
+        self._refresh_manual()
+
+    def _check_manual(self):
+        """
+        셀 상태가 바뀌면 (대기 → 오류도) 수동 조작을 끕니다. 다시 쓰려면 다시 켜야 합니다.
+
+        정지는 보내지 않습니다: 셀이 로봇을 움직이기 시작했을 수 있음.
+        """
+        if self.manual_dirty and self.cell['state'] in (READY, RUNNING):
+            self.manual_dirty = False           # 리셋으로 홈 → 대기 (또는 다른 곳에서 재개됨)
+            self._apply_buttons()
+        if self.manual_armed:
+            why = self._manual_block()
+            if why is None and self.cell['state'] != self.armed_state:
+                why = f"상태가 {STATE_TEXT[self.cell['state']]}(으)로 바뀌었어요"
+            if why:
+                self._disarm(f'수동 조작을 자동으로 껐어요: {why}', stop=False)
+        self._refresh_manual()
+
+    def _set_manual_speed(self, i):
+        self.manual_speed = i
+
+    def _nudge(self, k, d):
+        q = self._manual_q()
+        if q is not None:
+            self._move_joint(k, q[k] + d)
+        else:
+            self._say(f'움직일 수 없어요: {self._joint_block() or "관절 값이 안 와요"}')
+
+    def _slider_moved(self, k, value):
+        """끄는 동안 목표 각도를 보여 줍니다 (놓을 때 움직임)."""
+        _m, slider, _p, _a, target = self.joint_ctrls[k]
+        if slider.isSliderDown():
+            target.setText(f'→ {value / 10:+.1f}°')
+            target.setStyleSheet(f'color:{BLUE_TEXT};font-size:14px;font-weight:bold;')
+
+    def _slider_released(self, k):
+        self._move_joint(k, self.joint_ctrls[k][1].value() / 10)
+
+    def _typed(self, box, lo, hi, unit):
+        """입력 칸의 수 (범위 밖 · 숫자 아님이면 안내하고 None). 범위 밖은 자르지 않고 되묻습니다."""
+        try:
+            v = float(box.text().replace(',', '.'))
+        except ValueError:
+            self._say('숫자를 넣고 Enter를 누르세요')
+            return None
+        if not lo <= v <= hi:
+            self._say(f'범위 밖이에요: {lo:g} ~ {hi:g} {unit}')
+            box.selectAll()
+            return None
+        return v
+
+    def _joint_typed(self, k):
+        lo, hi = JOINT_LIMITS_DEG[k]
+        box = self.joint_entries[k]
+        v = self._typed(box, lo, hi, '°')
+        if v is not None and self._move_joint(k, v):
+            box.clear()
+
+    def _grip_typed(self):
+        v = self._typed(self.grip_entry, GRIP_CLOSE_MM, GRIP_OPEN_MM, 'mm')
+        if v is not None and self._grip(v):
+            self.grip_entry.clear()
+
+    def _move_joint(self, k, deg):
+        """관절 k를 deg(°)로. 다른 관절은 지금 각도 그대로 보냅니다 (두산 move_joint, 비동기)."""
+        why = self._joint_block()
+        if why is None and self._manual_busy():
+            why = '움직이는 중이에요. 멈춘 뒤 다시 하세요'
+        if why:
+            self._say(f'움직일 수 없어요: {why}')
+            self._refresh_manual()                      # 슬라이더를 지금 각도로 되돌림
+            return False
+        lo, hi = JOINT_LIMITS_DEG[k]
+        q = self._manual_q()
+        deg = min(hi, max(lo, deg))
+        delta = deg - q[k]
+        if abs(delta) < 0.05:
+            self._refresh_manual()
+            return True                                 # 이미 그 각도
+        name = JOINTS[k]
+        if abs(delta) > MANUAL_BIG_DEG and not self._confirm(
+                '크게 움직여요', f'{name}을 {q[k]:+.1f}° → {deg:+.1f}° ({delta:+.1f}°) 움직일까요?\n'
+                '로봇 주변에 사람 · 물건이 없는지 확인하세요.'):
+            self._refresh_manual()
+            return False
+        pos = list(q)
+        pos[k] = deg
+        vel = MANUAL_SPEEDS[self.manual_speed][1]
+        sent = self._manual_call(f'{name} {q[k]:+.1f}° → {deg:+.1f}° ({vel:.0f}°/s)',
+                                 lambda: self.backend.move_joints(pos, vel, vel * 2))
+        if sent:
+            self.manual_target[k] = deg
+            self.manual_sent_t = time.monotonic()
+            self.manual_moved = True
+            self._mark_dirty()
+        self._refresh_manual()
+        return sent
+
+    def _manual_stop(self):
+        self._call('정지', self.backend.stop_motion, '수동 조작', WARN)
+        self.manual_target = [None] * 6
+        self._refresh_manual()
+
+    def _mark_dirty(self):
+        """대기가 아닐 때 수동으로 움직이면 멈춘 작업을 그 자리에서 이어 할 수 없음: 재개를 막습니다."""
+        if self.cell['state'] != READY and not self.manual_dirty:
+            self.manual_dirty = True
+            self.log(WARN, '수동 조작', '작업이 멈춘 동안 수동으로 움직였어요. 재개 대신 리셋하세요 '
+                     '(홈으로 간 뒤 그 시트를 1단계부터)')
+            self._apply_buttons()
+
+    def _grip_now(self):
+        """지금 그리퍼 폭 (mm). /onrobot_joint_states가 JOINT_STALE_S 넘게 안 왔으면 None."""
+        g = self.grip_msg
+        if (g is None or not g.get('position') or not math.isfinite(g['position'][0])
+                or time.monotonic() - self.grip_rx > JOINT_STALE_S):
+            return None
+        return grip_width_mm(g['position'][0])
+
+    def _grip_nudge(self, d):
+        now = self._grip_now()
+        base = now if self.grip_target is None else self.grip_target
+        if base is None:
+            self._say('그리퍼 폭 값이 안 와요 (/onrobot_joint_states). 열기 · 닫기 버튼을 쓰세요')
+            return
+        self._grip(base + d)
+
+    def _grip_slider_moved(self, value):
+        if self.grip_slider.isSliderDown():
+            self.grip_goal.setText(f'→ {value / 10:.0f} mm')
+            self.grip_goal.setStyleSheet(f'color:{BLUE_TEXT};font-size:14px;font-weight:bold;')
+
+    def _grip(self, width):
+        """그리퍼를 width(mm)로. 대기가 아닐 때 여는 쪽이면 (시트 · 펜을 떨어뜨릴 수 있어) 묻습니다."""
+        why = self._grip_block()
+        if why:
+            self._say(f'그리퍼를 움직일 수 없어요: {why}')
+            self._refresh_manual()
+            return False
+        width = min(GRIP_OPEN_MM, max(GRIP_CLOSE_MM, width))
+        now = self._grip_now()
+        if now is not None and abs(width - now) < 0.5:
+            self._refresh_manual()
+            return True                                 # 이미 그 폭
+        opening = width > now if now is not None else width > GRIP_CLOSE_MM
+        st = self.cell['state']
+        if opening and st != READY and not self._confirm(
+                '그리퍼 열기', f'{STATE_TEXT[st]} 상태예요. 시트나 펜을 잡고 있으면 떨어져요.\n'
+                f'그리퍼를 {width:.0f} mm로 열까요?'):
+            self._refresh_manual()
+            return False
+        sent = self._manual_call(f'그리퍼 {"열기" if opening else "닫기"} ({width:.0f} mm)',
+                                 lambda: self.backend.gripper_move(width))
+        if sent:
+            self.grip_target = width
+            self._mark_dirty()
+        self._refresh_manual()
+        return sent
+
+    def _refresh_manual(self):
+        """수동 조작 탭 (보일 때만). 슬라이더는 끄는 중이 아니면 지금 각도를 따라갑니다."""
+        if self.side_tab != TAB_MANUAL:
+            return
+        why = self._manual_block()
+        armed = self.manual_armed
+        busy = self._manual_busy()
+        if why:
+            status = (f'<b style="color:{RED}">수동 조작을 쓸 수 없어요</b> '
+                      f'<span style="color:{TEXT}">· {why}</span>')
+        elif not armed:
+            status = (f'<b style="color:{TEXT}">수동 조작 꺼짐</b> <span style="color:{MUTED}">· '
+                      '켜면 슬라이더 · 그리퍼 버튼이 로봇을 움직여요</span>')
+        else:
+            status = (f'<b style="color:{AMBER}">● 수동 조작 켜짐</b> <span style="color:{TEXT}">· '
+                      f'{"움직이는 중" if busy else "멈춤"} · 작업 시작 · 재개 · 리셋 막힘</span>')
+        st = self.cell['state']
+        if why is None and st == ESTOP:
+            status += (f'<br><span style="color:{MUTED};font-size:14px">컨트롤러 실물 비상정지가 눌려 '
+                       '있으면 로봇이 움직이지 않아요 (명령이 실패로 나와요)</span>')
+        if self.manual_dirty and st == PAUSED:
+            status += (f'<br><span style="color:{RED};font-size:14px">일시정지 중에 수동으로 움직였어요 → '
+                       '재개 대신 리셋하세요</span>')
+        self.manual_status.setText(status)
+        self.manual_status.setStyleSheet(
+            f'background:{RED_SOFT if why else "#FEF3C7" if armed else PANEL2};'
+            f'border:1px solid {RED if why else AMBER if armed else LINE};border-radius:8px;'
+            'padding:6px 10px;font-size:16px;')
+        self.arm_btn.setEnabled(armed or why is None)
+        self.arm_btn.setChecked(armed)
+        self.arm_btn.setText('수동 조작 끄기' if armed else '수동 조작 켜기')
+        self.mspeed_buttons[self.manual_speed].setChecked(True)
+        self.mstop_btn.setEnabled(armed and self._support()['joints'])
+        q = self._manual_q()
+        usable = self._joint_block() is None
+        for k, (minus, slider, plus, angle, target) in enumerate(self.joint_ctrls):
+            for w in (minus, slider, plus, self.joint_entries[k]):
+                w.setEnabled(usable)
+            angle.setText(f'{q[k]:+.1f}°' if q else '-')
+            if slider.isSliderDown():
+                continue
+            if q:
+                slider.blockSignals(True)
+                slider.setValue(round(q[k] * 10))
+                slider.blockSignals(False)
+            t = self.manual_target[k]
+            if t is not None and q and abs(q[k] - t) < 0.3 and not busy:
+                t = self.manual_target[k] = None            # 도착
+            target.setText('' if t is None else f'목표 {t:+.1f}°')
+            target.setStyleSheet(f'color:{BLUE_TEXT};font-size:14px;')
+        grip_ok = self._grip_block() is None
+        for w in (*self.grip_ctrls, self.grip_entry, self.grip_open_btn, self.grip_close_btn):
+            w.setEnabled(grip_ok)
+        w = self._grip_now()
+        self.grip_width.setText('-' if w is None else f'{w:.0f} mm')
+        if not self.grip_slider.isSliderDown():
+            if w is not None:
+                self.grip_slider.blockSignals(True)
+                self.grip_slider.setValue(round(w * 10))
+                self.grip_slider.blockSignals(False)
+            g = self.grip_target
+            moving = '움직이는 중' in self._grip_html()
+            if g is not None and w is not None and abs(w - g) < 1.5 and not moving:
+                g = self.grip_target = None                 # 도착 (잡은 물건이 있으면 그 폭에서 멈춤)
+            self.grip_goal.setText('' if g is None else f'목표 {g:.0f} mm')
+            self.grip_goal.setStyleSheet(f'color:{BLUE_TEXT};font-size:14px;')
+        self.mgrip_text.setText(f'<span style="color:{MUTED}">상태</span> {self._grip_html()}')
 
     # ================================================================ 작업 (run)
     @staticmethod
@@ -781,7 +1297,7 @@ class MainPage(QWidget):
         self.live_item = self.view_item = 0
         self.follow = True
         self.canvas.selected = None
-        self.current_pos = self.current_msg = self.live_msg = None
+        self.current_pos = self.current_msg = self.live = None
         self.cur_step = None
         self.accum_ms = 0
         self.clock.invalidate()
@@ -858,7 +1374,7 @@ class MainPage(QWidget):
                      f"{STATE_TEXT[prev['state']]} → {STATE_TEXT[new]}")
         step_changed = s['step'] and (s['step'] != prev['step'] or s['item_id'] != prev['item_id'])
         if step_changed:
-            self.log(INFO, '단계', f"{s['step']}. {s['step_name']} · 시트 #{s['item_id']}")
+            self.log(INFO, '단계', f"{s['step']}. {step_text(s['step_name'])} · 시트 #{s['item_id']}")
             if s['step'] == 1:
                 self.log(INFO, '투입·배출', f"투입 시작 · {s['slot']}번 칸 · 시트 #{s['item_id']}")
             elif s['step'] == 10:
@@ -887,158 +1403,60 @@ class MainPage(QWidget):
         self.count.setText(f'작업 <b style="font-size:20px">{sum(counts)}</b>장')
         for g, n in zip((PASS, REWORK, FAIL, MANUAL), counts):
             self.tiles[g].set_count(n)
-        if s['step'] == 5 and s['item_id'] and s.get('detail') != prev.get('detail'):
-            self._check9_found(self._rec(s['item_id']), s.get('detail') or '')
         if s['step'] not in (4, 5, 6) and self.current_pos is not None:
             self.current_pos = None
             self._refresh_canvas()
         elif step_changed and (s['step'] == 4 or prev['step'] == 4):
-            self._refresh_canvas()
-        elif s.get('detail') != prev.get('detail') and 5 in (s['step'], prev['step']):
-            self._refresh_canvas()          # CHECK9: 다음 점 · 의심 · 이상 색
+            self._refresh_canvas()          # 4단계 시작 · 끝: 지금 누르는 칸 표시
         self._refresh_strip()
         self._apply_buttons()
         self._update_clock()
         self._refresh_link()
         self._refresh_side()
         self._refresh_times()
-
-    def on_live(self, m):
-        """/inspection/live: 지금 누르는 점의 힘 · 깊이. 점 상세가 실시간으로 바뀝니다."""
-        if m['item_id'] != self.live_item:
-            return
-        new_point = not self._same_point(self.live_msg, m)
-        now = time.monotonic()
-        self.live_msg = dict(m, rx=now)
-        self._rec(m['item_id'])                     # 시트 기록이 없으면 만듦
-        if new_point or self.live_buf is None:
-            name = self._live_items(m)[0][1].split(' · ')[-1]       # '7번' · '11-3'
-            self.live_buf = {'item': m['item_id'], 'msg': m, 'name': name,
-                             'group': self._group(m), 'samples': []}
-        add_sample(self.live_buf['samples'], now, max(0.0, m['depth_mm']), m['force_n'])
-        if m['item_id'] == self.view_item:
-            if new_point:
-                self._refresh_canvas()              # 누르는 위치 표시를 새 점으로
-            self._refresh_side()
-
-    @staticmethod
-    def _group(m):
-        """가장자리 · 안쪽 그룹 (CHECK9는 출발 PRESS27 점의 그룹)."""
-        n = m['point_idx'] if m['kind'] == PRESS27 and m['point_idx'] > 0 else m['zone']
-        return 'EDGE' if 1 <= n <= len(POINTS) and POINTS[n - 1][2] else 'INNER'
-
-    def _refresh_plots(self):
-        """
-        옆 그래프 2개 (같은 점): 위 = 힘-깊이 곡선, 아래 = 실시간 강성 (접촉 뒤 시간축).
-
-        지금 누르는 점이 있으면 그 점(실시간), 없으면 고른 점 · 마지막 점. 회색 = 같은 그룹 다른 점.
-        """
-        rec = self.records.get(self.view_item)
-        curves = rec['curves'] if rec else {}
-        buf = self.live_buf if (self.live_buf and self._live_now() is not None
-                                and self.live_buf['item'] == self.view_item) else None
-        sel = self.canvas.selected
-        if buf is not None:
-            cur, group, live, what = buf['samples'], buf['group'], True, f"{buf['name']} 측정 중"
-        elif curves:
-            c = curves[sel] if sel in curves else list(curves.values())[-1]
-            cur, group, live = c['samples'], c['group'], False
-            what = c['label'] + (' (선택한 점)' if sel in curves else ' (마지막 점)')
-        else:
-            cur, group, live, what = [], None, False, ''
-        refs = [c['samples'] for c in curves.values()
-                if c['group'] == group and c['samples'] is not cur]
-        tail = f' · {what}' if what else ''
-        self.curve_plot.set_data(cur, refs, '힘-깊이 곡선' + tail, live)
-        sub = {'EDGE': '회색 = 가장자리 그룹', 'INNER': '회색 = 안쪽 그룹'}.get(group, '')
-        self.stiff_plot.set_data(cur, refs, '실시간 강성' + tail, live, sub)
-
-    @staticmethod
-    def _same_point(a, b):
-        """같은 시트의 같은 점인가 (PRESS27은 번호, 그 밖은 좌표 1 mm 안)."""
-        if not a or not b or a['item_id'] != b['item_id'] or a['kind'] != b['kind']:
-            return False
-        if a['kind'] == PRESS27 and a['point_idx'] > 0:
-            return a['point_idx'] == b['point_idx']
-        return abs(a['x_mm'] - b['x_mm']) < 1 and abs(a['y_mm'] - b['y_mm']) < 1
-
-    def _live_now(self):
-        """아직 끝나지 않은 누름의 실시간 값. LIVE_STALE_S 동안 안 오면(일시정지 등) 없음."""
-        lv = self.live_msg
-        if lv is None or time.monotonic() - lv['rx'] > LIVE_STALE_S:
-            return None
-        return lv
-
-    def _live_items(self, lv):
-        """측정 중인 점의 표: 종류 · 좌표 · 힘(목표 대비) · 누른 깊이."""
-        if lv['kind'] == PRESS27:
-            kind = f"27점 누름 · {lv['point_idx']}번"
-        else:
-            rec = self.records.get(lv['item_id'])
-            label = check9_label(rec['extras'] if rec else [], lv['zone'], lv['x_mm'], lv['y_mm'])
-            kind = f'3×3 확인 · {label}'
-        force = lv['force_n']
-        bar = min(1.0, force / LIVE_TARGET_N)
-        meter = (f'<span style="color:{BLUE}">{"■" * round(bar * 10)}</span>'
-                 f'<span style="color:#D9DEE7">{"■" * (10 - round(bar * 10))}</span>')
-        depth = (f"{lv['depth_mm']:.1f} mm" if lv['depth_mm'] > 0
-                 else f'<span style="color:{MUTED}">접촉 전 (내려가는 중)</span>')
-        return [('종류', kind), ('좌표', f"({lv['x_mm']:.0f}, {lv['y_mm']:.0f})"),
-                ('힘', f'{force:.1f} N &nbsp;{meter} '
-                      f'<span style="color:{MUTED}">/ {LIVE_TARGET_N:.0f} N</span>'),
-                ('깊이', depth)]
+        self._check_manual()
 
     def on_point(self, m):
+        """/inspection/point. 고밀도 121점(CHECK9, point_idx -1)만 씁니다. 칸은 좌표로 찾습니다."""
         rec = self._rec(m['item_id'])
-        if (m['kind'] == PRESS27 and m['point_idx'] == 1
-                and (rec['extras'] or any(i > 0 for i in rec['measured']))):
-            # 1번 점이 다시 옴 = 측정을 처음부터 다시 함 (다른 곳에서 재개한 경우 등)
-            self._restart_inspect(rec, '측정 재시작')
-        if m['kind'] == PRESS27 and m['point_idx'] > 0:
-            rec['measured'][m['point_idx'] - 1] = m
-        else:
-            m = self._add_extra(rec, m)
+        cell = dense_cell(m['x_mm'], m['y_mm']) if m['kind'] == CHECK9 else None
+        if cell is None or m['point_idx'] > 0:
+            self._other_point(rec, m)
+            return
+        if cell == DENSE_GRID[0][:2] and rec['points']:
+            self._restart_inspect(rec, '측정 재시작')        # 1번 점이 다시 옴 (다른 곳에서 재개 등)
+        n = DENSE_ORDER[cell] + 1
+        e = dict(m, number=n, cell=cell)
+        rec['points'][cell] = e
         self.current_pos = (m['x_mm'], m['y_mm'])
-        self.current_msg = m
-        buf = self.live_buf
-        if buf is not None and self._same_point(buf['msg'], m):
-            key = m['point_idx'] - 1 if m['kind'] == PRESS27 and m['point_idx'] > 0 else m['label']
-            name = f"{m['point_idx']}번" if isinstance(key, int) else m['label']
-            rec['curves'][key] = {'label': name, 'group': buf['group'],
-                                  'samples': buf['samples'], 'ok': m['ok']}
-            self.live_buf = None
-        if self._same_point(self.live_msg, m):
-            self.live_msg = None            # 누름이 끝남: 실시간 값 대신 최종값
+        self.current_msg = e
+        self.live = None                    # 실시간 값은 다음 점부터 (백엔드도 새로 셈)
         self.db.point(m)
         if not m['ok']:
-            where = (f"{m['point_idx']}번 점" if m['point_idx'] > 0
-                     else f"({m['x_mm']:.0f}, {m['y_mm']:.0f})")
-            self.log(WARN, '측정', f"시트 #{m['item_id']} {where} 측정 실패 (ok = false)")
+            self.log(WARN, '측정', f"시트 #{m['item_id']} {n}번 점 측정 실패 (ok = false)")
         if m['item_id'] == self.view_item:
             self._refresh_canvas()
-            self._refresh_side()
             self._refresh_points()
+        if m['item_id'] in (self.view_item, self.live_item):
+            self._refresh_side()            # 현재 점은 작업 중인 시트를 보여 줌
 
-    @staticmethod
-    def _add_extra(rec, m):
+    def _other_point(self, rec, m):
         """
-        CHECK9 점을 저장하고 이름표를 붙입니다: 'n-k' = n번 점(zone) 둘레에서 k번째로 누른 점.
+        121점이 아닌 점. 판정 뒤 오는 27점(가까운 점 값, 힘 0)은 화면이 쓰지 않으니 조용히 버립니다.
 
-        같은 자리를 다시 누른 값(실패한 점 재측정)은 새 점을 만들지 않고 값만 바꿉니다.
+        그 밖의 점(힘이 있는 PRESS27, 격자 밖 CHECK9)은 검사 노드가 27점 방식(scan_method:=press27)으로
+        도는 것이라 시트마다 한 번 알립니다.
         """
-        zone = m['zone']
-        for e in rec['extras']:
-            if (e['zone'] == zone and abs(e['x_mm'] - m['x_mm']) < 1
-                    and abs(e['y_mm'] - m['y_mm']) < 1):
-                e.update(m)
-                return e
-        n = sum(1 for e in rec['extras'] if e['zone'] == zone) + 1
-        e = dict(m, label=f'{zone}-{n}' if zone > 0 else f'추가-{n}')
-        rec['extras'].append(e)
-        return e
+        if m['kind'] == PRESS27 and m['force_n'] == 0.0:
+            return
+        if not rec['other_warned']:
+            rec['other_warned'] = True
+            self.log(WARN, '측정', f"시트 #{m['item_id']}: 고밀도 121점이 아닌 점을 받았어요. 검사 노드가 "
+                     '27점 방식으로 도는 것 같아요 (cell.launch에 scan_method:=dense 필요). '
+                     '이 화면은 고밀도만 보여 줘요')
 
     def on_judged(self, r):
-        """측정이 끝나는 순간의 판정. 문제 구역의 점(flagged_points)이 등급 색으로 바뀝니다."""
+        """측정이 끝나는 순간의 판정. 기공 칸이 등급 색으로 바뀝니다."""
         rec = self._rec(r['item_id'])
         if rec['final']:
             return                                         # 최종본이 먼저 왔으면 무시
@@ -1065,9 +1483,10 @@ class MainPage(QWidget):
         for k, v in enumerate(r.get('step_times') or [], start=1):
             if v > 0:
                 rec['robot_times'][k] = float(v)
-        for kind, values in ((STIFFNESS, r['stiffness_map']), (THICKNESS, r['thickness_map'])):
-            # 파일로만 저장합니다. 화면은 볼 때 값으로 다시 그림 (시트마다 그림을 쥐고 있지 않음)
-            self.db.heatmap(r['item_id'], kind, render_heatmap(values, kind))
+        for kind in (STIFFNESS, THICKNESS):
+            # 121점 값으로 그려 파일로만 저장합니다 (화면은 볼 때 다시 그림)
+            self.db.heatmap(r['item_id'], kind,
+                            render_heatmap(heat_values(rec['points'], kind), kind, r['marks']))
         if r['item_id'] == self.view_item:
             self._refresh_view()
 
@@ -1082,8 +1501,50 @@ class MainPage(QWidget):
             self.joint_moving = any(abs(a - b) > 0.0005 for a, b in
                                     zip(self._joint_values(m)[0], self._joint_values(prev)[0]))
 
+    def on_probe(self, snap):
+        """
+        지금 누르는 점의 실시간 최대 힘 · 누른 깊이 (RT 토픽을 백엔드가 세어 0.1초마다, live.py).
+
+        현재 점 탭, 또는 점 상세가 그 칸을 보여 줄 때만 다시 씁니다 (웹은 자기 주기에 읽어 감).
+        """
+        self.live = dict(snap, rx=time.monotonic())
+        if self.side_tab == TAB_NOW:
+            self._refresh_side()
+        elif self.side_tab == TAB_DETAIL and self.view_item == self.live_item:
+            cell = self.canvas.selected
+            if cell is not None and cell == self._pressing(self.records.get(self.view_item)):
+                self._refresh_side()
+
+    def _live_now(self):
+        lv = self.live
+        return lv if lv is not None and time.monotonic() - lv['rx'] < LIVE_STALE_S else None
+
+    def _live_items(self):
+        """지금 누르는 칸의 줄: 상태 · 최대 힘 · 누른 깊이 (실시간, 점이 오면 그 값으로 바뀜)."""
+        lv = self._live_now()
+
+        def now(text):
+            return f'<span style="color:{P_NOW_LINE}">{text}</span>'
+
+        def muted(text):
+            return f'<span style="color:{MUTED}">{text}</span>'
+
+        if lv is None:
+            return [('측정', now('지금 누르는 중')),
+                    ('최대 힘', muted('실시간 값 기다리는 중')), ('누른 깊이', muted('-'))]
+        if not lv['pressed']:
+            return [('측정', now('실시간 · 내려가는 중 (접촉 전)')),
+                    ('최대 힘', muted('접촉 전')), ('누른 깊이', muted('접촉 전'))]
+        f, d, cur = lv['max_force'], lv['depth'], lv['force']
+        small = f'color:{MUTED};font-size:14px'
+        return [('측정', now('실시간 · ' + ('누르는 중' if lv['contact'] else '올라가는 중'))),
+                ('최대 힘', f'{f:.1f} N &nbsp;{meter(f / FORCE_BAR_N, BLUE)} '
+                 f'<span style="{small}">지금 {cur:.1f} N</span>'),
+                ('누른 깊이', f'{d:.1f} mm &nbsp;{meter(d / DEPTH_MM, BLUE)} '
+                 f'<span style="{small}">/ {DEPTH_MM:.0f} mm</span>')]
+
     def on_motion(self, m):
-        """손끝 속도 · 툴 외력 (실제 셀 5 Hz, 데모 10 Hz). 아래 바 도움말 왼쪽에 바로 적습니다."""
+        """손끝 속도 (실제 셀 5 Hz, 데모 10 Hz). 아래 바 도움말 왼쪽에 바로 적습니다."""
         now = time.monotonic()
         for k, v in m.items():
             self.motion[k] = (v, now)
@@ -1094,17 +1555,10 @@ class MainPage(QWidget):
         return v[0] if v is not None and time.monotonic() - v[1] < MOTION_STALE_S else None
 
     def _refresh_motion(self):
-        speed, force, fz = (self._motion_value(k) for k in ('speed_mm_s', 'force_n', 'fz_n'))
-
-        def readout(name, value, extra=''):
-            color = BAR_TEXT if value != '-' else BAR_MUTED
-            return (f'<span style="color:{BAR_MUTED};font-size:14px">{name}</span> '
-                    f'<b style="color:{color};font-size:17px">{value}</b>{extra}')
-
-        self.speed_text.setText(readout('속도', speed_text(speed)))
-        fz_note = (f' <span style="color:{BAR_MUTED};font-size:13px">(Fz {fz:+.1f})</span>'
-                   if force is not None and fz is not None else '')
-        self.force_text.setText(readout('외력', force_text(force), fz_note))
+        value = speed_text(self._motion_value('speed_mm_s'))
+        color = BAR_TEXT if value != '-' else BAR_MUTED
+        self.speed_text.setText(f'<span style="color:{BAR_MUTED};font-size:14px">속도</span> '
+                                f'<b style="color:{color};font-size:17px">{value}</b>')
 
     def on_gripper(self, m):
         """/onrobot_joint_states."""
@@ -1126,15 +1580,14 @@ class MainPage(QWidget):
             if a['level'] == ERR:
                 self.resetting = False      # 리셋 실패(홈 이동 안 됨) · 비상정지
                 self._apply_buttons()
-                self._set_tab(1)
+                self._set_tab(TAB_ALARM)
         self._refresh_alarms()
         self._refresh_guide()
 
     def on_sheet_cleared(self, item):
         rec = self.records.get(item)
         if rec is not None:
-            rec.update(measured={}, extras=[], result=None, final=False, curves={},
-                       done=False, grade=None)
+            rec.update(points={}, result=None, final=False, done=False, grade=None)
             rec['step_times'].clear()       # 리셋: task_manager가 그 시트를 1단계부터 다시 하므로
             rec['robot_times'].clear()
         self.db.discard(item)
@@ -1178,31 +1631,137 @@ class MainPage(QWidget):
                 self.log(INFO, '통신', '연결 복구')
             self._apply_buttons()
             self._refresh_strip()
+            self._check_manual()
         self._refresh_link()
         self._update_clock()
-        if self.live_msg is not None and self._live_now() is None:
-            self.live_msg = None                    # 실시간 값이 끊김 (일시정지 · 오류 등)
-            self.live_buf = None                    # 누르다 만 곡선은 버림 (재개하면 다시 잼)
-            self._refresh_side()
-            self._refresh_canvas()
+        self._refresh_manual()                      # 보일 때만: 관절 각도 · 그리퍼 폭
         if self.times.isVisible() and self.view_item == self.live_item:
             self._refresh_times()
         if self.robot_win.isVisible():
             self._refresh_robot()
         self._refresh_motion()                      # 끊기면 '-'
+        web = self.web_state is not None and self.web_state.active()
+        if hasattr(self.backend, 'torque_wanted'):   # 두산 토크 서비스는 토크가 보일 때만 물음
+            self.backend.torque_wanted = web or self.robot_win.isVisible()
+        if hasattr(self.backend, 'live'):            # 실시간 최대 힘 · 깊이는 측정(4단계)에서만 셈
+            self.backend.live.wanted = self.cell['step'] == 4
+        self.ticks += 1
+        if web and self.ticks % WEB_EVERY == 0:      # 아무도 안 보면 웹 값을 만들지 않음
+            self._push_web()
         if self.side_grow_t is not None:            # 글이 짧아진 채 그대로면 여기서 키움
             self._fit_side(self.side_html, again=True)
 
+    # ================================================================ 웹 화면
+    def _queue(self):
+        """
+        대기열: slot_count칸. 이번 작업의 시트를 들어온 순서대로 1번부터 채웁니다.
+
+        작업완료 = 배출까지 끝남, 진행중 = 지금 하는 시트, 그 밖은 대기중. 시트가 slot_count보다
+        많이 들어오면(투입대를 다시 채움) 칸이 늘어납니다.
+        """
+        ids = sorted(self.records)
+        queue = []
+        for k in range(max(self.slot_count, len(ids))):
+            if k >= len(ids):
+                queue.append({'no': k + 1, 'status': 'waiting'})
+                continue
+            rec = self.records[ids[k]]
+            entry = {'no': k + 1, 'item_id': ids[k],
+                     'status': 'done' if rec['done'] else 'running'}
+            if rec['done']:
+                entry['grade'] = GRADE_TEXT.get(rec['grade'], '-')
+            queue.append(entry)
+        return queue
+
+    def _web_map(self):
+        """
+        웹 측정 맵: 지금 작업 중인 시트(없으면 None)의 121칸. HMI 누름 시트와 같은 방향 · 색.
+
+        cells = [화면 비율 u, v (칸 가운데), 상태]. 상태: todo 아직 · now 누르는 중 · done 측정 완료
+        (판정 전) · miss 측정 실패 · ok 정상 · bad 기공 칸 (판정 뒤). cell = 칸 한 변 (시트 대비 비율).
+        """
+        rec = self.records.get(self.live_item)
+        if rec is None:
+            return None
+        result = rec['result']
+        voids = void_cells(result) if result else set()
+        now = self._pressing(rec)
+        cells = []
+        for r, c, x, y in DENSE_GRID:
+            m = rec['points'].get((r, c))
+            if (r, c) == now:
+                st = 'now'
+            elif m is None:
+                st = 'todo'
+            elif not m['ok']:
+                st = 'miss'
+            elif result is None:
+                st = 'done'
+            else:
+                st = 'bad' if (r, c) in voids else 'ok'
+            u, v = view_frac(x, y)
+            cells.append([round(float(u), 4), round(float(v), 4), st])
+        marks = []
+        for symbol, x, y, size in (result or {}).get('marks', []):
+            u, v = view_frac(*to_sheet(x, y))
+            marks.append({'u': round(float(u), 4), 'v': round(float(v), 4),
+                          'size': size / SHEET_MM, 'symbol': symbol})
+        return {'item_id': rec['item'], 'done': len(rec['points']), 'total': len(DENSE_GRID),
+                'cell': DENSE_STEP_MM / SHEET_MM, 'cells': cells, 'marks': marks,
+                'grade': GRADE_TEXT.get(result['grade']) if result else None,
+                'fail': bool(result) and result['grade'] == FAIL}
+
+    def _web_robot(self):
+        """
+        관절 6개 (각도 °, 토크 N·m, 수신 양호 여부) · 손끝 속도 · 그리퍼가 누르는 힘.
+
+        수신 양호(초록) = joint_states가 JOINT_STALE_S 안에 왔고 그 관절의 각도 · 토크가 모두 있음.
+        토크가 두산 서비스의 1초 넘은 마지막 값(service_old)이면 불량(빨강)으로 봅니다.
+        누르는 힘 = 지금 누르는 점의 실시간 힘 (RT 토픽, 영점 맞춘 Fz). 측정(4단계)에서만 있음.
+        """
+        m = self.joint_msg
+        joints = [{'angle': None, 'torque': None, 'ok': False} for _ in range(6)]
+        if m is not None and time.monotonic() - self.joint_rx <= JOINT_STALE_S:
+            q, tau = self._joint_values(m)
+            fresh_tau = m.get('effort_source') != 'service_old'
+            for k, j in enumerate(joints):
+                if q and math.isfinite(q[k]):
+                    j['angle'] = round(math.degrees(q[k]), 1)
+                if tau is not None and tau[k] is not None and math.isfinite(tau[k]):
+                    j['torque'] = round(tau[k], 2)
+                j['ok'] = j['angle'] is not None and j['torque'] is not None and fresh_tau
+
+        def finite(v):
+            return v if v is not None and math.isfinite(v) else None
+
+        lv = self._live_now()
+        press = finite(lv['force']) if lv else None
+        speed = finite(self._motion_value('speed_mm_s'))
+        return {'joints': joints, 'torque_ref': list(TORQUE_REF),
+                'speed_mm_s': None if speed is None else round(speed, 1),
+                'press_n': None if press is None else round(max(0.0, press), 1)}
+
+    def _push_web(self):
+        self.web_state.set_data(
+            state_text=STATE_TEXT[self.cell['state']], queue=self._queue(),
+            map=self._web_map(), robot=self._web_robot())
+
     def _apply_buttons(self):
         st, ok = self.cell['state'], self.link_ok
-        self.start_btn.setEnabled(ok and st == READY)
+        armed = self.manual_armed             # 수동 조작 중에는 셀이 로봇을 움직이지 않게
+        self.start_btn.setEnabled(ok and st == READY and not armed)
         homing = self.resetting
-        self.pause_btn.setEnabled(ok and st in (RUNNING, PAUSED) and not homing)
+        stuck = st == PAUSED and (armed or self.manual_dirty)   # 수동 조작 중 · 뒤에는 재개 안 함
+        self.pause_btn.setEnabled(ok and st in (RUNNING, PAUSED) and not homing and not stuck)
         self.pause_btn.setText('재개' if st == PAUSED else '일시정지')
-        self.reset_btn.setEnabled(ok and st in (PAUSED, ERROR, ESTOP) and not homing)
+        self.reset_btn.setEnabled(ok and st in (PAUSED, ERROR, ESTOP) and not homing and not armed)
         tip = '리셋: 홈으로 가는 중이에요. 끝나면 작업 시작을 누르세요' if homing else ''
-        self.pause_btn.setToolTip(tip)
-        self.reset_btn.setToolTip(tip)
+        manual_tip = '수동 조작을 끄면 눌려요 (수동 조작 탭)' if armed else ''
+        self.start_btn.setToolTip(manual_tip)
+        if st == PAUSED and self.manual_dirty and not armed:
+            manual_tip = '일시정지 중에 수동으로 움직여서 재개할 수 없어요. 리셋하세요'
+        self.pause_btn.setToolTip(tip or (manual_tip if st == PAUSED else ''))
+        self.reset_btn.setToolTip(tip or manual_tip)
         self._refresh_guide()
         self.logout_btn.setEnabled(st == READY)
         self.logout_btn.setToolTip('' if st == READY else '로봇 작동 중에는 로그아웃할 수 없습니다')
@@ -1216,6 +1775,10 @@ class MainPage(QWidget):
         if g is None:
             return
         title, text = g
+        if s['state'] == PAUSED and self.manual_dirty:     # 재개가 막힘: 리셋 안내로
+            title = '일시정지 중 수동으로 움직였어요 · 리셋하세요'
+            text = ('멈춘 자리에서 이어 하면 위험해서 재개를 막았어요. 시트는 투입대 그 칸(또는 등급 칸)에, '
+                    '펜은 펜꽂이에 놓고 리셋하세요. 홈으로 간 뒤 그 시트를 1단계부터 다시 검사해요.')
         color = AMBER if s['state'] == PAUSED else RED
         body = ' '.join(text.split('\n'))          # 제목 다음에만 줄바꿈, 본문은 한 줄 (\n은 공백으로)
         self.guide.setText(f'<b style="color:{color}">{title}</b><br>'
@@ -1238,7 +1801,7 @@ class MainPage(QWidget):
     def _refresh_strip(self):
         s = self.cell
         if s['item_id']:
-            step = f"{s['step']}. {s['step_name']}" if s['step'] else '대기'
+            step = f"{s['step']}. {step_text(s['step_name'])}" if s['step'] else '대기'
             slot = f" · {s['slot']}번 칸" if s['slot'] else ''
             self.item_text.setText(f"시트 #{s['item_id']}{slot} · {step}   ")
         else:
@@ -1302,7 +1865,7 @@ class MainPage(QWidget):
     def _refresh_view(self):
         rec = self.records.get(self.view_item)
         self.canvas.rec = rec
-        self.result_view.set_result(rec['result'] if rec else None)
+        self.result_view.set_result(rec)
         self._refresh_banner()
         self._refresh_canvas()
         self._refresh_side()
@@ -1310,194 +1873,146 @@ class MainPage(QWidget):
         self._refresh_times()
 
     def _pressing(self, rec):
-        """PRESS27 단계에서 지금 누르는 점: 아직 안 잰 첫 점 (점은 1번부터 차례로 잽니다)."""
-        if not rec or self.cell['step'] != 4 or self.cell['item_id'] != self.view_item:
+        """지금 누르는 칸 (행, 열): 4단계에서 누른 순서상 아직 안 잰 첫 칸. 아니면 None."""
+        if (not rec or rec['result'] or self.cell['step'] != 4
+                or self.cell['item_id'] != rec['item']):
             return None
-        return next((i for i in range(len(POINTS)) if i not in rec['measured']), None)
-
-    CHECK9_FOUND = re.compile(r'(의심|이상|작은 기공|정상|애매) (\d+(?:, \d+)*)')
-
-    def _check9_found(self, rec, detail):
-        """
-        CHECK9 진행 설명 끝의 지금까지 결과를 점 색으로 기억합니다.
-
-        검사 노드가 'CHECK9 #16 누르는 중 (425.0, 46.5) · 의심 16, 22 · 이상 15'처럼 매번
-        누적해서 보내므로 /cell/state 한 번을 놓쳐도 됩니다. 판정이 오면 판정 색이 이깁니다.
-        """
-        found = {}
-        for kind, nums in self.CHECK9_FOUND.findall(detail):
-            for n in nums.split(', '):
-                if kind == '의심':
-                    found.setdefault(int(n), kind)
-                else:
-                    found[int(n)] = kind
-        if found:
-            rec['check9'].update(found)
-
-    CHECK9_NOW = re.compile(r'CHECK9 #(\d+) 누르는 중 \((-?[\d.]+), (-?[\d.]+)\)')
-
-    def _pressing_check9(self, rec):
-        """
-        CHECK9 단계에서 지금 누르는 점: (x, y, 이름표), 모르면 None.
-
-        검사 노드가 점을 누르기 시작할 때 진행 설명(detail)을
-        'CHECK9 #15 누르는 중 (485.0, -25.5)'으로 보냅니다. /inspection/point는 다 잰 점이라
-        그것만으로는 방금 잰 점(15-3)이 보입니다.
-        """
-        if not rec or self.cell['step'] != 5 or self.cell['item_id'] != self.view_item:
-            return None
-        found = self.CHECK9_NOW.search(self.cell.get('detail') or '')
-        if not found:
-            return None
-        zone, x, y = int(found[1]), float(found[2]), float(found[3])
-        return x, y, check9_label(rec['extras'], zone, x, y)
+        return next(((r, c) for r, c, _x, _y in DENSE_GRID if (r, c) not in rec['points']), None)
 
     def _heat_placeholder(self, rec):
         """히트맵이 비었을 때 안내. 두께가 전부 NaN이면 기다려도 안 나오므로 이유를 알려 줍니다."""
         if self.kind == STIFFNESS:
-            return '측정값이 모이면 히트맵이 나와요\n강성은 10번째 점부터 보여요'
-        got = [m for m in rec['measured'].values() if m['ok']] if rec else []
+            return f'측정값이 모이면 히트맵이 나와요\n강성은 테두리 · 안쪽 묶음마다 {MIN_GROUP}점부터 보여요'
+        got = [m for m in rec['points'].values() if m['ok']] if rec else []
         if got and not any(math.isfinite(m['contact_z_mm']) for m in got):
-            # 검사 노드에 board_z_mm(판 높이)가 없으면 contact_z_mm(두께)를 NaN으로 보냅니다
-            return ('두께 값이 오지 않아요 (검사 노드의 board_z_mm 미설정)\n'
-                    '강성 히트맵은 볼 수 있어요')
+            return '두께 값이 오지 않아요 (검사 노드가 contact_z_mm을 NaN으로 보냄)\n강성 히트맵은 볼 수 있어요'
         return '측정값이 모이면 히트맵이 나와요'
 
     def _refresh_canvas(self):
         rec = self.records.get(self.view_item)
-        self.canvas.rec = rec
-        self.canvas.live = self.view_item == self.live_item
-        lv = self._live_now()                     # 누르는 중이면 그 위치 (CHECK9 고리 등)
-        self.canvas.current = ((lv['x_mm'], lv['y_mm']) if lv is not None
-                               and lv['item_id'] == self.view_item else self.current_pos)
-        self.canvas.now_idx = self._pressing(rec)
-        self.canvas.now_check9 = self._pressing_check9(rec)
+        c = self.canvas
+        c.rec = rec
+        c.live = self.view_item == self.live_item
+        c.now = self._pressing(rec)
         if self.view == 1:
-            self.canvas.placeholder = self._heat_placeholder(rec)
-            if self.dim:
-                values = self._heat_values(rec)
-                if self.heat3d is not None:
-                    self.heat3d.set_data(values, self.kind, self.canvas.selected,
-                                         rec['extras'] if rec else (), self.canvas.placeholder)
-                else:
-                    self.canvas.heat = None if values is None else (values, self.kind)
-            else:
-                self.canvas.image = self._heat_image(rec)
-        self.canvas.update()
-
-    def _heat_image(self, rec):
-        """최종 그림이 있으면 그것을, 없으면 지금까지 받은 값으로 그립니다 (NaN은 건너뜀)."""
-        if rec is None:
-            return None
-        values = self._heat_values(rec)
-        if values is None:
-            return None
-        key = (rec['item'], self.kind, tuple(v if math.isfinite(v) else None for v in values))
-        if self.heat_cache is None or self.heat_cache[0] != key:
-            self.heat_cache = (key, render_heatmap(values, self.kind))   # 한 장만 들고 있음
-        return self.heat_cache[1]
-
-    def _heat_values(self, rec):
-        """히트맵에 쓸 27점 값: 판정이 오면 전체 지도, 아니면 지금까지 받은 값 (모두 NaN이면 None)."""
-        if rec is None:
-            return None
-        r = rec['result']
-        if r:
-            values = r['stiffness_map'] if self.kind == STIFFNESS else r['thickness_map']
-        elif self.kind == STIFFNESS:                       # 판정 전: 받은 값, 없으면 화면 어림
-            values = [math.nan if v is None else v
-                      for v in (self._stiff(rec, i) for i in range(len(POINTS)))]
-        else:
-            values = [rec['measured'][i]['contact_z_mm'] if i in rec['measured'] else math.nan
-                      for i in range(len(POINTS))]
-        return list(values) if any(math.isfinite(v) for v in values) else None
+            values = heat_values(rec['points'], self.kind) if rec else {}
+            c.placeholder = self._heat_placeholder(rec)
+            c.heat = (values, self.kind)
+            if self.dim and self.heat3d is not None:
+                # 3D는 121점을 다 잰 뒤에만 만듭니다 (무거워서 점마다 다시 만들지 않음)
+                n = len(rec['points']) if rec else 0
+                done = rec is not None and (rec['result'] is not None or n >= len(DENSE_GRID))
+                wait = (f'121점을 다 재면 3D가 나와요 (지금 {n} / {len(DENSE_GRID)}점)\n'
+                        '2D 히트맵은 재는 동안에도 볼 수 있어요')
+                self.heat3d.set_data(values if done and values else None, self.kind, c.selected,
+                                     wait if not done else c.placeholder)
+        c.refresh()
 
     def _refresh_side(self):
-        rows = []
-        rec = self.records.get(self.view_item)
-        i = self.canvas.selected
-        if rec:
-            now = self.view_item == self.live_item and not rec['done']
-            rows.append(f'<p style="color:{MUTED};font-size:15px">시트 #{rec["item"]}'
-                        f'{" (지금 작업 중)" if now else ""}</p>')
-        extra = self.canvas.find_extra(i)
-        if isinstance(i, str) and extra is None:
-            i = None                                   # 다른 시트를 보거나 측정을 다시 시작함
-        if i is None:
-            rows.append(f'<p style="color:{MUTED}">시트의 점을 누르면 상세가 여기에 나와요</p>')
-        elif extra is not None:
-            rows.append(f'<p style="font-size:18px"><b>선택한 점 {extra["label"]}</b></p>')
-            k = extra['label'].split('-')[-1]
-            items = [('종류', f"3×3 확인 · {extra['zone']}번 점 둘레 {k}번째"),
-                     ('좌표', f"({extra['x_mm']:g}, {extra['y_mm']:g}) mm")]
-            if extra['ok']:
-                items += [('힘', f"{extra['force_n']:.1f} N"),
-                          ('깊이', f"{extra['depth_mm']:.1f} mm"),
-                          ('두께', thick_text(extra['contact_z_mm'], ' mm'))]
-                pct = extra.get('stiffness_pct', math.nan)
-                items.append(('강성', f'{pct:+.0f}%' if math.isfinite(pct) else '-'))
-            else:
-                items.append(('측정', f'<span style="color:{VIOLET}">실패 (접촉 없음 또는 힘 상한 초과)</span>'))
-            rows.append(self._table(items))
-            why = extra_reasons(rec, extra)
-            if why:
-                rows.append(reason_html(why))           # 기호가 이 점에 그려지는 이유
+        """현재 점 · 점 상세 탭의 글 (둘이 같은 글 자리를 씀). 다른 탭이면 쓰지 않습니다."""
+        if self.side_tab == TAB_NOW:
+            self._fit_side(''.join(self._now_rows()))
+        elif self.side_tab == TAB_DETAIL:
+            self._fit_side(''.join(self._detail_rows()))
+
+    def _sheet_head(self, rec):
+        now = rec['item'] == self.live_item and not rec['done']
+        return (f'<p style="color:{MUTED};font-size:15px">시트 #{rec["item"]}'
+                f'{" (지금 작업 중)" if now else ""} · {len(rec["points"])} / '
+                f'{len(DENSE_GRID)}점</p>')
+
+    @staticmethod
+    def _cell_items(cell):
+        r, c = cell
+        x, y = to_robot(*CELL_AT[cell])
+        return [('위치', f'{r + 1}행 {c + 1}열 · {"테두리" if is_edge(cell) else "안쪽"}'),
+                ('좌표', f'({x:.0f}, {y:.0f}) mm')]
+
+    def _now_rows(self):
+        """현재 점 탭: 작업 중인 시트의 지금 누르는 점 (실시간)과 방금 잰 점. 고른 칸과 상관없음."""
+        rec = self.records.get(self.live_item)
+        if rec is None:
+            return [f'<p style="color:{MUTED}">작업을 시작하면 지금 누르는 점이 여기에 나와요</p>']
+        rows = [self._sheet_head(rec)]
+        cell = self._pressing(rec)
+        if cell is not None:
+            rows.append(f'<p style="font-size:18px"><b>지금 누르는 점 {DENSE_ORDER[cell] + 1}번</b> '
+                        f'<span style="color:{MUTED};font-size:14px">/ {len(DENSE_GRID)} · 누른 순서'
+                        f'</span> <span style="color:{P_NOW_LINE};font-size:14px">● 실시간'
+                        '</span></p>')
+            rows.append(self._table(self._cell_items(cell) + self._live_items()))
         else:
-            x, y = POINTS_ROBOT[i]
-            edge = POINTS[i][2]
-            m = rec['measured'].get(i) if rec else None
-            rows.append(f'<p style="font-size:18px"><b>선택한 점 {i + 1}번</b></p>')
-            items = [('좌표', f'({x:g}, {y:g}) mm'), ('위치', '가장자리' if edge else '안쪽')]
-            if m and m['ok']:
-                items += [('힘', f"{m['force_n']:.1f} N"), ('깊이', f"{m['depth_mm']:.1f} mm"),
-                          ('두께', thick_text(m['contact_z_mm'], ' mm'))]
-            elif m:
-                items.append(('측정', f'<span style="color:{VIOLET}">실패 (접촉 없음 또는 힘 상한 초과)</span>'))
-            elif (lv := self._live_now()) is not None and lv['kind'] == PRESS27 \
-                    and lv['point_idx'] == i + 1 and lv['item_id'] == self.view_item:
-                items += self._live_items(lv)[2:]          # 측정 중: 힘 · 깊이 실시간
+            step = self.cell['step'] if self.cell['item_id'] == rec['item'] else 0
+            if rec['result']:
+                why = f"측정이 끝났어요 · {GRADE_TEXT[rec['result']['grade']]}"
+            elif rec['done']:
+                why = '이 시트는 끝났어요'
+            elif 0 < step < 4:
+                why = f'측정(4단계)이 시작되면 나와요 · 지금 {step}단계'
             else:
-                items.append(('측정', '아직 안 함'))
-            v = self._stiff(rec, i)
-            if v is not None:
-                flagged = flagged_points(rec['result'], rec['extras']) if rec else set()
-                color = RED if i in flagged else TEXT
-                guess = (f' <span style="color:{MUTED}">(어림)</span>'
-                         if self._estimated(rec, i) else '')
-                items.append(('강성', f'<span style="color:{color}">{v:+.0f}%</span>{guess}'))
-            rows.append(self._table(items))
-            why = point_reasons(rec, i, v)
-            if why:
-                rows.append(reason_html(why))           # 왜 재작업 · 불합격 대상인지
-        lv = self._live_now()
-        if lv is not None and self.view_item == lv['item_id']:
-            rows.append(f'<p style="font-size:18px;margin-top:12px"><b>측정 중인 점</b> '
-                        f'<span style="color:{P_NOW_LINE}">●</span> '
-                        f'<span style="color:{MUTED};font-size:14px">실시간</span></p>')
-            rows.append(self._table(self._live_items(lv)))
+                why = '지금 누르는 점이 없어요 (측정 4단계에서 나와요)'
+            rows.append(f'<p style="font-size:17px;color:{MUTED}">{why}</p>')
         m = self.current_msg
-        if self.current_pos is not None and m and self.view_item == self.live_item:
-            kind = {PRESS27: f"27점 누름 · {m['point_idx']}번",
-                    CHECK9: f"3×3 확인 · {m.get('label', '')}"}.get(m['kind'], '기타')
+        if self.current_pos is not None and m and m['item_id'] == rec['item']:
             rows.append(f'<p style="font-size:18px;margin-top:12px"><b>방금 잰 점</b> '
-                        f'<span style="color:{P_DONE}">●</span></p>')
+                        f'<span style="color:{P_DONE}">■</span></p>')
             depth = (f"{m['depth_mm']:.1f} mm" if m['ok']
                      else f'<span style="color:{VIOLET}">측정 실패</span>')
-            rows.append(self._table([('종류', kind), ('좌표', f"({m['x_mm']:.0f}, {m['y_mm']:.0f})"),
-                                     ('힘', f"{m['force_n']:.1f} N"), ('깊이', depth)]))
+            rows.append(self._table([('번호', f"{m['number']}번 / {len(DENSE_GRID)}"),
+                                     ('좌표', f"({m['x_mm']:.0f}, {m['y_mm']:.0f})"),
+                                     ('최대 힘', f"{m['force_n']:.1f} N"), ('누른 깊이', depth)]))
+        if self.view_item != self.live_item:
+            rows.append(f'<p style="color:{MUTED};font-size:14px;margin-top:12px">'
+                        f'화면은 지난 시트 #{self.view_item}을 보는 중이에요</p>')
+        return rows
+
+    def _detail_rows(self):
+        """점 상세 탭: 시트에서 고른 칸의 측정값과 판정 이유, 색 설명."""
+        rows = []
+        rec = self.records.get(self.view_item)
+        cell = self.canvas.selected
+        if rec:
+            rows.append(self._sheet_head(rec))
+        if cell not in CELL_AT:
+            rows.append(f'<p style="color:{MUTED}">시트의 칸을 누르면 상세가 여기에 나와요</p>')
+        else:
+            m = rec['points'].get(cell) if rec else None
+            pressing = cell == self._pressing(rec)
+            mark = (f' <span style="color:{P_NOW_LINE};font-size:14px">● 지금 누르는 점</span>'
+                    if pressing else '')
+            rows.append(f'<p style="font-size:18px"><b>선택한 점 {DENSE_ORDER[cell] + 1}번</b> '
+                        f'<span style="color:{MUTED};font-size:14px">/ {len(DENSE_GRID)} · 누른 순서'
+                        f'</span>{mark}</p>')
+            items = self._cell_items(cell)
+            if m and m['ok']:
+                s = stiffness_pct(rec['points']).get(cell)
+                items += [('최대 힘', f"{m['force_n']:.1f} N"),
+                          ('누른 깊이', f"{m['depth_mm']:.1f} mm"),
+                          ('두께', thick_text(m['contact_z_mm'], ' mm')),
+                          ('강성', '-' if s is None else
+                           f'{signed(s, 0)}% <span style="color:{MUTED}">(묶음 중앙값 대비)</span>')]
+            elif m:
+                items.append(('측정', f'<span style="color:{VIOLET}">실패 (접촉 없음 또는 힘 상한 초과)</span>'))
+            elif pressing:
+                items += self._live_items()
+            else:
+                items.append(('측정', '아직 안 함'))
+            rows.append(self._table(items))
+            why = point_reasons(rec, cell)
+            if why:
+                rows.append(reason_html(why))           # 기공 칸이면 왜 재작업 · 불합격 대상인지
+
+        def sq(color, text):
+            return f'<span style="color:{color}">■</span> {text}'
+
         rows.append(f'<p style="color:{MUTED};font-size:15px;margin-top:14px">'
-                    f'<span style="color:{P_OK}">●</span> 정상 &nbsp;'
-                    f'<span style="color:{P_REWORK}">●</span> 재작업 대상 &nbsp;'
-                    f'<span style="color:{P_FAIL}">●</span> 불합격 대상<br>'
-                    f'<span style="color:{P_NOW}">●</span> 측정 중 &nbsp;'
-                    f'<span style="color:{P_DONE}">●</span> 측정 완료 &nbsp;'
-                    f'<span style="color:{P_TODO}">●</span> 미측정 &nbsp;'
-                    f'<span style="color:{P_MISS}">●</span> 측정 실패<br>'
-                    '주황 + = 3×3 확인 점 (11-1 = 11번 점 둘레 첫째, 누르면 값)<br>'
-                    '보라 기호 = 펜으로 그릴 표시 · '
-                    '강성 + = 단단함, - = 무름</p>')
-        self._fit_side(''.join(rows))
-        self._refresh_plots()
+                    f'{sq(P_OK, "정상")} &nbsp;{sq(P_REWORK, "재작업 기공")} &nbsp;'
+                    f'{sq(P_FAIL, "불합격 기공")}<br>'
+                    f'{sq(P_NOW, "지금 누르는 칸")} &nbsp;{sq(P_DONE, "측정 완료")} &nbsp;'
+                    f'{sq(P_TODO, "아직")} &nbsp;{sq(P_MISS, "측정 실패")}<br>'
+                    '굵은 테두리 = 판정한 기공 묶음 · 보라 기호 = 펜으로 그릴 표시<br>'
+                    '강성 % = 최대 힘 ÷ 누른 깊이, 테두리 · 안쪽 묶음 중앙값 대비 (+ 단단 · - 무름)</p>')
+        return rows
 
     SIDE_SCALES = (1.0, 0.94, 0.88, 0.82, 0.76, 0.70, 0.64)
     SIDE_FONT = re.compile(r'font-size:(\d+)px')
@@ -1546,7 +2061,7 @@ class MainPage(QWidget):
 
     def _refresh_alarms(self):
         unresolved = sum(1 for a in self.alarms if not a['resolved'])
-        tab = self.tab_buttons[1]
+        tab = self.tab_buttons[TAB_ALARM]
         tab.setText(f'알람 이력 · 미해결 {unresolved}' if unresolved else f'알람 이력 ({len(self.alarms)})')
         tab.setStyleSheet('' if not unresolved else
                           f'QPushButton{{color:{RED};background:{RED_SOFT};'
@@ -1570,14 +2085,19 @@ class MainPage(QWidget):
         self.alarm_list.setText(''.join(rows))
 
     def _refresh_points(self):
+        """점 측정 표 (121줄). 창이 열려 있을 때만 채웁니다."""
+        if not self.points.isVisible():
+            return
         rec = self.records.get(self.view_item)
         self.points_title.setText(f'점 측정 · 시트 #{rec["item"]}' if rec else '점 측정')
-        flagged = flagged_points(rec['result'], rec['extras']) if rec else set()
-        extras = rec['extras'] if rec else []
-        self.table.setRowCount(len(POINTS) + len(extras))
-        for i, ((x, y), (_sx, _sy, edge)) in enumerate(zip(POINTS_ROBOT, POINTS)):
-            m = rec['measured'].get(i) if rec else None
-            values = [str(i + 1), f'({x:g}, {y:g})', '가장자리' if edge else '안쪽']
+        points = rec['points'] if rec else {}
+        stiff = stiffness_pct(points)
+        voids = void_cells(rec['result']) if rec and rec['result'] else set()
+        for row, (r, c, sx, sy) in enumerate(DENSE_GRID):
+            m = points.get((r, c))
+            x, y = to_robot(sx, sy)
+            values = [str(row + 1), f'{r + 1}-{c + 1}', f'({x:g}, {y:g})',
+                      '테두리' if is_edge((r, c)) else '안쪽']
             if m and m['ok']:
                 values += [f"{m['force_n']:.1f}", f"{m['depth_mm']:.1f}",
                            thick_text(m['contact_z_mm'])]
@@ -1585,38 +2105,22 @@ class MainPage(QWidget):
                 values += [f"{m['force_n']:.1f}", '실패', '실패']
             else:
                 values += ['-', '-', '-']
-            v = self._stiff(rec, i)
-            star = '*' if self._estimated(rec, i) else ''
-            values.append('-' if v is None else f'{v:+.0f}{star}')
+            s = stiff.get((r, c))
+            values.append('-' if s is None else signed(s, 0))
             for col, text in enumerate(values):
-                cell = QTableWidgetItem(text)
-                cell.setTextAlignment(Qt.AlignCenter)
-                if col == 6 and v is not None and i in flagged:
-                    cell.setForeground(QColor(RED))
-                elif m and not m['ok'] and col >= 3:
-                    cell.setForeground(QColor(VIOLET))
-                elif not m and col >= 3:
-                    cell.setForeground(QColor(MUTED))
-                self.table.setItem(i, col, cell)
-        for row, e in enumerate(extras, start=len(POINTS)):     # CHECK9 점 (누른 순서)
-            pct = e.get('stiffness_pct', math.nan)
-            values = [e['label'], f"({e['x_mm']:g}, {e['y_mm']:g})", f"{e['zone']}번 둘레"]
-            values += ([f"{e['force_n']:.1f}", f"{e['depth_mm']:.1f}",
-                        thick_text(e['contact_z_mm']),
-                        f'{pct:+.0f}' if math.isfinite(pct) else '-'] if e['ok'] else
-                       [f"{e['force_n']:.1f}", '실패', '실패', '-'])
-            for col, text in enumerate(values):
-                cell = QTableWidgetItem(text)
-                cell.setTextAlignment(Qt.AlignCenter)
-                cell.setForeground(QColor(VIOLET if not e['ok'] and col >= 3 else '#9A3412'))
-                self.table.setItem(row, col, cell)
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(Qt.AlignCenter)
+                if (r, c) in voids:
+                    item.setForeground(QColor(RED))
+                elif m and not m['ok'] and col >= 4:
+                    item.setForeground(QColor(VIOLET))
+                elif not m and col >= 4:
+                    item.setForeground(QColor(MUTED))
+                self.table.setItem(row, col, item)
         if rec:
-            n = sum(1 for e in rec['extras'] if e['kind'] == CHECK9)
-            done = len(rec['measured'])
-            guess = any(self._estimated(rec, i) for i in rec['measured'])
-            self.points_note.setText(f'27점 중 {done}점 측정 · 추가 측정: 3×3 확인 {n}점 · '
-                                     '좌표는 로봇 베이스 mm · 줄을 누르면 시트에서 그 점을 표시해요'
-                                     + (' · * = 판정 전 화면 어림값' if guess else ''))
+            self.points_note.setText(f'121점 중 {len(points)}점 측정 · 번호 = 누른 순서 · '
+                                     '빨강 = 판정한 기공 칸 · 좌표는 로봇 베이스 mm · '
+                                     '줄을 누르면 시트에서 그 칸을 표시해요')
         else:
             self.points_note.setText('작업을 시작하면 측정값이 나와요')
 
@@ -1733,39 +2237,6 @@ class MainPage(QWidget):
         else:
             self.times_avg.setText(f'<span style="color:{MUTED}">이번 작업 평균: 아직 끝난 시트가 없어요</span>')
 
-    @staticmethod
-    def _estimated(rec, i):
-        """판정 전이고 강성 %를 화면이 어림한 점인지 (점 메시지의 stiffness_pct가 NaN일 때)."""
-        if not rec or rec['result']:
-            return False
-        m = rec['measured'].get(i)
-        return bool(m and not math.isfinite(m['stiffness_pct'])
-                    and i in MainPage._estimates(rec))
-
-    @staticmethod
-    def _estimates(rec):
-        """지금까지 받은 PRESS27 깊이로 어림한 강성 % (점 번호 → %). 받은 점이 바뀔 때만 다시 계산."""
-        depths = {i: m['depth_mm'] for i, m in rec['measured'].items() if m['ok']}
-        key = tuple(sorted(depths.items()))
-        if rec.get('stiff_est', (None,))[0] != key:
-            rec['stiff_est'] = (key, estimate_stiffness(depths))
-        return rec['stiff_est'][1]
-
-    @staticmethod
-    def _stiff(rec, i):
-        """i번 점의 강성 %. 판정이 왔으면 stiffness_map, 아니면 점 메시지의 값 (NaN이면 None)."""
-        if not rec:
-            return None
-        if rec['result']:
-            v = rec['result']['stiffness_map'][i]
-            return v if math.isfinite(v) else None
-        m = rec['measured'].get(i)
-        if not m:
-            return None
-        if math.isfinite(m['stiffness_pct']):           # 검사 노드가 채운 값
-            return m['stiffness_pct']
-        return MainPage._estimates(rec).get(i)
-
     # ================================================================ 로봇 상태
     @staticmethod
     def _joint_values(m):
@@ -1814,17 +2285,18 @@ class MainPage(QWidget):
             self.torque_missing.setText('토크 값이 오지 않아요 (joint_states의 effort가 비었거나 0 · NaN뿐이고, '
                                         '두산 토크 서비스도 3초 넘게 응답 없음)')
 
+        self.robot_extra.setText(f'<span style="color:{MUTED}">그리퍼 폭</span> {self._grip_html()}')
+
+    def _grip_html(self):
+        """그리퍼 폭과 상태 (/onrobot_joint_states, 움직이는 동안 effort ≠ 0)."""
         g = self.grip_msg
         if g is None or not g.get('position') or not math.isfinite(g['position'][0]):
-            grip = '<b>-</b> <span style="color:{0}">(값 없음)</span>'.format(MUTED)
-        else:
-            busy = any(abs(e) > 1e-6 for e in g.get('effort') or [])
-            stale = time.monotonic() - self.grip_rx > JOINT_STALE_S
-            state = '마지막 값' if stale else ('움직이는 중' if busy else '멈춤')
-            grip = (f'<b>{grip_width_mm(g["position"][0]):.0f} mm</b> '
-                    f'<span style="color:{MUTED}">· {state}</span>')
-        self.robot_extra.setText(
-            f'<span style="color:{MUTED}">그리퍼 폭</span> {grip}')
+            return f'<b>-</b> <span style="color:{MUTED}">(값 없음)</span>'
+        busy = any(abs(e) > 1e-6 for e in g.get('effort') or [])
+        stale = time.monotonic() - self.grip_rx > JOINT_STALE_S
+        state = '마지막 값' if stale else ('움직이는 중' if busy else '멈춤')
+        return (f'<b>{grip_width_mm(g["position"][0]):.0f} mm</b> '
+                f'<span style="color:{MUTED}">· {state}</span>')
 
     @staticmethod
     def _table(items):

@@ -8,9 +8,11 @@ dict의 키는 메시지 필드 이름과 같고, 시각(builtin_interfaces/Time
 import math
 import time
 
-from .constants import JOINT_NAMES, POINTS
+from .constants import GRIP_MAX_MM, JOINT_NAMES
 
 NAN = float('nan')
+# 가상 그리퍼 노드(m0609_rg2_bringup gripper_virtual_node.py)의 손가락 관절 한계 (seat_motion/gripper.py)
+VIRTUAL_OPEN_RAD, VIRTUAL_CLOSED_RAD = -0.558505, 0.785398
 
 
 def seconds(t):
@@ -24,46 +26,8 @@ def _floats(values):
     return [float(v) for v in values]
 
 
-def _median(values):
-    s = sorted(values)
-    n = len(s)
-    if not n:
-        return NAN
-    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
-
-
-STIFF_MIN_TOTAL = 10     # 시트에서 이만큼 재야 강성을 어림
-STIFF_MIN_GROUP = 4      # 그룹(가장자리 13 / 안쪽 14)마다 이만큼
-
-
-def estimate_stiffness(depths):
-    """
-    화면용 강성 % 어림. 점 메시지의 stiffness_pct가 NaN일 때 씁니다.
-
-    실제 inspect_server는 27점이 다 모여야 기준이 생겨 PRESS27 점을 NaN으로 보내므로, 판정 전 히트맵은
-    이 값으로 그립니다. depths = {점 번호(0부터): 깊이 mm}. 지금까지 받은 모든 점을 지금의 같은 그룹
-    깊이 중앙값과 비교해 매번 다시 계산하므로, 10점이 모이는 순간 앞의 점들도 함께 값이 생깁니다.
-    s = (중앙값 - 깊이) / 중앙값 × 100, + = 단단함. 시트 10점 미만이면 빈 dict, 4점 미만인 그룹은 뺍니다.
-    판정이 오면 /inspection/judged의 stiffness_map이 이 값을 덮어씁니다.
-    """
-    ok = {i: d for i, d in depths.items() if 0 <= i < len(POINTS) and math.isfinite(d)}
-    if len(ok) < STIFF_MIN_TOTAL:
-        return {}
-    out = {}
-    for edge in (True, False):
-        group = {i: d for i, d in ok.items() if POINTS[i][2] == edge}
-        if len(group) < STIFF_MIN_GROUP:
-            continue
-        med = _median(list(group.values()))
-        if not med or not math.isfinite(med):
-            continue
-        for i, d in group.items():
-            out[i] = round((med - d) / med * 100.0, 1)
-    return out
-
-
 class Converter:
-    """메시지 변환과, 변환에 필요한 시트별 기억(강성 어림, 단계 시작 시각)."""
+    """메시지 변환과, 변환에 필요한 기억 (단계 시작 시각)."""
 
     def __init__(self, clock=time.time):
         self.clock = clock
@@ -94,17 +58,9 @@ class Converter:
         }
         if not d['ok']:
             d['contact_z_mm'] = d['depth_mm'] = NAN
-        pct = getattr(m, 'stiffness_pct', None)     # 모르면 NaN (화면이 estimate_stiffness로 어림)
+        pct = getattr(m, 'stiffness_pct', None)     # 모르면 NaN (고밀도 점은 늘 NaN)
         d['stiffness_pct'] = NAN if pct is None else float(pct)
         return d
-
-    def live(self, m):
-        """/inspection/live: 지금 누르는 점의 샘플 (힘 · 누른 깊이, 접촉 전이면 깊이 0). 결과 아님."""
-        return {
-            'item_id': int(m.item_id), 'kind': int(m.kind), 'point_idx': int(m.point_idx),
-            'zone': int(m.zone), 'x_mm': float(m.x_mm), 'y_mm': float(m.y_mm),
-            'force_n': float(m.force_n), 'depth_mm': float(m.depth_mm),
-        }
 
     # ---------------------------------------- /inspection/judged, /inspection/result
     def result(self, m):
@@ -188,16 +144,6 @@ def tcp_speed(vel):
     return v if math.isfinite(v) else None
 
 
-def tool_force(force):
-    """두산 get_tool_force 응답 값 [Fx, Fy, Fz N, ...] → (크기 N, Fz N). 못 쓰면 None."""
-    if force is None or len(force) < 3:
-        return None
-    f = [float(a) for a in force[:3]]
-    if not all(math.isfinite(a) for a in f):
-        return None
-    return math.sqrt(sum(a * a for a in f)), f[2]
-
-
 def speed_text(mm_s):
     """속도 글: 10 mm/s 미만은 소수 한 자리, 1000 mm/s부터 m/s. 없으면 '-'."""
     if mm_s is None:
@@ -207,8 +153,14 @@ def speed_text(mm_s):
     return f'{mm_s:.1f} mm/s' if mm_s < 10 else f'{mm_s:.0f} mm/s'
 
 
-def force_text(n):
-    """외력 글: 1000 N부터 kN. 없으면 '-'."""
-    if n is None:
-        return '-'
-    return f'{n / 1000:.2f} kN' if n >= 1000 else f'{n:.1f} N'
+def gripper_command(width_mm, virtual=False):
+    """
+    그리퍼 폭(mm) → /onrobot/sendCommand의 command 글 (seat_motion/gripper.py와 같은 식).
+
+    실제 드라이버는 0.1 mm 단위 정수 글(0~1100), 가상 노드는 손가락 관절각(rad) 글을 받습니다.
+    """
+    w = min(GRIP_MAX_MM, max(0.0, float(width_mm)))
+    if virtual:
+        k = w / GRIP_MAX_MM
+        return f'{VIRTUAL_CLOSED_RAD + k * (VIRTUAL_OPEN_RAD - VIRTUAL_CLOSED_RAD):.6f}'
+    return str(int(round(w * 10)))

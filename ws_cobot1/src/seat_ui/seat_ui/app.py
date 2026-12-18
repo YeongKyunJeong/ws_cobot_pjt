@@ -38,7 +38,7 @@ class MainWindow(QMainWindow):
         self.db = HistoryDB()
         self.pages = QStackedWidget()
         self.login = LoginPage()
-        self.main = MainPage(self.backend, self.db)
+        self.main = MainPage(self.backend, self.db, self.web_state)
         self.pages.addWidget(self.login)
         self.pages.addWidget(self.main)
         self.setCentralWidget(self.pages)

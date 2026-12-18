@@ -1,29 +1,28 @@
-"""공용 위젯: 상태등, 단계 칩, 누름 시트(파스텔) 캔버스, 판정 결과, 등급 타일."""
+"""공용 위젯: 상태등, 단계 칩, 누름 시트(121칸 타일) · 2D 히트맵 캔버스, 판정 결과, 등급 타일."""
 
 import math
 
-import numpy as np
-
 from PyQt5.QtCore import pyqtSignal, QElapsedTimer, QPointF, QRectF, Qt, QTimer
 from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
-from PyQt5.QtWidgets import QFrame, QGridLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import (
+    QFrame, QGridLayout, QLabel, QSizePolicy, QSlider, QVBoxLayout, QWidget,
+)
 
 from .constants import (
-    AMBER, BAR, BAR_CHIP, BAR_CHIP_TEXT,
-    BG, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT, DRAWN_OK, DRAWN_PENDING,
-    DRAWN_SKIPPED, ERROR, ESTOP, FAIL, GRADE_CODE, GRADE_COLOR, GRADE_TEXT, GREEN, LINE, MANUAL,
-    MARK_TEXT, MUTED, nearest_point, P_ANOMALY, P_DONE, P_DONE_TEXT, P_FAIL, P_MISS, P_NOW,
-    P_NOW_LINE, P_NOW_PEAK, P_OK, P_REWORK, P_RING,
-    P_SHEET, P_SHEET_LINE, P_SUSPECT, P_TEXT, P_TODO, P_TODO_TEXT, PANEL, PANEL2, PASS, PAUSED,
-    POINTS, READY,
-    RED, RUNNING, SHEET_MM, STAGES, TEXT, to_sheet, VIOLET,
+    AMBER, BAR, BAR_CHIP, BAR_CHIP_TEXT, BG, BLUE, BLUE_DIM, BLUE_TEXT, DEFECT_TEXT, DENSE_GRID,
+    DRAWN_OK, DRAWN_PENDING, DRAWN_SKIPPED, ERROR, ESTOP, FAIL, GRADE_CODE, GRADE_COLOR,
+    GRADE_TEXT, GREEN, LINE, MANUAL, MARK_TEXT, MUTED, P_DONE, P_FAIL, P_MISS, P_NOW, P_NOW_LINE,
+    P_NOW_PEAK, P_OK, P_REWORK, P_TODO, P_TODO_LINE, PANEL, PANEL2, PAUSED, READY, RED, RUNNING,
+    SHEET_MM, STAGES, TEXT,
 )
 from .drawing import (
-    draw_mark, flagged_points, font_px, paint_heat3d, RELATIVE_THICK_MM, VIEW3D_DEFAULT,
-    view_frac, view_to_sheet,
+    cell_rect, font_px, HEAT_H, heat_rects, HEAT_W, outline_cells, paint_heat, paint_marks,
+    paint_sheet, RELATIVE_THICK_MM, signed, tile_gap, view_to_sheet,
 )
+from .grid import median, note_rest, parse_voids, void_cells
 
 DRAWN_TEXT = {DRAWN_OK: ' (그림)', DRAWN_SKIPPED: ' (미표시)'}
+CELL_AT = {(r, c): (x, y) for r, c, x, y in DENSE_GRID}       # (행, 열) → 시트 좌표 (mm)
 
 
 def panel(name='panel'):
@@ -50,291 +49,203 @@ def dot_icon(color, size=12):
     return QIcon(pm)
 
 
+def cell_fill(cell, m, result, bad, voids):
+    """
+    누름 시트 칸 색. m = 그 칸의 점 (없으면 None), bad = 기공 칸 색, voids = 기공 칸.
+
+    판정 전에는 '측정 완료'(청회색)만. 무른 정도는 판정(z)과 다를 수 있어 미리 칠하지 않습니다.
+    """
+    if m is None:
+        return P_TODO
+    if not m['ok']:
+        return P_MISS
+    if result is None:
+        return P_DONE
+    return bad if cell in voids else P_OK
+
+
 class SheetCanvas(QWidget):
     """
-    누름 시트(파스텔)를 직접 그리거나, 2D 히트맵 그림 · 3D 히트맵 곡면을 띄웁니다.
+    누름 시트(121칸 사각 타일)와 2D 히트맵. mode: 'press' · 'heat'.
 
-    mode: 'press' · 'image'(2D) · '3d'. 점을 누르면 point_clicked(키). 키는 PRESS27이면 점 번호
-    (0부터, int), CHECK9이면 이름표 (예: '11-3' = 11번 점 둘레에서 셋째로 누른 점, str).
-    3D에서는 끌어서 돌리고, 두 번 누르면 처음 각도로 돌아갑니다 (점 고르기 없음).
+    칸을 누르면 point_clicked((행, 열)). 정적인 그림(시트 · 칸 · 기호)은 한 장 들고 있다가
+    refresh()가 불리면 다시 그리고, 지금 누르는 칸은 그 위에 따로 숨쉬게 그 둘레만 다시 그립니다.
     """
 
     point_clicked = pyqtSignal(object)
-    PICK_CHECK_MM = 9.0     # CHECK9 점은 이 거리 안을 누르면 고름 (27점은 12 mm)
-    PULSE_S = 1.2           # 측정 중인 점이 한 번 숨쉬는 시간 (초)
+    PULSE_S = 1.2           # 지금 누르는 칸이 한 번 숨쉬는 시간 (초)
+    PULSE_MS = 50           # 숨쉬기 다시 그리는 주기
 
     def __init__(self):
         super().__init__()
         self.mode = 'press'
-        self.image = None
-        self.heat = None        # 3D: (27점 값, 강성 / 두께)
+        self.heat = None        # 'heat': ({(행, 열): 값}, 강성 / 두께) 또는 None
         self.placeholder = ''
         self.rec, self.live = None, False
-        self.now_idx = None     # PRESS27 중 지금 누르는 점 (0부터). 메인 화면이 정합니다.
-        self.now_check9 = None  # CHECK9 중 지금 누르는 점 (x, y, 이름표). 메인 화면이 정합니다.
-        self.current, self.selected = None, None
-        self.az, self.el = VIEW3D_DEFAULT
-        self._drag = None       # 3D 돌리기: (누른 위치, 그때 az, el, 움직였나)
-        self.moving = False     # 셀이 작동 중: 지금 누르는 점을 깜빡이게
-        self._pulsing = False   # 이번에 그린 화면에 깜빡일 점이 있었나
+        self.now = None         # 지금 누르는 칸 (행, 열). 메인 화면이 정합니다.
+        self.selected = None    # 고른 칸 (행, 열)
+        self.moving = False     # 셀이 작동 중: 지금 누르는 칸을 숨쉬게
+        self._cache = None      # (크기, 정적인 그림 QPixmap)
         self.clock = QElapsedTimer()
         self.clock.start()
         self.pulse = QTimer(self)
-        self.pulse.timeout.connect(self.update)
+        self.pulse.timeout.connect(self._pulse_update)
         self.setMinimumSize(280, 280)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setCursor(Qt.PointingHandCursor)
+
+    def refresh(self):
+        """값이 바뀌었을 때: 정적인 그림을 다시 그립니다."""
+        self._cache = None
+        self.update()
 
     def set_moving(self, moving):
         if moving != self.moving:
             self.moving = moving
             self.update()
 
-    def _pulse_phase(self):
-        """0 → 1로 PULSE_S초마다 되풀이 (깜빡임 · 물결 위치)."""
-        return (self.clock.elapsed() / 1000.0 / self.PULSE_S) % 1.0
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._cache = None
 
-    def _now_style(self, p, c, r):
-        """지금 누르는 점: 작동 중이면 색이 밝은 하늘 ↔ 진한 파랑으로 숨쉬고, 둘레로 물결이 퍼집니다."""
-        if not self.moving:
-            p.setPen(QPen(QColor(P_NOW_LINE), 2.6))
-            p.setBrush(QColor(P_NOW))
-            return
-        t = self._pulse_phase()
-        wave = QColor(P_NOW_LINE)
-        wave.setAlphaF(0.75 * (1.0 - t))
-        p.setPen(QPen(wave, 3.0))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(c, r * (1.0 + 0.9 * t), r * (1.0 + 0.9 * t))
-        s = 0.5 - 0.5 * math.cos(2 * math.pi * t)          # 0 → 1 → 0
-        a, b = QColor(P_NOW), QColor(P_NOW_PEAK)
-        fill = QColor.fromRgbF(a.redF() + (b.redF() - a.redF()) * s,
-                               a.greenF() + (b.greenF() - a.greenF()) * s,
-                               a.blueF() + (b.blueF() - a.blueF()) * s)
-        p.setPen(QPen(QColor(P_NOW_LINE), 2.6 + 1.2 * s))
-        p.setBrush(fill)
-
-    def find_extra(self, key):
-        """이름표(str)에 맞는 CHECK9 점 dict, 없으면 None."""
-        if not isinstance(key, str):
-            return None
-        return next((e for e in (self.rec or {}).get('extras', []) if e['label'] == key), None)
-
+    # ------------------------------------------------------------ 자리
     def _rects(self):
-        if self.mode == 'image':
-            s = min(self.width() / 900, self.height() / 1020)
-            ox, oy = (self.width() - 900 * s) / 2, (self.height() - 1020 * s) / 2
-            return QRectF(ox, oy, 900 * s, 1020 * s), QRectF(ox, oy, 900 * s, 900 * s)
+        """(전체, 시트) 사각형. 히트맵은 아래에 범례 자리가 있습니다."""
+        if self.mode == 'heat':
+            s = min(self.width() / HEAT_W, self.height() / HEAT_H)
+            whole = QRectF((self.width() - HEAT_W * s) / 2, (self.height() - HEAT_H * s) / 2,
+                           HEAT_W * s, HEAT_H * s)
+            return whole, heat_rects(whole)[0]
         side = min(self.width(), self.height()) - 16
         r = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
         return r, r
 
-    def to_px(self, sheet, x, y):
-        """시트 좌표 (mm) → 화면 픽셀."""
-        u, v = view_frac(x, y)
-        return QPointF(sheet.left() + u * sheet.width(), sheet.top() + v * sheet.height())
+    def _now_cell(self):
+        return self.now if self.live and self.mode == 'press' else None
 
-    def robot_px(self, sheet, x, y):
-        """로봇 베이스 좌표 (mm, ROS 메시지 그대로) → 화면 픽셀."""
-        return self.to_px(sheet, *to_sheet(x, y))
+    def _now_rect(self, sheet, now):
+        return cell_rect(sheet, *CELL_AT[now], tile_gap(sheet))
 
+    # ------------------------------------------------------------ 마우스
     def mousePressEvent(self, e):
-        if self.mode == '3d':
-            if self.heat is not None:
-                self._drag = (e.pos(), self.az, self.el, False)
+        if self.mode == 'heat' and not (self.heat and self.heat[0]):
             return
-        if self.mode == 'image' and self.image is None:
-            return
-        _all, sheet = self._rects()
+        _whole, sheet = self._rects()
         if not sheet.contains(e.pos()):
             return
         sx, sy = view_to_sheet((e.pos().x() - sheet.left()) / sheet.width(),
                                (e.pos().y() - sheet.top()) / sheet.height())
-        key = self._pick(sx, sy)
-        if key is not None:
-            self.point_clicked.emit(key)
+        best = min(CELL_AT, key=lambda k: math.hypot(CELL_AT[k][0] - sx, CELL_AT[k][1] - sy))
+        x, y = CELL_AT[best]
+        if abs(x - sx) <= 13 and abs(y - sy) <= 13:
+            self.point_clicked.emit(best)
 
-    def _pick(self, sx, sy):
-        """시트 좌표 (mm)에서 가장 가까운 점의 키. 누름 시트에서만 CHECK9 점도 고릅니다."""
-        best, dist = None, math.inf
-        idx = nearest_point(sx, sy)
-        if idx is not None:
-            best, dist = idx, math.hypot(POINTS[idx][0] - sx, POINTS[idx][1] - sy)
-        if self.mode == 'press':
-            for e in (self.rec or {}).get('extras', []):
-                ex, ey = to_sheet(e['x_mm'], e['y_mm'])
-                d = math.hypot(ex - sx, ey - sy)
-                if d <= self.PICK_CHECK_MM and d < dist:
-                    best, dist = e['label'], d
-        return best
-
-    def mouseMoveEvent(self, e):
-        if self._drag is None:
-            return
-        start, az, el, moved = self._drag
-        dx, dy = e.pos().x() - start.x(), e.pos().y() - start.y()
-        moved = moved or abs(dx) + abs(dy) > 4
-        self._drag = (start, az, el, moved)
-        if moved:
-            self.az = az - dx * 0.01
-            self.el = min(math.radians(90.0), max(math.radians(8.0), el + dy * 0.01))
-            self.update()
-
-    def mouseReleaseEvent(self, _e):
-        self._drag = None
-
-    def mouseDoubleClickEvent(self, _e):
-        if self.mode == '3d':
-            self.az, self.el = VIEW3D_DEFAULT
-            self.update()
-
+    # ------------------------------------------------------------ 그리기
     def paintEvent(self, _e):
         p = QPainter(self)
+        size = (self.width(), self.height(), self.devicePixelRatioF())
+        if self._cache is None or self._cache[0] != size:
+            self._cache = (size, self._render(size[2]))
+        p.drawPixmap(0, 0, self._cache[1])
+        now = self._now_cell()
+        if now is not None:
+            p.setRenderHint(QPainter.Antialiasing)
+            self._paint_now(p, self._now_rect(self._rects()[1], now))
+        self._run_pulse(self.moving and now is not None)
+
+    def _render(self, dpr):
+        pm = QPixmap(int(self.width() * dpr), int(self.height() * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
         whole, sheet = self._rects()
-        k = sheet.width() / SHEET_MM
-        if self.mode != 'press':
-            self._run_pulse(False)      # 깜빡임은 누름 시트에서만
-        if self.mode == '3d':
-            if self.heat is None:
+        if self.mode == 'heat':
+            if not (self.heat and self.heat[0]):
                 p.setPen(QColor(MUTED))
                 p.setFont(font_px(18))
-                p.drawText(self.rect(), Qt.AlignCenter, self.placeholder)
-                return
-            sel = self.selected if isinstance(self.selected, int) else None
-            paint_heat3d(p, QRectF(self.rect()).adjusted(8, 8, -8, -8), *self.heat,
-                         self.az, self.el, sel)
-            return
-        if self.mode == 'image':
-            if self.image is None:
-                p.setPen(QColor(MUTED))
-                p.setFont(font_px(18))
-                p.drawText(self.rect(), Qt.AlignCenter, self.placeholder)
-                return
-            p.drawImage(whole, self.image)
+                p.drawText(QRectF(0, 0, self.width(), self.height()), Qt.AlignCenter,
+                           self.placeholder)
+            else:
+                rec = self.rec or {}
+                paint_heat(p, whole, self.heat[0], self.heat[1],
+                           (rec.get('result') or {}).get('marks', []))
+                self._paint_selected(p, sheet)
         else:
-            self._paint_press(p, sheet, k)
-            self._run_pulse(self._pulsing)
-        extra = self.find_extra(self.selected)
-        if isinstance(self.selected, int):
-            x, y, _e = POINTS[self.selected]
+            self._paint_press(p, sheet)
+        p.end()
+        return pm
+
+    def _paint_press(self, p, sheet):
+        rec = self.rec or {}
+        points, result = rec.get('points', {}), rec.get('result')
+        k = sheet.width() / SHEET_MM
+        gap = tile_gap(sheet)
+        voids = void_cells(result) if result else set()
+        grade = (result or {}).get('grade')
+        bad = P_FAIL if grade == FAIL else P_REWORK
+        now = self._now_cell()
+        paint_sheet(p, sheet)
+        for r, c, x, y in DENSE_GRID:
+            if (r, c) == now:
+                continue                        # 지금 누르는 칸은 paintEvent에서 따로 (숨쉼)
+            m = points.get((r, c))
+            fill = cell_fill((r, c), m, result, bad, voids)
+            p.setPen(QPen(QColor(P_TODO_LINE), 1) if m is None else Qt.NoPen)
+            p.setBrush(QColor(fill))
+            p.drawRect(cell_rect(sheet, x, y, gap))
+        if voids:                               # 기공 하나를 한 덩어리 테두리로
+            outline_cells(p, sheet, voids, RED if grade == FAIL else AMBER, max(2.5, 2.6 * k))
+        paint_marks(p, sheet, (result or {}).get('marks', []), k)
+        self._paint_selected(p, sheet)
+
+    def _paint_selected(self, p, sheet):
+        if self.selected in CELL_AT:
             p.setPen(QPen(QColor(BLUE), 3))
             p.setBrush(Qt.NoBrush)
-            p.drawEllipse(self.to_px(sheet, x, y), 16 * k, 16 * k)
-        elif extra is not None:
-            p.setPen(QPen(QColor(BLUE), 3))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(self.robot_px(sheet, extra['x_mm'], extra['y_mm']), 10 * k, 10 * k)
+            p.drawRect(cell_rect(sheet, *CELL_AT[self.selected]).adjusted(1, 1, -1, -1))
+
+    def _pulse_phase(self):
+        """0 → 1로 PULSE_S초마다 되풀이."""
+        return (self.clock.elapsed() / 1000.0 / self.PULSE_S) % 1.0
+
+    def _paint_now(self, p, rect):
+        """지금 누르는 칸: 작동 중이면 색이 밝은 하늘 ↔ 진한 파랑으로 숨쉬고, 테두리가 퍼집니다."""
+        if not self.moving:
+            p.setPen(QPen(QColor(P_NOW_LINE), 2.6))
+            p.setBrush(QColor(P_NOW))
+            p.drawRect(rect)
+            return
+        t = self._pulse_phase()
+        wave = QColor(P_NOW_LINE)
+        wave.setAlphaF(0.75 * (1.0 - t))
+        grow = rect.width() * 0.45 * t
+        p.setPen(QPen(wave, 3.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(rect.adjusted(-grow, -grow, grow, grow))
+        s = 0.5 - 0.5 * math.cos(2 * math.pi * t)          # 0 → 1 → 0
+        a, b = QColor(P_NOW), QColor(P_NOW_PEAK)
+        p.setPen(QPen(QColor(P_NOW_LINE), 2.6 + 1.2 * s))
+        p.setBrush(QColor.fromRgbF(a.redF() + (b.redF() - a.redF()) * s,
+                                   a.greenF() + (b.greenF() - a.greenF()) * s,
+                                   a.blueF() + (b.blueF() - a.blueF()) * s))
+        p.drawRect(rect)
+
+    def _pulse_update(self):
+        """숨쉬는 칸 둘레만 다시 그립니다 (시트 전체를 25번 / 초 다시 그리지 않음)."""
+        now = self._now_cell()
+        if now is None:
+            self.update()
+            return
+        rect = self._now_rect(self._rects()[1], now)
+        m = rect.width() * 0.5 + 4
+        self.update(rect.adjusted(-m, -m, m, m).toAlignedRect())
 
     def _run_pulse(self, on):
-        """깜빡일 점이 있을 때만 40 ms마다 다시 그립니다."""
         if on and not self.pulse.isActive():
-            self.pulse.start(40)
+            self.pulse.start(self.PULSE_MS)
         elif not on and self.pulse.isActive():
             self.pulse.stop()
-
-    @staticmethod
-    def _fill(i, result, flagged):
-        """판정 결과가 오면 문제 구역의 점(flagged_points)만 등급 색으로 바꿉니다."""
-        if i in flagged:
-            return {PASS: P_OK, FAIL: P_FAIL}.get(result['grade'], P_REWORK)
-        return P_OK
-
-    def _paint_press(self, p, sheet, k):
-        p.setPen(QPen(QColor(P_SHEET_LINE), 2))
-        p.setBrush(QColor(P_SHEET))
-        p.drawRoundedRect(sheet, 4, 4)
-        p.setPen(QPen(QColor(P_SHEET_LINE), 1, Qt.DashLine))
-        p.setBrush(Qt.NoBrush)
-        p.drawRect(QRectF(sheet.left() + 30 * k, sheet.top() + 30 * k, 240 * k, 240 * k))
-
-        rec = self.rec or {}
-        measured, result = rec.get('measured', {}), rec.get('result')
-        flagged = flagged_points(result, rec.get('extras', []))
-        current = self.current if self.live else None      # 로봇 좌표
-        now_idx = self.now_idx if self.live else None
-        now_check9 = self.now_check9 if self.live else None
-        if now_idx is not None or now_check9 is not None:
-            current = None          # /inspection/point는 다 잰 점: 다음 점이 지금 누르는 점
-        if current is not None:
-            cx, cy = to_sheet(*current)
-            for i, (x, y, _e) in enumerate(POINTS):
-                if abs(x - cx) < 1 and abs(y - cy) < 1:
-                    now_idx = i
-        r = 12 * k
-        p.setFont(font_px(10 * k, True))
-        for i, (x, y, _e) in enumerate(POINTS):
-            c = self.to_px(sheet, x, y)
-            text_color = P_TEXT
-            if i == now_idx:
-                self._now_style(p, c, r)
-            elif i in measured:
-                p.setPen(QPen(QColor(P_RING), 1.3))
-                if not measured[i]['ok']:
-                    fill = P_MISS
-                elif result is None:            # 판정 전: 측정 완료 (아직 정상이라고 할 수 없음)
-                    found = rec.get('check9', {}).get(i + 1)
-                    if found in ('이상', '작은 기공'):
-                        fill, text_color = P_ANOMALY, P_DONE_TEXT
-                    elif found in ('의심', '애매'):
-                        fill = P_SUSPECT
-                    else:
-                        fill, text_color = P_DONE, P_DONE_TEXT
-                else:
-                    fill = self._fill(i, result, flagged)
-                p.setBrush(QColor(fill))
-            else:
-                p.setPen(QPen(QColor(P_RING), 1.3, Qt.DashLine))
-                p.setBrush(QColor(P_TODO))
-                text_color = P_TODO_TEXT
-            p.drawEllipse(c, r, r)
-            p.setPen(QColor(text_color))
-            p.drawText(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), Qt.AlignCenter, str(i + 1))
-        for e in rec.get('extras', []):
-            c = self.robot_px(sheet, e['x_mm'], e['y_mm'])
-            color = QColor(VIOLET if not e['ok'] else '#C2410C')   # 측정 실패는 보라
-            if e['kind'] == CHECK9:
-                p.setPen(QPen(color, 2.2))
-                p.drawLine(QPointF(c.x() - 6 * k, c.y()), QPointF(c.x() + 6 * k, c.y()))
-                p.drawLine(QPointF(c.x(), c.y() - 6 * k), QPointF(c.x(), c.y() + 6 * k))
-            else:
-                p.setPen(QPen(color, 2))
-                p.setBrush(Qt.NoBrush)
-                p.drawEllipse(c, 6 * k, 6 * k)
-        if current is not None and now_idx is None:        # CHECK9 등: 고리만 숨쉼
-            c = self.robot_px(sheet, *current)
-            if self.moving:
-                t = self._pulse_phase()
-                wave = QColor(P_NOW_LINE)
-                wave.setAlphaF(0.75 * (1.0 - t))
-                p.setPen(QPen(wave, 3))
-                p.setBrush(Qt.NoBrush)
-                p.drawEllipse(c, 11 * k * (1.0 + 0.9 * t), 11 * k * (1.0 + 0.9 * t))
-            p.setPen(QPen(QColor(P_NOW_LINE), 3))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(c, 11 * k, 11 * k)
-        if now_check9 is not None:          # 지금 누르는 CHECK9 점 (아직 값 없음)
-            c = self.robot_px(sheet, now_check9[0], now_check9[1])
-            self._now_style(p, c, 8 * k)
-            p.drawEllipse(c, 8 * k, 8 * k)
-        self._pulsing = self.moving and (now_idx is not None or current is not None
-                                         or now_check9 is not None)
-        for symbol, x, y, size in (result or {}).get('marks', []):   # 펜으로 그릴 표시 (실제 크기)
-            c = self.robot_px(sheet, x, y)
-            draw_mark(p, symbol, c.x(), c.y(), size * k, width=max(2.5, 3 * k))
-        p.setFont(font_px(7.5 * k, True))
-        tags = [(e['x_mm'], e['y_mm'], e['label']) for e in rec.get('extras', [])]
-        if now_check9 is not None and not any(t[2] == now_check9[2] for t in tags):
-            tags.append(now_check9)
-        for x, y, tag in tags:      # 이름표 (n-1 ~ n-8, 누른 순서). 기호에 가리지 않게 맨 위
-            c = self.robot_px(sheet, x, y)
-            box = QRectF(c.x() - 15 * k, c.y() + 5.5 * k, 30 * k, 8.5 * k)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 190))
-            p.drawRoundedRect(box.adjusted(5 * k, 0, -5 * k, 0), 2, 2)
-            p.setPen(QColor('#7C2D12'))
-            p.drawText(box, Qt.AlignCenter, tag)
 
 
 class Lamp(QWidget):
@@ -389,7 +300,7 @@ class StageBar(QWidget):
         self.step, self.state = step, state
         moving = bool(step) and state == RUNNING
         if moving and not self.anim.isActive():
-            self.anim.start(40)
+            self.anim.start(50)
         elif not moving:
             self.anim.stop()
         self.update()
@@ -452,6 +363,18 @@ class StageBar(QWidget):
                     self._chevrons(p, gx, cy, BAR_CHIP_TEXT)
 
 
+def thickness_summary(points):
+    """판정 결과의 두께 줄: 121점 두께 (판 높이가 없으면 상대값이라 중앙값 대비로)."""
+    z = [m['contact_z_mm'] for m in points.values()
+         if m['ok'] and math.isfinite(m['contact_z_mm'])]
+    if not z:
+        return '-'
+    med = median(z)
+    if max(abs(v) for v in z) < RELATIVE_THICK_MM:      # board_z_mm 없음: 첫 점 대비 상대값
+        return f'중앙값 대비 {signed(min(z) - med)} ~ {signed(max(z) - med)} mm ({len(z)}점)'
+    return f'중앙값 {med:.1f} mm · 범위 {min(z):.1f} ~ {max(z):.1f} ({len(z)}점)'
+
+
 class ResultView(QWidget):
 
     def __init__(self):
@@ -467,7 +390,7 @@ class ResultView(QWidget):
         grid.setVerticalSpacing(16)
         self.values = {}
         # 기공 지름 · 깊이(위/아래)는 재지 않으므로 (defect_d_mm · defect_depth_mm = NaN) 칸을 두지 않습니다
-        for row, key in enumerate(['등급', '불량 유형', '위치', '표시', '두께', '비고']):
+        for row, key in enumerate(['등급', '불량 유형', '기공', '표시', '측정', '두께', '비고']):
             grid.addWidget(label(key, 18, MUTED), row, 0)
             self.values[key] = label('', 20, TEXT, True)
             self.values[key].setWordWrap(True)
@@ -478,7 +401,9 @@ class ResultView(QWidget):
         lay.addStretch()        # 판정이 나오면 표를 위쪽에 붙입니다
         self.set_result(None)
 
-    def set_result(self, r):
+    def set_result(self, rec):
+        """시트 기록 rec의 판정을 보여 줍니다 (rec가 없거나 판정 전이면 '판정 대기 중')."""
+        r = rec['result'] if rec else None
         self.empty.setVisible(r is None)
         self.body.setVisible(r is not None)
         if r is None:
@@ -488,25 +413,24 @@ class ResultView(QWidget):
         v['등급'].setText(f'{GRADE_TEXT[g]} ({GRADE_CODE[g]})')
         v['등급'].setStyleSheet(f'color:{GRADE_COLOR[g]};font-size:24px;font-weight:bold;')
         v['불량 유형'].setText(DEFECT_TEXT[r['defect_type']])
-        has = (r['defect_type'] != 0 and math.isfinite(r['defect_x_mm'])
-               and math.isfinite(r['defect_y_mm']))
-        v['위치'].setText(f"({r['defect_x_mm']:.0f}, {r['defect_y_mm']:.0f}) mm" if has else '-')
+        voids = parse_voids(r)
+        v['기공'].setText('<br>'.join(
+            f"{'큰' if d['large'] else '작은'} 기공 ({d['x']:.0f}, {d['y']:.0f}) mm · "
+            f"{len(d['numbers'])}점 · z {d['z']:.1f}" for d in voids) or '없음')
         drawn = r.get('marks_drawn') or [DRAWN_PENDING] * len(r['marks'])
         final = any(t > 0 for t in r.get('step_times') or [])
         v['표시'].setText(', '.join(
             f'{MARK_TEXT[m[0]]} {m[3]:.0f} mm' + (DRAWN_TEXT.get(d, '') if final else '')
             for m, d in zip(r['marks'], drawn)) or '없음')
-        t = np.asarray(r['thickness_map'], float)
-        t = t[np.isfinite(t)]
-        rel = len(t) and np.abs(t).max() < RELATIVE_THICK_MM     # board_z_mm 없음: 상대값
-        v['두께'].setText((f'중앙값 대비 {t.min():+.1f} ~ {t.max():+.1f} mm' if rel else
-                         f'중앙값 {np.median(t):.1f} mm · 범위 {t.min():.1f} ~ {t.max():.1f}')
-                        + (f' ({len(t)}점)' if len(t) < len(r['thickness_map']) else '')
-                        if len(t) else '-')
-        note = r.get('note') or ''
+        points = rec.get('points', {})
+        good = sum(1 for m in points.values() if m['ok'])
+        v['측정'].setText(f'{good} / {len(DENSE_GRID)}점'
+                        + (f' (실패 {len(points) - good}점)' if len(points) > good else ''))
+        v['두께'].setText(thickness_summary(points))
+        note = note_rest(r.get('note') or '')
         v['비고'].setText(note or '-')
-        color = GRADE_COLOR[MANUAL] if note else TEXT
-        v['비고'].setStyleSheet(f'color:{color};font-size:20px;font-weight:bold;')
+        v['비고'].setStyleSheet(f'color:{GRADE_COLOR[MANUAL] if note else TEXT};font-size:20px;'
+                              'font-weight:bold;')
 
 
 class StepBar(QWidget):
@@ -554,3 +478,22 @@ class GradeTile(QFrame):
 
     def set_count(self, n):
         self.value.setText(str(n))
+
+
+class JointSlider(QSlider):
+    """
+    수동 조작 관절 슬라이더 (0.1° 단위). 손잡이를 끌어 놓을 때만 로봇을 움직입니다 (main_page).
+
+    마우스 휠 · 키보드 · 홈을 눌러 건너뛰기로는 값이 바뀌지 않게 막습니다 (실수로 움직이지 않게).
+    """
+
+    def __init__(self, lo_deg, hi_deg):
+        super().__init__(Qt.Horizontal)
+        self.setRange(round(lo_deg * 10), round(hi_deg * 10))
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setPageStep(0)
+        self.setSingleStep(0)
+        self.setMinimumHeight(34)
+
+    def wheelEvent(self, e):
+        e.ignore()

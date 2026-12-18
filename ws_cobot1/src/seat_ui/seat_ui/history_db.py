@@ -48,6 +48,10 @@ class HistoryDB:
             self.folder.mkdir(parents=True, exist_ok=True)
             (self.folder / 'heatmaps').mkdir(exist_ok=True)
             self.con = sqlite3.connect(str(self.folder / 'history.db'))
+            # 점 · 로그마다 저장하므로 디스크 동기화를 줄입니다 (화면 스레드가 저장을 기다리지 않게).
+            # WAL + NORMAL은 전원이 갑자기 꺼지면 마지막 몇 줄만 잃을 수 있고 파일은 깨지지 않습니다
+            self.con.execute('PRAGMA journal_mode=WAL')
+            self.con.execute('PRAGMA synchronous=NORMAL')
             self.con.executescript(SCHEMA)
             for table, column in (('sheets', 'step_times TEXT'), ('sheets', 'cycle_time_s REAL'),
                                   ('sheets', 'note TEXT'),

@@ -1,61 +1,44 @@
-"""rclpy · Qt 없이 도는 시험: 27점 좌표, 그리퍼 환산, 메시지 변환."""
+"""rclpy · Qt 없이 도는 시험: 고밀도 121점 격자, 그리퍼 환산, 메시지 변환."""
 
 import math
 from types import SimpleNamespace as NS
 
 from seat_ui.constants import (
-    grip_joint, grip_width_mm, POINTS, POINTS_ROBOT, to_robot, to_sheet,
+    dense_cell, DENSE_GRID, grip_joint, grip_width_mm, is_edge, to_robot, to_sheet,
 )
 from seat_ui.convert import (
-    Converter, estimate_stiffness, force_text, joint_order, joint_torques, place_torques, seconds,
-    speed_text, tcp_speed, tool_force,
+    Converter, joint_order, joint_torques, place_torques, seconds, speed_text, tcp_speed,
 )
 
-# 팀 27점 표 (로봇 베이스 mm, z = 374). seat_motion 시험과 같은 표.
-REFERENCE = [
-    (335, -97.5), (395, -97.5), (455, -97.5), (515, -97.5), (575, -97.5),
-    (365, -49.5), (425, -49.5), (485, -49.5), (545, -49.5),
-    (335, -1.5), (395, -1.5), (455, -1.5), (515, -1.5), (575, -1.5),
-    (365, 46.5), (425, 46.5), (485, 46.5), (545, 46.5),
-    (335, 94.5), (395, 94.5), (455, 94.5), (515, 94.5), (575, 94.5),
-    (365, 142.5), (425, 142.5), (485, 142.5), (545, 142.5),
-]
+
+def test_dense_grid_matches_inspection_node():
+    # seat_inspection/dense.py grid(): 1번 = 로봇 (335, -97.5), 24 mm 간격, 지그재그
+    assert len(DENSE_GRID) == 121
+    assert to_robot(*DENSE_GRID[0][2:]) == (335.0, -97.5)
+    assert DENSE_GRID[10][:2] == (0, 10) and DENSE_GRID[11][:2] == (1, 10)    # 2행은 돌아옴
+    assert to_robot(*DENSE_GRID[-1][2:]) == (575.0, 142.5)
 
 
-def test_points_match_team_table():
-    assert len(POINTS_ROBOT) == 27
-    for (x, y), (rx, ry) in zip(POINTS_ROBOT, REFERENCE):
-        assert abs(x - rx) < 1e-9 and abs(y - ry) < 1e-9
+def test_dense_cell_finds_row_and_column_from_robot_mm():
+    for r, c, x, y in DENSE_GRID:
+        assert dense_cell(*to_robot(x, y)) == (r, c)
+    assert dense_cell(335.0 + 11.0, -97.5 - 11.0) == (0, 0)     # 반 칸 안
+    assert dense_cell(335.0 - 13.0, -97.5) is None               # 격자 밖
 
 
-def test_edge_and_inner_groups():
-    assert sum(1 for p in POINTS if p[2]) == 13
-    assert sum(1 for p in POINTS if not p[2]) == 14
+def test_edge_ring_is_forty_points():
+    assert sum(is_edge(g[:2]) for g in DENSE_GRID) == 40
 
 
 def test_sheet_robot_round_trip():
-    for x, y in ((30.0, 30.0), (150.0, 126.0), (270.0, 222.0)):
-        bx, by = to_robot(x, y)
-        sx, sy = to_sheet(bx, by)
+    for x, y in ((30.0, 30.0), (150.0, 150.0), (270.0, 270.0)):
+        sx, sy = to_sheet(*to_robot(x, y))
         assert abs(sx - x) < 1e-9 and abs(sy - y) < 1e-9
 
 
 def test_gripper_width_round_trip():
     for w in (10.0, 45.0, 85.0, 100.0):
         assert abs(grip_width_mm(grip_joint(w)) - w) < 1e-6
-
-
-def test_estimate_needs_ten_points_then_fills_earlier_points():
-    depths = {i: 24.0 for i in range(9)}
-    assert estimate_stiffness(depths) == {}           # 9점: 아직 없음
-    depths[9] = 24.0
-    est = estimate_stiffness(depths)
-    assert sorted(est) == list(range(10))             # 10점이 되면 1~10번 모두 값이 생김
-    assert all(v == 0.0 for v in est.values())
-    depths.update({10: 20.0, 11: 28.0})
-    est = estimate_stiffness(depths)
-    assert est[10] > 0 and est[11] < 0                # 덜 들어감 = 단단함 (+), 더 = 무름 (-)
-    assert math.isfinite(est[0])
 
 
 def _point(**kw):
@@ -152,9 +135,5 @@ def test_place_service_torques_in_message_order():
 def test_motion_readouts():
     assert tcp_speed([3.0, 4.0, 0.0, 90.0, 0.0, 0.0]) == 5.0     # 회전(deg/s)은 뺌
     assert tcp_speed([]) is None and tcp_speed([float('nan')] * 6) is None
-    mag, fz = tool_force([0.0, 3.0, -4.0, 1.0, 1.0, 1.0])
-    assert mag == 5.0 and fz == -4.0
-    assert tool_force([1.0, float('nan'), 0.0]) is None and tool_force(None) is None
     assert speed_text(None) == '-' and speed_text(4.04) == '4.0 mm/s'
     assert speed_text(250.4) == '250 mm/s' and speed_text(1250.0) == '1.25 m/s'
-    assert force_text(None) == '-' and force_text(12.34) == '12.3 N'

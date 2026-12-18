@@ -13,13 +13,62 @@
          font-family:"Noto Sans KR","Noto Sans CJK KR","Malgun Gothic","Apple SD Gothic Neo",sans-serif;
          display:flex; flex-direction:column; }
   header { background:var(--bar); color:#fff; padding:14px 24px; font-size:18px; font-weight:700; }
-  main { flex:1; display:flex; align-items:center; justify-content:center; padding:24px; }
+  main { flex:1; display:flex; align-items:center; min-height:0; justify-content:center; padding:24px; }
   .card { background:var(--panel); border:1px solid var(--line); border-radius:14px;
           padding:48px 64px; text-align:center; min-width:min(520px, 90vw); }
   .card h1 { margin:0; font-size:34px; }
   .card p { margin:14px 0 0; color:var(--muted); font-size:17px; }
   .view { display:none; }
   .view.on { display:block; }
+  #home.on { display:grid; }
+  #home { width:100%; align-self:stretch; grid-template-columns:minmax(260px,1fr) minmax(0,2fr);
+          grid-template-rows:auto 1fr; gap:16px; padding:0; border:0; background:none;
+          text-align:left; min-width:0; }
+  .box { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px 20px;
+         min-width:0; }
+  .box h2 { margin:0 0 12px; font-size:17px; }
+  #hello { grid-row:1 / 3; }
+  #hello h1 { font-size:28px; margin:0; }
+  #hello .st { margin-top:14px; color:var(--muted); font-size:17px; }
+  #hello .st b { color:var(--text); }
+  #queue ul { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+  #queue li { display:flex; align-items:center; gap:12px; padding:10px 14px; border-radius:10px;
+              border:1px solid var(--line); font-size:17px; }
+  #queue .no { font-weight:700; width:2.2em; }
+  #queue .tag { margin-left:auto; padding:3px 12px; border-radius:99px; font-size:15px; font-weight:700; }
+  #queue li.waiting .tag { background:#E7ECF4; color:var(--muted); }
+  #queue li.running { border-color:var(--blue); background:#EEF3FF; }
+  #queue li.running .tag { background:var(--blue); color:#fff; }
+  #queue li.done .tag { background:#DDF3E4; color:#166534; }
+  #monitor { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  #monitor .plots { grid-column:1 / 3; display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  canvas { width:100%; height:260px; display:block; }
+  .slot { height:260px; display:flex; align-items:center; justify-content:center; text-align:center;
+          color:var(--muted); border:2px dashed var(--line); border-radius:10px; font-size:15px; }
+  .legend { color:var(--muted); font-size:13px; margin-top:6px; }
+  .legend i { display:inline-block; width:11px; height:11px; border-radius:2px; margin:0 4px 0 10px;
+              vertical-align:-1px; }
+  .legend i:first-child { margin-left:0; }
+  .sub { color:var(--muted); font-size:13px; min-height:1.3em; white-space:pre-line; }
+  .tq { display:grid; grid-template-columns:14px 2.2em 5.5em 1fr 6.5em; align-items:center; gap:8px;
+        font-size:15px; margin:5px 0; font-variant-numeric:tabular-nums; }
+  .tq.head { color:var(--muted); font-size:13px; margin-bottom:8px; }
+  .tq .ang { text-align:right; }
+  .lamp { width:12px; height:12px; border-radius:50%; background:#DC2626;
+          box-shadow:0 0 0 2px #FDE2E2; }
+  .lamp.ok { background:#16A34A; box-shadow:0 0 0 2px #DCFCE7; }
+  .bar { height:10px; background:#E7ECF4; border-radius:5px; overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--blue); }
+  .tq span:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  .big { font-size:30px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .big small { font-size:15px; color:var(--muted); font-weight:400; }
+  .kv { margin-bottom:16px; }
+  .kv .k { color:var(--muted); font-size:14px; }
+  @media (max-width:900px) {
+    #home { grid-template-columns:1fr; grid-template-rows:none; }
+    #hello { grid-row:auto; }
+    #monitor, #monitor .plots { grid-template-columns:1fr; grid-column:auto; }
+  }
 </style>
 </head>
 <body>
@@ -34,25 +83,153 @@
     <h1>HMI 로그인이 필요합니다</h1>
     <p>HMI에서 로그인하면 이 화면이 자동으로 바뀝니다.</p>
   </div>
-  <div id="home" class="view card"><h1>안녕하세요</h1></div>
+  <div id="home" class="view">
+    <div id="hello" class="box"><h1>안녕하세요</h1>
+      <div class="st">현재 상태 <b id="stateText">-</b></div></div>
+    <div id="queue" class="box"><h2>대기열</h2><ul id="queueList"></ul></div>
+    <div id="monitor">
+      <div class="plots">
+        <div class="box"><h2>측정 맵 (121점)</h2><canvas id="cMap"></canvas>
+          <div class="sub" id="mapSub"></div>
+          <div class="legend"><i style="background:#60A5FA"></i>누르는 중<i style="background:#B4C0D0"></i>측정 완료<i
+            style="background:#C9E7D1"></i>정상<i style="background:#F5B971"></i>재작업 기공<i
+            style="background:#EF8E84"></i>불합격 기공<i style="background:#D6C8F2"></i>실패</div></div>
+        <div class="box"><h2>그래프</h2>
+          <div class="slot">그래프 자리<br>(판정 지표가 정해지면 추가)</div></div>
+      </div>
+      <div class="box"><h2>관절 각도 · 토크</h2><div id="torque"></div>
+        <div class="sub"><b style="color:#16A34A">●</b> 수신 양호 · <b style="color:#DC2626">●</b> 값이 안 오거나 오래됨</div></div>
+      <div class="box">
+        <h2>로봇 · 그리퍼</h2>
+        <div class="kv"><div class="k">로봇 이동 속도</div>
+          <div class="big" id="speed">-</div></div>
+        <div class="kv"><div class="k">그리퍼가 누르는 힘</div>
+          <div class="big" id="press">-</div><div class="sub" id="pressSub"></div></div>
+      </div>
+    </div>
+  </div>
 </main>
 <script>
-  // 읽기 전용: HMI 상태(/api/state)만 2초마다 읽어 화면을 바꿉니다.
+  // 읽기 전용: HMI 상태(/api/state)만 0.5초마다 읽어 화면을 바꿉니다.
+  const TAG = {waiting:'대기중', running:'진행중', done:'작업완료'};
+  const $ = id => document.getElementById(id);
   function show(id) {
     for (const v of document.querySelectorAll('.view')) v.classList.toggle('on', v.id === id);
   }
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function renderQueue(queue) {
+    const ul = $('queueList');
+    ul.replaceChildren(...queue.map(q => {
+      const li = el('li', q.status);
+      li.append(el('span', 'no', q.no + '번'),
+                el('span', '', q.item_id ? '시트 #' + q.item_id : ''),
+                el('span', 'tag', TAG[q.status] + (q.grade ? ' · ' + q.grade : '')));
+      return li;
+    }));
+  }
+  // 측정 맵: 121칸을 HMI 누름 시트와 같은 방향 · 색의 사각 타일로 (u, v = 칸 가운데, 시트 대비 비율).
+  // 판정 전에는 '측정 완료'만, 판정 뒤에는 기공 칸이 등급 색. 기호 = 펜으로 그릴 표시 (실제 크기)
+  const TILE = {todo:'#F7EECB', done:'#B4C0D0', ok:'#C9E7D1', miss:'#D6C8F2', now:'#60A5FA'};
+  function drawMap(canvas, d, pulse) {
+    const dpr = window.devicePixelRatio || 1;
+    const W = canvas.clientWidth, H = canvas.clientHeight;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    const g = canvas.getContext('2d');
+    g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+    const side = Math.min(W, H) - 8, ox = (W - side) / 2, oy = (H - side) / 2;
+    g.fillStyle = '#F3E4A6'; g.strokeStyle = '#B9A564'; g.lineWidth = 2;
+    g.beginPath(); g.roundRect(ox, oy, side, side, 4); g.fill(); g.stroke();
+    const cs = d.cell * side, gap = Math.max(1, side * 0.004);
+    for (const [u, v, s] of d.cells) {
+      const x = ox + u * side - cs / 2, y = oy + v * side - cs / 2;
+      g.fillStyle = s === 'bad' ? (d.fail ? '#EF8E84' : '#F5B971') : TILE[s];
+      g.fillRect(x + gap / 2, y + gap / 2, cs - gap, cs - gap);
+      if (s === 'todo') { g.strokeStyle = '#D9C98E'; g.lineWidth = 1; g.strokeRect(x + gap / 2, y + gap / 2, cs - gap, cs - gap); }
+      if (s === 'now') {
+        g.strokeStyle = '#1D4ED8'; g.lineWidth = 2 + 1.5 * pulse;
+        g.strokeRect(x + gap / 2, y + gap / 2, cs - gap, cs - gap);
+      }
+    }
+    for (const m of d.marks) {
+      const x = ox + m.u * side, y = oy + m.v * side, h = m.size * side / 2;
+      g.strokeStyle = '#8A12B5'; g.lineWidth = 3; g.beginPath();
+      if (m.symbol === 0) { g.moveTo(x - h, y - h); g.lineTo(x + h, y + h); g.moveTo(x + h, y - h); g.lineTo(x - h, y + h); }
+      else if (m.symbol === 1) { const r3 = Math.sqrt(3); g.moveTo(x, y - 2 * h / r3); g.lineTo(x + h, y + h / r3); g.lineTo(x - h, y + h / r3); g.closePath(); }
+      else g.arc(x, y, h, 0, 7);
+      g.stroke();
+    }
+  }
+  let pulseT = 0;
+  const tq = [];
+  function initTorque() {
+    const head = el('div', 'tq head');
+    head.append(el('span'), el('span', '', '관절'), el('span', 'ang', '각도'), el('span', '', ''),
+                el('span', '', '토크'));
+    $('torque').append(head);
+    for (let k = 0; k < 6; k++) {
+      const row = el('div', 'tq'), lamp = el('span', 'lamp'), ang = el('span', 'ang', '-');
+      const bar = el('div', 'bar'), fill = el('i'), val = el('span', '', '-');
+      bar.append(fill); row.append(lamp, el('span', '', 'J' + (k + 1)), ang, bar, val);
+      $('torque').append(row); tq.push({lamp, ang, fill, val});
+    }
+  }
+  const signed = (v, nd) => (v >= 0 ? '+' : '') + v.toFixed(nd);
+  function renderTorque(robot) {
+    tq.forEach((t, k) => {
+      const j = (robot.joints || [])[k] || {};
+      t.lamp.classList.toggle('ok', !!j.ok);
+      t.lamp.title = j.ok ? '수신 양호' : '값이 안 오거나 오래됨';
+      t.ang.textContent = j.angle == null ? '-' : signed(j.angle, 1) + '°';
+      if (j.torque == null) { t.val.textContent = '-'; t.fill.style.width = '0'; return; }
+      const f = Math.min(1, Math.abs(j.torque) / robot.torque_ref[k]);
+      t.val.textContent = signed(j.torque, 1) + ' N·m';
+      t.fill.style.width = (f * 100) + '%';
+      t.fill.style.background = f >= 0.9 ? '#DC2626' : f >= 0.7 ? '#D97706' : '#1D4ED8';
+    });
+  }
+  function value(v, unit, nd) {
+    return v === null || v === undefined ? '-' : v.toFixed(nd) + ' ' + unit;
+  }
+  function renderHome(s) {
+    $('stateText').textContent = s.state_text || '-';
+    renderQueue(s.queue || []);
+    const r = s.robot, d = s.map;
+    if (d) {
+      pulseT = (pulseT + 1) % 2;
+      drawMap($('cMap'), d, pulseT);
+      $('mapSub').textContent = '시트 #' + d.item_id + ' · ' + d.done + ' / ' + d.total + '점'
+        + (d.grade ? ' · 판정 ' + d.grade : '');
+    } else {
+      drawMap($('cMap'), {cell: 24 / 300, cells: [], marks: []}, 0);
+      $('mapSub').textContent = '작업을 시작하면 측정 맵이 나와요';
+    }
+    if (r) {
+      renderTorque(r);
+      $('speed').textContent = value(r.speed_mm_s, 'mm/s', 1);
+      $('press').textContent = value(r.press_n, 'N', 1);
+      $('pressSub').textContent = r.press_n == null ? '측정 중에만 보여요' : '지금 누르는 점 (실시간)';
+    }
+  }
   async function poll() {
     try {
-      const r = await fetch('/api/state', {cache: 'no-store'});
-      if (!r.ok) throw new Error(r.status);
-      const s = await r.json();
-      show(s.logged_in ? 'home' : 'login');
+      const res = await fetch('/api/state', {cache: 'no-store'});
+      if (!res.ok) throw new Error(res.status);
+      const s = await res.json();
+      if (!s.logged_in) show('login');
+      else if (s.fresh) { show('home'); renderHome(s); }
+      else if (!$('home').classList.contains('on')) show('wait');   // 값이 오기 전: 옛 값을 안 보임
     } catch (e) {
       show('offline');
     }
   }
+  initTorque();
   poll();
-  setInterval(poll, 2000);
+  setInterval(poll, 500);
 </script>
 </body>
 </html>

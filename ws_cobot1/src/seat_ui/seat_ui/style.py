@@ -34,6 +34,16 @@ QPushButton#chip {{ padding:3px 12px; font-size:14px; border-radius:10px; }}
 QPushButton#chip:checked {{ background:{BLUE_DIM}; border-color:{BLUE}; color:{BLUE_TEXT};
     font-weight:bold; }}
 QPushButton#small {{ padding:4px 14px; font-size:14px; border-radius:6px; }}
+QPushButton#arm {{ padding:6px 16px; background:{PANEL}; border:2px solid #B45309;
+    color:#92400E; font-weight:bold; }}
+QPushButton#arm:checked {{ background:#B45309; color:white; }}
+QPushButton#arm:disabled {{ color:#7F97BD; background:#E6EDF6; border:1px solid #D3DFEE; }}
+QPushButton#mstop {{ padding:6px 18px; background:#DC2626; border:2px solid #7F1D1D; color:white;
+    font-weight:bold; }}
+QPushButton#mstop:disabled {{ color:#7F97BD; background:#E6EDF6; border:1px solid #D3DFEE; }}
+QSlider::groove:horizontal {{ height:8px; background:{PANEL2}; border-radius:4px; }}
+QSlider::handle:horizontal {{ background:{BLUE}; width:24px; margin:-9px 0; border-radius:12px; }}
+QSlider::handle:horizontal:disabled {{ background:#9FB6DA; }}
 QPushButton#primary {{ background:{BLUE}; border:none; color:white; font-size:18px;
     font-weight:bold; }}
 QPushButton#start {{ background:#15803D; border:none; color:white; font-size:22px;
@@ -52,6 +62,8 @@ QPushButton#estop:pressed {{ background:#991B1B; }}
 QLineEdit {{ background:{PANEL2}; border:1px solid {LINE}; border-radius:8px; padding:10px 12px;
             font-size:18px; }}
 QLineEdit:focus {{ border-color:{BLUE}; }}
+QLineEdit#num {{ padding:4px 8px; font-size:16px; border-radius:6px; }}
+QLineEdit#num:disabled {{ color:#7F97BD; background:#E6EDF6; border-color:#D3DFEE; }}
 QPlainTextEdit {{ background:#F8FBFF; border:1px solid {LINE}; border-radius:8px;
                  font-family:monospace; font-size:14px; padding:4px; }}
 QTableWidget {{ background:{PANEL}; alternate-background-color:#F1F6FE; gridline-color:{LINE};
