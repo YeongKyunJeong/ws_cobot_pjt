@@ -5,12 +5,23 @@ from pathlib import Path
 from statistics import median
 from time import monotonic, sleep, time
 
+from ament_index_python.packages import get_package_share_directory
 from dsr_msgs2.srv import GetCurrentPosx, GetRobotState
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from seat_interfaces.msg import Alarm, CellState
 from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import Trigger
+
+LOCAL_PATH = '~/.ros_cobot_real/grip_weight.json'
+
+
+def calibration_source(path):
+    local = Path(path).expanduser()
+    if path == LOCAL_PATH and not local.exists() and not local.is_symlink():
+        return Path(get_package_share_directory('seat_motion')) / 'config' / 'grip_weight.json'
+    return local
+
 
 TOPIC = '/rt_topic/seat_probe'
 POSES = ('load_1', 'load_2', 'unload')
@@ -47,7 +58,8 @@ class GripWeight:
     def __init__(self, node):
         self.node = node
         self.path = node.declare_parameter(
-            'weight_calibration', '~/.ros_cobot_real/grip_weight.json').value
+            'weight_calibration', LOCAL_PATH).value
+        node.get_logger().info(f'하중 보정 파일 {calibration_source(self.path)}')
         self.frame = None
         self.sub = node.create_subscription(
             Float64MultiArray, TOPIC, self.receive,
@@ -64,7 +76,7 @@ class GripWeight:
     def ready(self, req, res):
         try:
             for pose in POSES:
-                calibration(self.path, pose)
+                calibration(calibration_source(self.path), pose)
             first = self.wait_fresh()[0]
             sleep(.05)
             self.wait_fresh(first)
@@ -103,9 +115,9 @@ class GripWeight:
                 sleep(.005)
 
     def prepare(self, pose):
-        baseline = calibration(self.path, pose)
+        baseline = calibration(calibration_source(self.path), pose)
         if pose != 'unload':
-            calibration(self.path, 'unload')
+            calibration(calibration_source(self.path), 'unload')
         self.fresh()
         return baseline
 
