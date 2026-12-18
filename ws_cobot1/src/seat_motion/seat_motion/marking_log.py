@@ -18,12 +18,16 @@ RUN_COLUMNS = ['run_id', '시작', '끝', '걸린 시간(s)', '기호 수', '성
                '재시도 합계', '결과', '오류', '펜 잡은 너비(mm)', '속도(%)', '누르는 힘(N)',
                '그리는 속도(mm/s, 100%)',
                'Z 강성(N/m)', '반납 xy 어긋남(mm)', '반납 z 차이(mm)', '반납 최대 힘(N)',
+               '반납 첫 멈춤 z 차이(mm)', '반납 나선 탐색', '반납 탐색 이동(mm)',
+               '눌러 꽂기 후 z 차이(mm)', '반납 dx(mm)', '반납 dy(mm)',
                '메모']
 STROKE_COLUMNS = ['run_id', '시각', '기호 번호', '기호', 'x(mm)', 'y(mm)', '크기(mm)',
                   '획 번호', '시도', '닿은 z(mm)', '펜 길이(mm)', '그리퍼 너비(mm)', '최대 힘(N)',
                   '걸린 시간(s)', '결과', '오류',
                   '그릴 때 평균 힘(N)', '그릴 때 최소 힘(N)', '그릴 때 최대 힘(N)',
-                  '그릴 때 z 최저(mm)', '그릴 때 z 최고(mm)', '접촉 끊김(s)']
+                  '그릴 때 z 최저(mm)', '그릴 때 z 최고(mm)', '접촉 끊김(s)',
+                  '프로브 접촉 z(mm)', '프로브 멈춘 z(mm)', '그린 z(mm)',
+                  '시작 방식', '프로브 시작 z(mm)', '검사 접촉 z(mm)', '시트 두께(mm)']
 
 
 def default_dir():
@@ -94,7 +98,12 @@ class MarkingLog:
                              stroke_i + 1, attempt, _r(touch_z), _r(tip), _r(width),
                              _r(max_force), _r(secs), result, error]
                             + [_r((draw or {}).get(k)) for k in
-                               ('f_mean', 'f_min', 'f_max', 'z_min', 'z_max', 'lost_s')])
+                               ('f_mean', 'f_min', 'f_max', 'z_min', 'z_max', 'lost_s',
+                                'probe_touch_z', 'probe_stop_z', 'draw_z')]
+                            + [(draw or {}).get('probe_mode'),
+                               _r((draw or {}).get('probe_start_z')),
+                               _r((draw or {}).get('insp_contact_z')),
+                               _r((draw or {}).get('thickness_mm'))])
 
     def finish(self, marks, result, error=''):
         if self.run is None:
@@ -108,7 +117,13 @@ class MarkingLog:
                s.get('draw_vel'),
                s.get('draw_z_stiffness')]
         ins = r.get('insert') or {}
-        row += [_r(ins.get('xy')), _r(ins.get('dz')), _r(ins.get('f_max')), r['note']]
+        row += [_r(ins.get('xy')), _r(ins.get('dz')), _r(ins.get('f_max'))]
+        sea = r.get('search') or {}
+        row += [_r(sea.get('stop_dz')),
+                None if not sea else ('안 함' if not sea.get('searched')
+                                      else '찾음' if sea.get('found') else '못 찾음'),
+                _r(sea.get('shift_mm')), _r(sea.get('press_dz')),
+                _r(ins.get('dx')), _r(ins.get('dy')), r['note']]
         self.msg(f'run 끝: {result} {error}')
         try:
             os.makedirs(self.dir, exist_ok=True)

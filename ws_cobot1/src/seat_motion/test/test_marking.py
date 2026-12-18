@@ -33,7 +33,13 @@ def no_sleep(monkeypatch):
 
 SAFE_Z = REAL['safe_z']        # heights follow marking.py, so tuning them keeps tests
 TIP = 60.0                     # pen tip below the gripper tip
-SETTINGS = {'retries': 2, 'start_wait_s': 0.0}  # else: the real SETTINGS in marking.py
+# else: the real SETTINGS in marking.py. probe_rezero_s is in seconds and the fake
+# moves 2 mm a poll: off here, on in its own test.
+SETTINGS = {'retries': 2, 'start_wait_s': 0.0, 'probe_rezero_s': False,
+            'probe_link_file': False,
+            # the fake holder geometry below was laid out for these (real: [0, 1.3], 22)
+            'pen_return_offset_mm': [5.0, 0.0], 'pen_seat_tol_mm': 12.0,
+            'draw_on_surface': False}
 PEN = (296.86, 255.18, 111.52)
 
 
@@ -212,11 +218,22 @@ def test_shapes_fit_their_size():
     for sym in (Mark.X, Mark.TRI):
         for _, pts in symbol_strokes(sym, 0.0, 0.0, 30.0):
             assert all(math.hypot(x, y) <= 15.0 + 1e-9 for x, y in pts)
-    (_, c, r), = symbol_strokes(Mark.O, 10.0, 20.0, 30.0)
-    assert c == (10.0, 20.0) and r == 15.0
-    tri = symbol_strokes(Mark.TRI, 5.0, 7.0, 30.0)[0][1][:3]
+    for _, *pts in symbol_strokes(Mark.O, 10.0, 20.0, 30.0):     # two arcs on the circle
+        assert all(abs(math.hypot(x - 10.0, y - 20.0) - 15.0) < 1e-9 for x, y in pts)
+    tri = {p for _, pts in symbol_strokes(Mark.TRI, 5.0, 7.0, 30.0) for p in pts}
+    assert len(tri) == 3
     assert abs(sum(p[0] for p in tri) / 3 - 5.0) < 1e-9
     assert abs(sum(p[1] for p in tri) / 3 - 7.0) < 1e-9
+
+
+def test_strokes_run_toward_plus_x_and_plus_y():
+    # 12-18: each stroke ends at higher x + y than it starts (ties: +y)
+    for sym in (Mark.X, Mark.TRI, Mark.O):
+        for st in symbol_strokes(sym, 0.0, 0.0, 30.0):
+            a, b = (st[1][0], st[1][-1]) if st[0] == 'line' else (st[1], st[3])
+            assert b[0] + b[1] > a[0] + a[1] - 1e-9
+            if abs((b[0] + b[1]) - (a[0] + a[1])) < 1e-9:
+                assert b[1] > a[1]
 
 
 def test_draws_all_marks_returns_pen_and_goes_home():
@@ -324,7 +341,7 @@ def test_speed_scales_moves_but_not_the_probe():
     assert S['probe_vel'] in robot.vels                       # probe: unchanged
     assert S['travel_vel'] * 0.3 in robot.vels                # travel: 30 %
     assert S['travel_vel'] not in robot.vels
-    assert robot.draw_vels == [S['draw_vel'] * 0.3]           # drawing: 30 %
+    assert robot.draw_vels == [S['draw_vel'] * 0.3] * 2       # drawing: 30 % (two arcs)
     robot = FakeRobot()
     make(robot).run([mark(Mark.O)], speed_pct=0)              # floor: min_speed_scale
     assert S['travel_vel'] * S['min_speed_scale'] in robot.vels
@@ -410,8 +427,9 @@ def test_pen_is_let_go_only_once_it_sits_in_the_holder():
     robot = FakeRobot()
     _, _, ok = make(robot).run([mark(Mark.X)])
     assert ok and robot.pen
-    seat = [b for a, b in robot.moves if math.dist(b[:2], PEN[:2]) < 8 and b[2] < PEN[2]]
-    assert seat and seat[-1][2] == pytest.approx(PEN[2] - 5.0)   # aimed 5 mm lower
+    near = [b for a, b in robot.moves if math.dist(b[:2], PEN[:2]) < 8]
+    assert min(b[2] for b in near) == pytest.approx(PEN[2] - 5.0)    # aimed 5 mm lower
+    assert near[-2][2] == pytest.approx(near[-3][2] + 1.0)         # relieved, then opened
 
 
 def test_air_force_offset_is_not_a_touch():
@@ -430,10 +448,243 @@ def test_insert_that_never_moves_keeps_the_pen():
     real = robot.amovel
 
     def amovel(p, vel=None, acc=None):
-        if math.dist(p[:2], PEN[:2]) < 8 and p[2] < PEN[2]:
+        if robot.holding and math.dist(p[:2], PEN[:2]) < 8 and p[2] < PEN[2] + 20:
             return 0                         # accepted, but the arm never moves
         return real(p, vel=vel, acc=acc)
     robot.amovel = amovel
     with pytest.raises(MarkingError):
         make(robot).run([mark(Mark.X)])
     assert robot.holding and not robot.pen
+
+
+class RimRobot(FakeRobot):
+    """
+    The pen holder has a top rim_mm above the seat and a 1.5 mm hole at hole_xy.
+
+    Positions are the gripper's. A compliant move aimed below the holder rests on it
+    (rim or seat) and counts as done, still pushing (push_z); amove_spiral walks a
+    spiral in BASE XY at that push, so over the hole the pen drops.
+    """
+
+    DR_AXIS_Z = 2
+
+    def __init__(self, hole_xy=PEN[:2], rim_mm=20.0, seat=PEN[2]):
+        super().__init__()
+        self.hole, self.rim_mm, self.seat = tuple(hole_xy), rim_mm, seat
+        self.path = []
+        self.spirals = 0
+        self.push_z = None
+
+    def floor(self):
+        d = math.dist(self.pos[:2], self.hole)
+        if not self.holding or not self.drawn or d > 25:   # only on the way back
+            return -1e9
+        return self.seat if d < 1.5 else PEN[2] + self.rim_mm
+
+    def amovel(self, p, vel=None, acc=None):
+        self.path = []                                 # a new move ends the spiral
+        self.push_z = p[2]
+        return super().amovel(p, vel=vel, acc=acc)
+
+    def amove_spiral(self, rev, rmax, lmax, vel, acc, axis, ref):
+        self.spirals += 1
+        cx, cy = self.pos[:2]
+        n = int(rev * 2 * math.pi * rmax / 0.4)
+        self.path = [(cx + rmax * i / n * math.cos(2 * math.pi * rev * i / n),
+                      cy + rmax * i / n * math.sin(2 * math.pi * rev * i / n))
+                     for i in range(1, n + 1)]
+        self.target = list(self.pos)
+        return 0
+
+    def check_motion(self):
+        if self.path and self.target is not None:
+            self.pos[:2] = self.path.pop(0)
+            if self.force_on:                          # resting on the holder, falls 3 mm a poll
+                self.pos[2] = max(self.floor() - 0.8, self.pos[2] - 3.0)
+            elif self.push_z is not None and self.push_z < self.pos[2]:   # spring push
+                self.pos[2] = max(self.floor() - 0.8, self.push_z, self.pos[2] - 3.0)
+            if not self.path:
+                self.target = None
+            return 2
+        self.path = []
+        st = super().check_motion()
+        stop = self.floor() - 1.2
+        if self.pos[2] < stop:                        # the holder stops the arm
+            self.pos[2] = stop
+            if self.target is not None and self.target[2] < stop:
+                self.blocked = getattr(self, 'blocked', 0) + 1
+                if self.blocked > 5:                  # compliant: the move ends there
+                    self.target, self.blocked = None, 0
+                    return 0
+                return 2
+        return st
+
+    def get_current_posx(self):
+        if self.force_on and not self.path and self.floor() > -1e8:
+            self.pos[2] = max(self.floor() - 0.8, self.pos[2] - 3.0)   # pushed down
+        return super().get_current_posx()
+
+    def get_tool_force(self):
+        f = self.floor()
+        if f > -1e8:
+            return [0.0, 0.0, 6.0 * max(0.0, f - self.pos[2])]
+        return super().get_tool_force()
+
+
+def test_pen_on_the_rim_is_found_by_the_spiral(tmp_path):
+    from seat_motion.marking_log import MarkingLog, RUN_COLUMNS
+    import openpyxl
+    robot = RimRobot(hole_xy=(PEN[0] + 2.5, PEN[1]))   # 2.5 mm off where it lands
+    make(robot, logger=MarkingLog(str(tmp_path), echo=None)).run([mark(Mark.X)])
+    assert robot.spirals == 1
+    assert robot.pen and not robot.holding
+    run = dict(zip(RUN_COLUMNS, list(load_runs(openpyxl, tmp_path))[1]))
+    assert run['반납 나선 탐색'] == '찾음'
+    assert run['반납 첫 멈춤 z 차이(mm)'] > 5
+    assert run['반납 z 차이(mm)'] < 1.0
+
+
+def test_rim_within_the_seat_tolerance_is_pressed_then_searched():
+    # 12-18 13:59: stop +20 on the rim, inside the 22 mm tolerance: the press does
+    # not move it, so it spirals instead of failing.
+    robot = RimRobot(hole_xy=(PEN[0] + 2.5, PEN[1]))
+    make(robot, pen_seat_tol_mm=22.0).run([mark(Mark.X)])
+    assert robot.spirals == 1 and robot.pen and not robot.holding
+
+
+def load_runs(openpyxl, path):
+    return openpyxl.load_workbook(path / 'marking_log.xlsx')['runs'].iter_rows(values_only=True)
+
+
+def test_pen_seated_at_once_needs_no_search():
+    robot = RimRobot(hole_xy=(PEN[0] + 5.0, PEN[1]))     # hole where the return aims
+    make(robot).run([mark(Mark.X)])
+    assert robot.spirals == 0 and robot.pen
+
+
+def test_no_hole_on_a_high_rim_keeps_the_pen():
+    robot = RimRobot(hole_xy=(PEN[0] + 20.0, PEN[1]), rim_mm=20.0)
+    with pytest.raises(MarkingError):
+        make(robot).run([mark(Mark.X)])
+    assert robot.spirals >= 1 and robot.holding and not robot.pen
+
+
+def test_pen_pressed_in_close_to_the_pick_height_is_left_there():
+    robot = RimRobot(hole_xy=(PEN[0] + 5.0, PEN[1]), seat=PEN[2] + 2.0)   # snug part
+    make(robot).run([mark(Mark.X)])
+    assert robot.spirals == 0 and robot.pen
+
+
+def test_pen_still_half_out_after_the_press_is_kept():
+    # 12-18 13:00: +9.5 mm counted as seated. Now the press must reach 3 mm.
+    robot = RimRobot(hole_xy=(PEN[0] + 5.0, PEN[1]), seat=PEN[2] + 6.0)
+    with pytest.raises(MarkingError):
+        make(robot).run([mark(Mark.X)])
+    assert robot.spirals == 0 and robot.holding and not robot.pen
+
+
+def test_pen_sliding_down_beside_the_cap_is_kept():
+    robot = RimRobot(seat=PEN[2] - 40.0)        # the 'hole' is the gap beside the cap
+    with pytest.raises(MarkingError):
+        make(robot).run([mark(Mark.X)])
+    assert robot.spirals >= 1 and robot.holding and not robot.pen
+
+
+def test_draw_height_above_the_stop_per_stroke():
+    m = make(FakeRobot(), draw_up_from_stop_mm=[10.0, 15.0])
+    got = []
+    for m._stroke_no in (1, 2, 3):
+        got.append(m._up_from_stop())
+    assert got == [10.0, 15.0, 15.0]
+    assert make(FakeRobot(), draw_up_from_stop_mm=7.0)._up_from_stop() == 7.0
+
+
+def test_search_off_keeps_the_old_return():
+    robot = RimRobot()                       # on the rim 19 mm up: the old return fails
+    with pytest.raises(MarkingError):
+        make(robot, pen_search=False).run([mark(Mark.X)])
+    assert robot.spirals == 0 and robot.holding
+
+
+def test_moving_force_offset_in_the_air_is_zeroed_out(monkeypatch):
+    # 12-18: Fz steps up 4 N (over touch_n 3.5) once the probe moves (compliance)
+    import types
+    from seat_motion import marking
+    clock = [0.0]                                    # sleep moves this clock: polls are 20 ms
+
+    def sleep(dt):
+        clock[0] += dt
+    monkeypatch.setattr(marking, 'time', types.SimpleNamespace(
+        sleep=sleep, monotonic=lambda: clock[0]))
+    robot = FakeRobot()
+    real = robot.get_tool_force
+    robot.get_tool_force = lambda: [0.0, 0.0, real()[2] + (4.0 if robot.target else 0.0)]
+    m = make(robot)
+    m.run([mark(Mark.X)])
+    assert abs(m._tip - TIP) > 2.5                       # no re-zero: 'touched' in the air
+    robot = FakeRobot()
+    real2 = robot.get_tool_force
+    robot.get_tool_force = lambda: [0.0, 0.0, real2()[2] + (4.0 if robot.target else 0.0)]
+    m = make(robot, probe_rezero_s=(0.0, 0.05))
+    _, _, ok = m.run([mark(Mark.X)])
+    assert ok and m._tip == pytest.approx(TIP, abs=2.5), (ok, m._tip)   # touched the sheet
+
+
+def test_second_run_starts_from_the_inspection_thickness():
+    # 12-18: run 1 fixed start, learns k = touch - inspection contact; run 2 linked.
+    # The fake sheet top is REAL['sheet_top_z']; this 'inspection' says 160 everywhere.
+    surface = [(x, y, 160.0) for x in range(300, 621, 24) for y in range(-140, 181, 24)]
+    robot = FakeRobot()
+    m = make(robot)
+    starts = []
+    real_probe = m._probe
+
+    def probe(x, y, z_from, z_to):
+        starts.append(z_from)
+        return real_probe(x, y, z_from, z_to)
+    m._probe = probe
+    m.run([mark(Mark.X)], surface=surface)
+    fixed = REAL['sheet_top_z'] + REAL['pen_tip_mm'][1] + REAL['approach_mm']
+    assert starts == [pytest.approx(fixed)] * 2 and m._link_k is not None
+    touch = REAL['sheet_top_z'] + TIP
+    assert m._link_k == pytest.approx(touch - 160.0, abs=2.5)
+    starts.clear()
+    k = m._link_k                                         # run 2 learns again at its end
+    m.run([mark(Mark.X)], surface=surface)
+    assert all(s == pytest.approx(160.0 + k + REAL['approach_mm']) for s in starts)
+    assert all(s < fixed - 2.0 for s in starts)          # starts closer to the sheet
+
+
+def _sheet_zs(robot):
+    return [p[2] for _, p in robot.moves if 300 < p[0] < 620 and p[1] < 200]
+
+
+def test_draws_at_the_inspected_sheet_height():
+    # 12-18: start 5 mm above the inspection's height (pen tip at its contact),
+    # stop at the light touch and draw there.
+    robot = FakeRobot()
+    # the fake moves faster than the real-time zero window: no re-zero here
+    m = make(robot, draw_on_surface=True, surface_rezero_s=False)
+    contact = REAL['sheet_top_z'] + TIP - m.s['pen_len_mm']      # the fake sheet's top
+    surface = [(x, y, contact) for x in range(300, 621, 24) for y in range(-140, 181, 24)]
+    starts = []
+    real_probe = m._probe
+
+    def probe(x, y, z_from, z_to, **kw):
+        starts.append((z_from, kw.get('touch_n')))
+        return real_probe(x, y, z_from, z_to, **kw)
+    m._probe = probe
+    marks, _, ok = m.run([mark(Mark.X)], surface=surface)
+    top = contact + m.s['pen_len_mm']
+    assert ok and starts == [(pytest.approx(top + m.s['approach_mm']), 0.5)] * 2
+    assert top - 6.0 < m._stop_z <= top          # stopped at the touch (the fake steps 2.5 mm)
+    assert sum(abs(z - m._stop_z) < 0.01 for z in _sheet_zs(robot)) >= 2   # drawn there
+
+
+def test_sheet_height_never_brings_the_tip_near_the_floor():
+    surface = [(x, y, 100.0) for x in range(300, 621, 24) for y in range(-140, 181, 24)]
+    robot = FakeRobot()
+    m = make(robot, draw_on_surface=True)
+    m.run([mark(Mark.X)], surface=surface)
+    floor = m.s['floor_z_mm'] + m.s['pen_len_mm'] + m.s['floor_clear_mm']
+    assert min(_sheet_zs(robot)) == pytest.approx(floor)

@@ -10,6 +10,7 @@ Mark only between Inspect and Unload, so the two never move the robot at once.
   which one (ESTOP = stop in place, otherwise lift the pen and keep it).
 - result: marks with drawn filled, the measured pen tip length, ok.
 """
+import os
 import threading
 
 import rclpy
@@ -23,6 +24,30 @@ from seat_interfaces.msg import CellState
 from .gripper import Gripper
 from .marking import init_dsr, Marking, Stopped
 from .marking_log import MarkingLog
+
+
+def load_surface(item_id):
+    """
+    Return the inspection's absolute contact heights of this item, or None.
+
+    12-18: from the newest dense judge file in $SCAN_DIR (cell_run.sh sets
+    it): [(x, y, contact_z)]. None: marking starts from its fixed height.
+    """
+    import glob
+    import json
+    folder = os.environ.get('SCAN_DIR')
+    if not folder:
+        return None
+    files = sorted(glob.glob(os.path.join(folder, f'dense_*_item{int(item_id)}_judge.json')))
+    if not files:
+        return None
+    try:
+        points = json.load(open(files[-1]))['points']
+        out = [(p['x'], p['y'], p['contact']) for p in points
+               if p.get('valid') and p.get('contact') is not None]
+        return out or None
+    except Exception:
+        return None
 
 
 class MarkServer:
@@ -65,10 +90,12 @@ class MarkServer:
         def feedback(index, force):
             handle.publish_feedback(MarkAction.Feedback(index=index, force_n=float(force)))
 
+        surface = load_surface(handle.request.item_id)
         try:
             marks, tip, ok = self.marking.run(
                 list(handle.request.marks), feedback=feedback, should_stop=should_stop,
-                note=f'item {handle.request.item_id}', speed_pct=self.speed())
+                note=f'item {handle.request.item_id}', speed_pct=self.speed(),
+                **({'surface': surface} if surface else {}))
             result.marks, result.ok = list(marks), bool(ok)
             result.pen_tip_z_mm = float(tip) if tip is not None else float('nan')
             handle.succeed()
