@@ -98,6 +98,10 @@ RESEAT_Y = True
 RESEAT_Y_TO = (472.4, -135.3)   # TCP x, y at the end of '2차 밀기' (P['y1'] + GripperDA 208)
 RESEAT_Y_ABC = (134.12, 177.37, -47.8)  # P['y1'] orientation
 RESEAT_Y_SPEED = 80.0           # mm/s (quick)
+# 12-18 17:10: after the +y push the finger backs 10 mm (-y), then goes straight up this
+# far without turning, and only then turns back on the rest of the lift: the turn no
+# longer sweeps the finger over the sheet edge right after the back-off.
+RESEAT_Y_CLEAR_MM = 20.0
 # 12-18 16:09: after the +y lift a separate ~3 deg turn back to the scan orientation
 # ran in ~0.2 s (wrist 30 deg/s, a click). Now the lift itself turns back (over 57 mm)
 # and every reseat move turns at most RESEAT_TURN_DEG_S.
@@ -148,7 +152,8 @@ def reseat(driver, hover, contacts, top, monitor, log):
         mv([xy, y0, top, *RESEAT_Y_ABC])                 # over, turned
         mv([xy, y0, z, *RESEAT_Y_ABC])
         mv([xy, y1, z, *RESEAT_Y_ABC], RESEAT_Y_SPEED)
-        mv([xy, y1 - RESEAT_BACK_MM, z, *RESEAT_Y_ABC])
+        mv([xy, y1 - RESEAT_BACK_MM, z, *RESEAT_Y_ABC])              # back 10 mm (-y)
+        mv([xy, y1 - RESEAT_BACK_MM, min(z + RESEAT_Y_CLEAR_MM, top), *RESEAT_Y_ABC])
         mv([xy, y1 - RESEAT_BACK_MM, top, *hover[3:]],   # up, turning back on the way
            turn=(RESEAT_TURN_DEG_S, RESEAT_TURN[1]))
         info.update(y_from=y0, y_to=y1, x_y=xy)

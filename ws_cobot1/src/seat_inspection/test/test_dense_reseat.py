@@ -42,8 +42,10 @@ def test_reseat_pushes_only_plus_x_like_the_load_alignment():
     assert poses[6][:3] == [xy, y1 - dense.RESEAT_RUN_MM, dense.RESEAT_Z]
     assert poses[7][:3] == [xy, y1, dense.RESEAT_Z] and d.moves[7][1] == dense.RESEAT_Y_SPEED
     assert poses[8][:3] == [xy, y1 - 10.0, dense.RESEAT_Z]       # back 10 mm (-y)
-    assert poses[9][2] == 185.0 and len(poses) == 10             # up, turning back on the way
-    assert poses[9][:2] == [xy, y1 - 10.0] and poses[9][3:] == hover[3:]
+    assert poses[9] == [xy, y1 - 10.0, dense.RESEAT_Z + dense.RESEAT_Y_CLEAR_MM,
+                        *dense.RESEAT_Y_ABC]                     # then straight up, no turn
+    assert poses[10][2] == 185.0 and len(poses) == 11            # up, turning back on the way
+    assert poses[10][:2] == [xy, y1 - 10.0] and poses[10][3:] == hover[3:]
     assert all(p[0] == xy for p in poses[5:])                    # the +y part: no x
     assert d.turns[-1][0] == dense.RESEAT_TURN_DEG_S             # the lift turns back slowly
     assert all(t == dense.RESEAT_TURN for t in d.turns[:-1])
