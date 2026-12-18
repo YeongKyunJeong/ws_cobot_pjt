@@ -4,7 +4,7 @@ import math
 
 import pytest
 from seat_ui.constants import (
-    ERROR, ESTOP, grip_joint, JOINT_NAMES, PAUSED, READY, RUNNING, STEP_NAMES,
+    ERROR, ESTOP, grip_joint, HOME_JOINTS_DEG, JOINT_NAMES, PAUSED, READY, RUNNING, STEP_NAMES,
 )
 from seat_ui.convert import gripper_command
 
@@ -216,7 +216,7 @@ def test_sim_backend_moves_to_the_manual_target():
     assert b.manual_q is None and b.manual_grip is None        # 작업 시작은 홈부터
 
 
-def test_pause_and_estop_allow_manual_but_block_resume_until_reset(qt):
+def test_pause_and_estop_allow_manual_but_block_resume_until_home(qt):
     calls = []
     p = manual_page(calls)
     state(p, PAUSED, 8)                                        # 마킹 중 일시정지 (재개는 홈을 안 거침)
@@ -227,10 +227,21 @@ def test_pause_and_estop_allow_manual_but_block_resume_until_reset(qt):
     assert calls[-1][0] == 'move'
     p.arm_btn.click()
     assert not p.manual_armed and p.manual_dirty
-    assert not p.pause_btn.isEnabled() and p.reset_btn.isEnabled()      # 재개 대신 리셋
-    assert '리셋하세요' in p.guide.text() and '리셋하세요' in p.pause_btn.toolTip()
+    assert not p.pause_btn.isEnabled() and p.reset_btn.isEnabled()      # 홈 전에는 재개 막힘
+    assert '홈 위치로' in p.guide.text() and '홈 위치로' in p.pause_btn.toolTip()
     p._pause_or_resume()                                       # 눌려도 보내지 않음
-    assert '재개할 수 없어요' in p.feedback.text()
+    assert '홈 위치로' in p.feedback.text()
+    p.arm_btn.click()                                          # 홈 위치로 → 홈 도착 → 재개
+    p.backend.go_home = lambda: calls.append(('home',)) or (True, '홈으로 가요')
+    p.backend.home_status = lambda: (False, '홈 도착')
+    p._confirm = lambda title, text: True
+    settle(p)
+    assert p.mhome_btn.isEnabled() and p._manual_home() and calls[-1] == ('home',)
+    p.on_joints(joints(HOME_JOINTS_DEG))
+    p.arm_btn.click()
+    p._on_tick()
+    assert p.manual_dirty and p.pause_btn.isEnabled()
+    p.on_joints(joints(Q0))
 
     state(p, ESTOP, 8)                                         # 비상정지에서도 씀
     p.arm_btn.click()

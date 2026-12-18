@@ -192,3 +192,12 @@ def test_first_point_again_restarts_the_scan(qt):
         p.on_point(msg(DENSE_GRID[k][:2]))
     p.on_point(msg(DENSE_GRID[0][:2]))
     assert list(p.records[1]['points']) == [DENSE_GRID[0][:2]]
+
+
+def test_parse_voids_reads_the_curve_note():
+    from seat_ui.grid import parse_voids
+    note = ('작은 기공 (398, 70) 점 [85, 86] 곡선 29.9% 점수 5.2; '
+            '작은 기공 (503, -2) 점 [52] 곡선 25.3% 점수 4.5; 최대 곡선 29.9%/20 점 [85, 86]')
+    v = parse_voids({'note': note})
+    assert [x['numbers'] for x in v] == [[85, 86], [52]]
+    assert v[1]['curve'] == 25.3 and v[1]['z'] == 4.5 and not v[1]['large']

@@ -40,6 +40,9 @@ QPushButton#arm:checked {{ background:#B45309; color:white; }}
 QPushButton#arm:disabled {{ color:#7F97BD; background:#E6EDF6; border:1px solid #D3DFEE; }}
 QPushButton#mstop {{ padding:6px 18px; background:#DC2626; border:2px solid #7F1D1D; color:white;
     font-weight:bold; }}
+QPushButton#mhome {{ padding:6px 16px; background:{PANEL}; border:2px solid {BLUE};
+    color:{BLUE_TEXT}; font-weight:bold; }}
+QPushButton#mhome:disabled {{ color:#7F97BD; background:#E6EDF6; border:1px solid #D3DFEE; }}
 QPushButton#mstop:disabled {{ color:#7F97BD; background:#E6EDF6; border:1px solid #D3DFEE; }}
 QSlider::groove:horizontal {{ height:8px; background:{PANEL2}; border-radius:4px; }}
 QSlider::handle:horizontal {{ background:{BLUE}; width:24px; margin:-9px 0; border-radius:12px; }}

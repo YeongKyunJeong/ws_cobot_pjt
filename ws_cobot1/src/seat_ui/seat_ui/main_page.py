@@ -22,7 +22,8 @@ from PyQt5.QtWidgets import (
 from .constants import (
     AMBER, BAR_ERR, BAR_MUTED, BAR_TEXT, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT,
     dense_cell, DENSE_GRID, DENSE_ORDER, DENSE_STEP_MM, ERR, ERROR, ESTOP, FAIL, GRADE_COLOR,
-    GRADE_TEXT, GREEN, GRIP_CLOSE_MM, GRIP_OPEN_MM, grip_width_mm, INFO, is_edge,
+    GRADE_TEXT, GREEN, GRIP_CLOSE_MM, GRIP_OPEN_MM, grip_width_mm, HOME_JOINTS_DEG, HOME_TOL_DEG,
+    INFO, is_edge,
     JOINT_LIMITS_DEG, JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT,
     LOG_LINES, MANUAL, MANUAL_BIG_DEG, MANUAL_SPEEDS, MANUAL_STEP_DEG, MUTED, P_DONE, P_FAIL,
     P_MISS, P_NOW,
@@ -75,8 +76,8 @@ HELP_TEXT = [
     ('수동 조작',
      '작동 중이 아닐 때(대기 · 일시정지 · 오류 · 비상정지) 써요. 수동 조작 켜기를 누른 뒤 슬라이더를 끌어 '
      f'놓거나 − / +를 누르면 그 관절 · 그리퍼가 움직여요. {MANUAL_BIG_DEG:.0f}°보다 크게 움직이면 한 번 더 '
-     '물어요. 켜 둔 동안은 작업 시작 · 재개 · 리셋이 막히고, 다른 탭으로 가면 꺼져요. 일시정지 중에 수동으로 '
-     '움직였으면 재개 대신 리셋하세요 (멈춘 자리에서 이어 하면 위험해요).'),
+     '물어요. 켜 둔 동안은 작업 시작 · 재개 · 리셋이 막히고, 다른 탭으로 가면 꺼져요. 홈 위치로는 z 220mm까지 '
+     '수직으로 간 뒤 홈으로 가고 RG2를 열어요. 일시정지 중에 수동으로 움직였으면 홈 위치로를 누른 뒤 재개할 수 있어요.'),
 ]
 TAB_NOW, TAB_DETAIL, TAB_MANUAL, TAB_ALARM = range(4)
 TAB_PAGE = (0, 0, 1, 2)     # 탭 → side_stack 쪽 (현재 점과 점 상세는 같은 글 자리를 씀)
@@ -137,7 +138,8 @@ class MainPage(QWidget):
         self.manual_moved = False             # 켠 뒤 관절 이동을 보냈는지 (끌 때 정지를 보냄)
         self.armed_state = None               # 켤 때의 셀 상태 (바뀌면 끔)
         self.manual_calling = False           # 수동 명령 응답을 기다리는 중 (그동안 다른 명령은 안 보냄)
-        self.manual_dirty = False             # 대기가 아닐 때 수동으로 움직였음 → 재개 막고 리셋 (대기 · 작동에서 풂)
+        self.manual_dirty = False             # 대기가 아닐 때 수동으로 움직였음 → 홈에 와야 재개 (대기 · 작동에서 풂)
+        self.home_was_busy = False            # 홈 위치로가 가는 중이었음 (끝나면 알림)
         self.grip_target = None               # 보낸 그리퍼 목표 폭 (mm), 도착하면 None
         self.joint_msg, self.joint_rx, self.joint_moving = None, 0.0, False
         self.grip_msg, self.grip_rx = None, 0.0
@@ -447,6 +449,13 @@ class MainPage(QWidget):
             b.setObjectName('chip')
             top.addWidget(b)
         top.addStretch(1)
+        self.mhome_btn = QPushButton('⌂ 홈 위치로')
+        self.mhome_btn.setObjectName('mhome')
+        self.mhome_btn.setMinimumHeight(44)
+        self.mhome_btn.setToolTip('TCP z 220mm까지 수직 이동 → 홈 관절 → /motion/home으로 홈 확인 · '
+                                  'RG2 열기. 무언가 쥐고 있으면 열지 않아요. 정지를 누르면 멈춰요')
+        self.mhome_btn.clicked.connect(self._manual_home)
+        top.addWidget(self.mhome_btn)
         self.mstop_btn = QPushButton('■ 정지')
         self.mstop_btn.setObjectName('mstop')
         self.mstop_btn.setMinimumHeight(44)
@@ -532,7 +541,7 @@ class MainPage(QWidget):
                      '누르거나, 옆 칸에 수를 넣고 Enter를 누르면 '
                      f'그것만 움직이고, 관절이 {MANUAL_BIG_DEG:.0f}°보다 크면 한 번 더 물어요. 움직이는 동안에는 '
                      '다음 관절 명령을 받지 않아요. 켜 둔 동안 작업 시작 · 재개 · 리셋은 막히고, 다른 탭으로 '
-                     '가면 꺼져요. 일시정지 중에 움직였으면 재개 대신 리셋해요 (홈으로 간 뒤 그 시트를 1단계부터).',
+                     '가면 꺼져요. 일시정지 중에 움직였으면 홈 위치로를 누른 뒤 재개해요 (멈춘 단계부터).',
                      13, MUTED)
         note.setWordWrap(True)
         lay.addWidget(note)
@@ -876,9 +885,9 @@ class MainPage(QWidget):
     def _pause_or_resume(self):
         if self.cell['state'] == PAUSED:
             step, item = self.cell['step'], self.cell['item_id']
-            if self.manual_armed or self.manual_dirty:
+            if self.manual_armed or self._manual_away():
                 self._say('수동 조작을 끄세요' if self.manual_armed else
-                          '일시정지 중에 수동으로 움직여서 재개할 수 없어요. 리셋하세요')
+                          '수동으로 움직였어요. 수동 조작 탭에서 홈 위치로를 누른 뒤 재개하세요')
                 return
             if not self._call('재개', self.backend.resume):
                 # 예: 로봇이 시트를 들고 있음 · 시트가 이미 검사대 위 (task_manager가 이유를 줌)
@@ -1208,6 +1217,43 @@ class MainPage(QWidget):
         self._refresh_manual()
         return sent
 
+    def _at_home(self):
+        q = self._manual_q()
+        return q is not None and all(abs(a - b) <= HOME_TOL_DEG
+                                     for a, b in zip(q, HOME_JOINTS_DEG))
+
+    def _manual_away(self):
+        """수동으로 움직인 뒤 아직 홈이 아님 (또는 홈 위치로가 가는 중): 재개를 막습니다."""
+        return self.manual_dirty and (self._home_busy() or not self._at_home())
+
+    def _home_busy(self):
+        fn = getattr(self.backend, 'home_status', None)
+        return bool(fn and fn()[0])
+
+    def _manual_home(self):
+        """홈 위치로: z 220mm까지 수직 → 홈 관절 → /motion/home (확인 · RG2 열기)."""
+        why = self._joint_block()
+        if why is None and (self._manual_busy() or self._home_busy()):
+            why = '움직이는 중이에요. 멈춘 뒤 다시 하세요'
+        if why is None and not hasattr(self.backend, 'go_home'):
+            why = '이 백엔드는 홈 위치로를 지원하지 않아요'
+        if why:
+            self._say(f'홈으로 갈 수 없어요: {why}')
+            return False
+        if not self._confirm('홈 위치로', '지금 자리에서 TCP z 220mm까지 똑바로 위(또는 아래)로 간 뒤 '
+                             '홈 자세로 가고 RG2를 열어요.\n'
+                             '시트 · 펜을 쥐고 있으면 먼저 빼 두세요. 로봇 주변에 사람 · 물건이 없나요?'):
+            return False
+        sent = self._manual_call('홈 위치로', self.backend.go_home)
+        if sent:
+            self.manual_sent_t = time.monotonic()
+            self.manual_moved = True
+            self.home_was_busy = True
+            self._mark_dirty()
+        self._apply_buttons()
+        self._refresh_manual()
+        return sent
+
     def _manual_stop(self):
         self._call('정지', self.backend.stop_motion, '수동 조작', WARN)
         self.manual_target = [None] * 6
@@ -1217,8 +1263,8 @@ class MainPage(QWidget):
         """대기가 아닐 때 수동으로 움직이면 멈춘 작업을 그 자리에서 이어 할 수 없음: 재개를 막습니다."""
         if self.cell['state'] != READY and not self.manual_dirty:
             self.manual_dirty = True
-            self.log(WARN, '수동 조작', '작업이 멈춘 동안 수동으로 움직였어요. 재개 대신 리셋하세요 '
-                     '(홈으로 간 뒤 그 시트를 1단계부터)')
+            self.log(WARN, '수동 조작', '작업이 멈춘 동안 수동으로 움직였어요. 홈 위치로를 누른 뒤 재개하세요 '
+                     '(또는 리셋)')
             self._apply_buttons()
 
     def _grip_now(self):
@@ -1290,8 +1336,15 @@ class MainPage(QWidget):
             status += (f'<br><span style="color:{MUTED};font-size:14px">컨트롤러 실물 비상정지가 눌려 '
                        '있으면 로봇이 움직이지 않아요 (명령이 실패로 나와요)</span>')
         if self.manual_dirty and st == PAUSED:
-            status += (f'<br><span style="color:{RED};font-size:14px">일시정지 중에 수동으로 움직였어요 → '
-                       '재개 대신 리셋하세요</span>')
+            if self._manual_away():
+                status += (f'<br><span style="color:{RED};font-size:14px">일시정지 중에 수동으로 움직였어요 → '
+                           '홈 위치로를 누르면 재개할 수 있어요</span>')
+            else:
+                status += (f'<br><span style="color:{GREEN};font-size:14px">홈에 있어요 → '
+                           '수동 조작을 끄고 재개하세요</span>')
+        hb = getattr(self.backend, 'home_status', None)
+        if hb and hb()[1]:
+            status += f'<br><span style="color:{MUTED};font-size:14px">⌂ {hb()[1]}</span>'
         self.manual_status.setText(status)
         self.manual_status.setStyleSheet(
             f'background:{RED_SOFT if why else "#FEF3C7" if armed else PANEL2};'
@@ -1302,6 +1355,8 @@ class MainPage(QWidget):
         self.arm_btn.setText('수동 조작 끄기' if armed else '수동 조작 켜기')
         self.mspeed_buttons[self.manual_speed].setChecked(True)
         self.mstop_btn.setEnabled(armed and self._support()['joints'])
+        self.mhome_btn.setEnabled(self._joint_block() is None and not self._home_busy()
+                                  and hasattr(self.backend, 'go_home'))
         q = self._manual_q()
         usable = self._joint_block() is None
         for k, (minus, slider, plus, angle, target) in enumerate(self.joint_ctrls):
@@ -1692,6 +1747,16 @@ class MainPage(QWidget):
             self._check_manual()
         self._refresh_link()
         self._update_clock()
+        if self.manual_dirty:                      # 홈 도착 · 홈 위치로 끝 → 재개 버튼 다시
+            away = self._manual_away()
+            if away != getattr(self, '_away_was', None):
+                self._away_was = away
+                self._apply_buttons()
+            if self.home_was_busy and not self._home_busy():
+                self.home_was_busy = False
+                note = self.backend.home_status()[1]
+                self.log(INFO if '도착' in note else WARN, '수동 조작', note or '홈 위치로 끝')
+                self._refresh_manual()
         self._refresh_manual()                      # 보일 때만: 관절 각도 · 그리퍼 폭
         if self.times.isVisible() and self.view_item == self.live_item:
             self._refresh_times()
@@ -1810,15 +1875,15 @@ class MainPage(QWidget):
         self.start_btn.setEnabled(ok and st == READY and not armed)
         self.slots_box.setEnabled(st == READY)     # 투입대 칸은 대기 상태에서만
         homing = self.resetting
-        stuck = st == PAUSED and (armed or self.manual_dirty)   # 수동 조작 중 · 뒤에는 재개 안 함
+        stuck = st == PAUSED and (armed or self._manual_away())   # 수동 조작 중 · 홈 오기 전 재개 안 함
         self.pause_btn.setEnabled(ok and st in (RUNNING, PAUSED) and not homing and not stuck)
         self.pause_btn.setText('재개' if st == PAUSED else '일시정지')
         self.reset_btn.setEnabled(ok and st in (PAUSED, ERROR, ESTOP) and not homing and not armed)
         tip = '리셋: 홈으로 가는 중이에요. 끝나면 작업 시작을 누르세요' if homing else ''
         manual_tip = '수동 조작을 끄면 눌려요 (수동 조작 탭)' if armed else ''
         self.start_btn.setToolTip(manual_tip)
-        if st == PAUSED and self.manual_dirty and not armed:
-            manual_tip = '일시정지 중에 수동으로 움직여서 재개할 수 없어요. 리셋하세요'
+        if st == PAUSED and self._manual_away() and not armed:
+            manual_tip = '수동으로 움직였어요. 수동 조작 탭에서 홈 위치로를 누른 뒤 재개하세요'
         self.pause_btn.setToolTip(tip or (manual_tip if st == PAUSED else ''))
         self.reset_btn.setToolTip(tip or manual_tip)
         self._refresh_guide()
@@ -1834,10 +1899,11 @@ class MainPage(QWidget):
         if g is None:
             return
         title, text = g
-        if s['state'] == PAUSED and self.manual_dirty:     # 재개가 막힘: 리셋 안내로
-            title = '일시정지 중 수동으로 움직였어요 · 리셋하세요'
-            text = ('멈춘 자리에서 이어 하면 위험해서 재개를 막았어요. 시트는 투입대 그 칸(또는 등급 칸)에, '
-                    '펜은 펜꽂이에 놓고 리셋하세요. 홈으로 간 뒤 그 시트를 1단계부터 다시 검사해요.')
+        if s['state'] == PAUSED and self._manual_away():     # 재개 전 홈으로
+            title = '일시정지 중 수동으로 움직였어요 · 홈 위치로 → 재개'
+            text = ('멈춘 자리에서 바로 이어 하면 위험해서, 홈에 올 때까지 재개를 막아요. 쥔 시트 · 펜은 빼서 '
+                    '제자리(시트는 그 단계 자리, 펜은 펜꽂이)에 두고, 수동 조작 탭의 홈 위치로를 누른 뒤 '
+                    '수동 조작을 끄고 재개하세요. 처음부터 하려면 리셋하세요.')
         color = AMBER if s['state'] == PAUSED else RED
         body = ' '.join(text.split('\n'))          # 제목 다음에만 줄바꿈, 본문은 한 줄 (\n은 공백으로)
         self.guide.setText(f'<b style="color:{color}">{title}</b><br>'

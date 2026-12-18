@@ -60,18 +60,22 @@ def heat_values(points, kind):
 
 
 # dense.grade의 글: "작은 기공 (455, 10) 점 [50, 51, 62] z 3.1" (여러 개면 ', '로 이어짐)
-VOID_RE = re.compile(r'(큰|작은) 기공 \((-?[\d.]+), (-?[\d.]+)\) 점 \[([\d, ]*)\] z (-?[\d.]+|nan)')
+# 12-18 판정 글: '작은 기공 (503, -2) 점 [52] 곡선 25.3% 점수 4.5' (그 전: '... 점 [..] z 3.1')
+VOID_RE = re.compile(r'(큰|작은) 기공 \((-?[\d.]+), (-?[\d.]+)\) 점 \[([\d, ]*)\] '
+                     r'(?:z (-?[\d.]+|nan)|곡선 (-?[\d.]+|nan)% 점수 (-?[\d.]+|nan))')
 NO_VOID = '기공 없음 (고밀도 121점)'
 
 
 def parse_voids(result):
-    """판정 글의 기공: [{'large', 'x', 'y' (로봇 mm), 'cells' {(행, 열)}, 'z'}]. 없으면 []."""
+    """판정 글의 기공: [{'large', 'x', 'y' (로봇 mm), 'cells', 'numbers', 'z', 'curve'}]. 없으면 []."""
     out = []
-    for big, x, y, nums, z in VOID_RE.findall((result or {}).get('note') or ''):
+    for big, x, y, nums, z_old, curve, z in VOID_RE.findall((result or {}).get('note') or ''):
+        z = z or z_old
         idx = [int(n) for n in nums.replace(' ', '').split(',') if n]
         cells = {DENSE_GRID[n - 1][:2] for n in idx if 1 <= n <= len(DENSE_GRID)}
         out.append({'large': big == '큰', 'x': float(x), 'y': float(y), 'cells': cells,
-                    'numbers': idx, 'z': float(z)})
+                    'numbers': idx, 'z': float(z),
+                    'curve': float(curve) if curve else float('nan')})
     return out
 
 

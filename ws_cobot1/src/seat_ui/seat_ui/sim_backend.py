@@ -38,9 +38,9 @@ import time
 from PyQt5.QtCore import pyqtSignal, QObject, QTimer
 
 from .constants import (
-    CHECK9, DENSE_GRID, ERR, ERROR, ESTOP, FAIL, grip_joint, GRIP_MAX_MM, INFO, is_edge,
-    JOINT_LIMITS_DEG, JOINT_NAMES, MANUAL, MARK_TRI, MARK_X, PASS, PAUSED, PRESS27, READY, REWORK,
-    RUNNING, STEP_NAMES, to_robot, TORQUE_REF, WARN,
+    CHECK9, DENSE_GRID, ERR, ERROR, ESTOP, FAIL, grip_joint, GRIP_MAX_MM, HOME_JOINTS_DEG,
+    HOME_TOL_DEG, INFO, is_edge, JOINT_LIMITS_DEG, JOINT_NAMES, MANUAL, MARK_TRI, MARK_X, PASS,
+    PAUSED, PRESS27, READY, REWORK, RUNNING, STEP_NAMES, to_robot, TORQUE_REF, WARN,
 )
 from .live import LiveFeed
 
@@ -238,6 +238,19 @@ class SimBackend(QObject):
         self.manual_q = [min(hi, max(lo, float(v))) for v, (lo, hi) in zip(deg, JOINT_LIMITS_DEG)]
         self.manual_vel = max(1.0, float(vel))
         return True, '관절 이동을 보냈습니다'
+
+    def go_home(self):
+        """/motion/home 흉내: 홈 관절각으로 갑니다."""
+        if not self._manual_ok():
+            return False, '홈 위치로: 작동 중에는 움직일 수 없습니다'
+        self.manual_q = list(HOME_JOINTS_DEG)
+        self.manual_vel = 30.0
+        return True, '홈으로 가요'
+
+    def home_status(self):
+        busy = self.manual_q is not None and any(
+            abs(a - b) > HOME_TOL_DEG for a, b in zip(self.q, HOME_JOINTS_DEG))
+        return busy, '홈으로 가는 중' if busy else ''
 
     def stop_motion(self):
         if self.manual_q is not None:

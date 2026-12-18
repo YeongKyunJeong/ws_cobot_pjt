@@ -182,6 +182,9 @@ def grip_joint(width_mm):
 # 관절 한계 (도): URDF my_macro.m0609 (J3 ±150°, 그 밖 ±360°). 슬라이더 범위
 JOINT_LIMITS_DEG = [(-360.0, 360.0), (-360.0, 360.0), (-150.0, 150.0),
                     (-360.0, 360.0), (-360.0, 360.0), (-360.0, 360.0)]
+# 홈 관절각 (motion_server_VR19.HOME_JOINTS와 같게). 수동 조작 · 홈 위치로가 /motion/home으로 여기 옴
+HOME_JOINTS_DEG = (-0.01, 0.03, 90.04, -0.01, 89.99, 179.96)
+HOME_TOL_DEG = 1.0                       # motion_server가 홈으로 보는 오차 (관절마다)
 MANUAL_SPEEDS = [('느리게', 10.0), ('보통', 30.0)]     # 관절 속도 °/s (가속도는 그 두 배 °/s²)
 MANUAL_BIG_DEG = 30.0       # 이보다 크게 움직이면 한 번 더 묻습니다
 MANUAL_STEP_DEG = 1.0       # − / + 버튼 한 번

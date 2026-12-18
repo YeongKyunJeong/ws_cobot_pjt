@@ -42,22 +42,25 @@ import time
 
 from PyQt5.QtCore import pyqtSignal, QObject
 from PyQt5.QtWidgets import QApplication
+from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
+from seat_interfaces.action import Home
 from seat_interfaces.msg import Alarm, CellState, InspectionResult, MeasurePoint
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import Trigger
 
-from .constants import CHECK9, READY, STEP_NAMES
+from .constants import CHECK9, HOME_JOINTS_DEG, READY, STEP_NAMES
 from .convert import Converter, gripper_command, joint_torques, place_torques, tcp_speed
 from .live import LiveFeed
 
 try:
-    from dsr_msgs2.srv import GetCurrentVelx, GetJointTorque, MoveJoint, MoveStop
+    from dsr_msgs2.srv import (GetCurrentPosx, GetCurrentVelx, GetJointTorque, MoveJoint,
+                               MoveLine, MoveStop)
 except ImportError:                 # 두산 패키지가 없는 PC (토크 대신 effort만, 속도 · 수동 관절 없음)
-    GetCurrentVelx = GetJointTorque = MoveJoint = MoveStop = None
+    GetCurrentPosx = GetCurrentVelx = GetJointTorque = MoveJoint = MoveLine = MoveStop = None
 try:
     from onrobot_rg_msgs.srv import SetCommand
 except ImportError:                 # OnRobot 패키지가 없는 PC (수동 그리퍼 없음)
@@ -103,6 +106,11 @@ class RosBackend(QObject):
             'manual_control': True,         # 수동 조작 탭 (False면 관절 · 그리퍼를 움직이지 않음)
             'move_joint_service': '/dsr01/dsr_controller2/motion/move_joint',
             'move_stop_service': '/dsr01/dsr_controller2/motion/move_stop',
+            'move_line_service': '/dsr01/dsr_controller2/motion/move_line',
+            'posx_service': '/dsr01/dsr_controller2/aux_control/get_current_posx',
+            'home_via_z_mm': 220.0,         # 홈 위치로: 이 TCP 높이까지 수직 이동한 뒤 홈 (위면 내려옴)
+            'home_line_vel': 50.0,          # 그 수직 이동 mm/s (가속도는 두 배)
+            'home_joint_vel': 30.0,         # 홈 관절 이동 °/s (가속도는 두 배)
             'gripper_service': '/onrobot/sendCommand',
             'gripper_virtual': False,       # 가상 그리퍼 노드면 True (command = 손가락 관절각 rad)
             'slot_count': 2,                # 투입대 칸 수 = 고를 수 있는 최대 시트 수 (task_manager max_slots)
@@ -144,12 +152,19 @@ class RosBackend(QObject):
             n.create_timer(1.0 / max(1.0, float(self.params['torque_poll_hz'])),
                            self._poll_torque)
         self.move_client = self.stop_client = self.grip_client = None
+        self.line_client = self.posx_client = None
         if self.params['manual_control']:
             if MoveJoint is not None:
                 self.move_client = n.create_client(MoveJoint, self.params['move_joint_service'])
                 self.stop_client = n.create_client(MoveStop, self.params['move_stop_service'])
+                self.line_client = n.create_client(MoveLine, self.params['move_line_service'])
+                self.posx_client = n.create_client(GetCurrentPosx, self.params['posx_service'])
             if SetCommand is not None:
                 self.grip_client = n.create_client(SetCommand, self.params['gripper_service'])
+        # 수동 조작 · 홈 위치로: motion_server의 /motion/home (들어 올림 → 홈 → 확인 → RG2 열기)
+        self.home_client = ActionClient(n, Home, '/motion/home') if self.params['manual_control'] \
+            else None
+        self.home_busy, self.home_note, self.home_abort = False, '', False
         self.motion_polls = []
         hz = float(self.params['motion_poll_hz'])
         if GetCurrentVelx is not None and hz > 0:
@@ -250,6 +265,7 @@ class RosBackend(QObject):
         return self._call(self.move_client, req, '관절 이동')
 
     def stop_motion(self):
+        self.home_abort = True              # 홈 위치로 도중이면 다음 단계로 안 감
         if self.stop_client is None:
             return False, '정지: 쓸 수 없음 (dsr_msgs2 없음 또는 manual_control 꺼짐)'
         return self._call(self.stop_client, MoveStop.Request(stop_mode=STOP_SOFT), '정지')
@@ -259,6 +275,83 @@ class RosBackend(QObject):
             return False, '그리퍼: 쓸 수 없음 (onrobot_rg_msgs 없음 또는 manual_control 꺼짐)'
         cmd = gripper_command(width_mm, bool(self.params['gripper_virtual']))
         return self._call(self.grip_client, SetCommand.Request(command=cmd), '그리퍼')
+
+    def go_home(self):
+        """
+        홈 위치로 (12-18): z 220mm까지 수직 이동, 홈 관절 이동, /motion/home 순서.
+
+        수직 이동은 지금 자리에서 TCP z home_via_z_mm까지. /motion/home은 홈 확인 · RG2 열기 ·
+        motion_server 불확실 풀기 (쥔 게 있으면 안 엶).
+
+        뒤쪽 스레드에서 차례로 하고 바로 돌아옵니다. 끝은 home_status()로 봅니다. 정지를 누르면 멈춥니다.
+        """
+        if None in (self.home_client, self.line_client, self.posx_client, self.move_client):
+            return False, '홈 위치로: 쓸 수 없음 (dsr_msgs2 없음 또는 manual_control 꺼짐)'
+        if self.home_busy:
+            return False, '홈 위치로: 이미 가는 중'
+        self.home_busy, self.home_abort = True, False
+        z = float(self.params['home_via_z_mm'])
+        self.home_note = f'z {z:.0f}mm까지 수직 이동 중'
+        threading.Thread(target=self._home_worker, args=(z,), daemon=True).start()
+        return True, f'홈으로 가요 (z {z:.0f}mm까지 수직 → 홈 → RG2 열기)'
+
+    def _wait_future(self, future, timeout):
+        deadline = time.monotonic() + timeout
+        while not future.done():
+            if time.monotonic() > deadline:
+                return None
+            time.sleep(0.02)
+        return future.result()
+
+    def _home_worker(self, z):
+        try:
+            p = self.params
+            req = GetCurrentPosx.Request(ref=0)
+            res = self._wait_future(self.posx_client.call_async(req), 3.0)
+            if res is None or not res.task_pos_info:
+                raise RuntimeError('지금 위치를 못 읽음 (get_current_posx)')
+            pos = list(res.task_pos_info[0].data[:6])
+            if self.home_abort:
+                raise RuntimeError('정지로 멈춤')
+            v = float(p['home_line_vel'])
+            req = MoveLine.Request()
+            req.pos = [pos[0], pos[1], z, pos[3], pos[4], pos[5]]
+            req.vel, req.acc = [v, 30.0], [2 * v, 60.0]
+            req.time, req.radius, req.ref, req.mode, req.blend_type, req.sync_type = \
+                0.0, 0.0, 0, MOVE_ABS, 0, 0                  # sync: 끝나면 응답
+            r = self._wait_future(self.line_client.call_async(req), 60.0)
+            if r is None or not r.success or self.home_abort:
+                raise RuntimeError('정지로 멈춤' if self.home_abort else
+                                   f'z {z:.0f}mm 수직 이동 실패')
+            self.home_note = '홈 관절로 이동 중'
+            vj = float(p['home_joint_vel'])
+            req = MoveJoint.Request()
+            req.pos = [float(v) for v in HOME_JOINTS_DEG]
+            req.vel, req.acc, req.time, req.radius = vj, 2 * vj, 0.0, 0.0
+            req.mode, req.blend_type, req.sync_type = MOVE_ABS, 0, 0
+            r = self._wait_future(self.move_client.call_async(req), 90.0)
+            if r is None or not r.success or self.home_abort:
+                raise RuntimeError('정지로 멈춤' if self.home_abort else '홈 관절 이동 실패')
+            self.home_note = '홈 확인 · RG2 열기 중'
+            c = self.home_client
+            if not c.wait_for_server(timeout_sec=2.0):
+                raise RuntimeError('/motion/home 응답 없음 (motion_server)')
+            handle = self._wait_future(c.send_goal_async(Home.Goal()), 5.0)
+            if handle is None or not handle.accepted:
+                raise RuntimeError('/motion/home 거절됨 (로봇 사용 중)')
+            out = self._wait_future(handle.get_result_async(), 60.0)
+            r = out.result if out is not None else None
+            if r is None or not r.ok:
+                why = r.message if r is not None and r.message else ''
+                raise RuntimeError('홈 확인 실패' + (f' · {why}' if why else ''))
+            self.home_note = '홈 도착'
+        except Exception as e:
+            self.home_note = f'홈 이동 실패 · {e}'
+        finally:
+            self.home_busy = False
+
+    def home_status(self):
+        return self.home_busy, self.home_note
 
     def shutdown(self):
         try:
