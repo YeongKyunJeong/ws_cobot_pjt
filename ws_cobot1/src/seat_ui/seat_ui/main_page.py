@@ -36,7 +36,7 @@ from .constants import (
 from .convert import joint_order, joint_torques, speed_text
 from .drawing import render_heatmap, signed, thick_text, view_frac
 from .grid import heat_values, MIN_GROUP, stiffness_pct, void_cells
-from .guide import guide
+from .guide import guide, notice
 from .judge_help import method_html, point_reasons, reason_html, sheet_html
 from .live import DEPTH_MM, FORCE_BAR_N, meter
 from .press_chart import (
@@ -84,6 +84,7 @@ TAB_NOW, TAB_DETAIL, TAB_MANUAL, TAB_ALARM = range(4)
 TAB_PAGE = (0, 0, 1, 2)     # 탭 → side_stack 쪽 (현재 점과 점 상세는 같은 글 자리를 씀)
 MANUAL_STATES = (READY, PAUSED, ERROR, ESTOP)     # 수동 조작을 쓸 수 있는 셀 상태 (작동 중만 안 됨)
 GRIP_STEP_MM = 5.0          # 그리퍼 − / + 한 번
+NOTICE_S = 60.0             # 작동 중 경고 안내를 띄워 두는 시간 (대기 중에는 시작 전까지)
 MANUAL_SETTLE_S = 0.6       # 관절 이동을 보낸 뒤 이만큼은 '움직이는 중'으로 봄 (joint_states가 늦게 따라옴)
 MOTION_STALE_S = 2.0    # 속도가 이만큼 안 오면 '-'
 LIVE_STALE_S = 1.0      # 실시간 최대 힘 · 깊이가 이만큼 안 오면 '기다리는 중'
@@ -631,6 +632,7 @@ class MainPage(QWidget):
         self.estop_btn.clicked.connect(self._estop)
         # 일시정지 · 오류 · 비상정지 때 작업자가 할 일 (guide.py)
         self.guide = QLabel()
+        self.notice = None                      # (제목, 글, 시각): 멈추지 않는 경고의 할 일
         self.guide.setWordWrap(True)
         self.guide.setTextFormat(Qt.RichText)
         self.guide.hide()
@@ -1484,6 +1486,8 @@ class MainPage(QWidget):
             self._refresh_view()
 
         if prev['state'] != new:
+            if prev['state'] == READY and new == RUNNING:
+                self.notice = None              # 작업 시작: 지난 안내(빈 칸 · 시작 막힘)는 끝
             self.log(ERR if new in (ERROR, ESTOP) else INFO, '상태',
                      f"{STATE_TEXT[prev['state']]} → {STATE_TEXT[new]}")
         step_changed = s['step'] and (s['step'] != prev['step'] or s['item_id'] != prev['item_id'])
@@ -1689,6 +1693,10 @@ class MainPage(QWidget):
         else:
             a = dict(a, resolved=a['level'] != ERR)
             self.alarms.append(a)
+            # 멈추지 않는 경고(빈 칸 · 시작 막힘 · 재시도 · 건너뜀 · 수작업 · 미표시)도 할 일을 띄움
+            n = notice(a['code'], a['message'], self.cell.get('slot') or 0)
+            if n is not None:
+                self.notice = (n[0], n[1], time.monotonic())
             self.db.alarm(a)
             sheet = f" (시트 #{a['item_id']})" if a['item_id'] else ''
             self.log(a['level'], '알람', f"{a['code']} {a['message']}{sheet}")
@@ -1747,6 +1755,9 @@ class MainPage(QWidget):
             self._apply_buttons()
             self._refresh_strip()
             self._check_manual()
+            self._refresh_guide()
+        elif self.notice is not None and self.cell['state'] == RUNNING:
+            self._refresh_guide()               # 60초 지나면 안내를 내림
         self._refresh_link()
         self._update_clock()
         if self.manual_dirty:                      # 홈 도착 · 홈 위치로 끝 → 재개 버튼 다시
@@ -1896,7 +1907,24 @@ class MainPage(QWidget):
         s = self.cell
         open_ = [a for a in self.alarms if not a['resolved']]
         alarm = open_[-1]['message'] if open_ else ''
-        g = guide(s['state'], s.get('step') or 0, s.get('slot') or 0, alarm)
+        code = open_[-1]['code'] if open_ else ''
+        if s['state'] == PAUSED:                 # 일시정지 이유: 그 뒤 마지막 알람이 충돌이면
+            recent = [a for a in self.alarms if a['code'] == 'EX-14']
+            if recent and recent[-1] is self.alarms[-1]:
+                code = 'EX-14'
+        g = guide(s['state'], s.get('step') or 0, s.get('slot') or 0, alarm, code)
+        warn = False
+        if not self.link_ok:
+            g = ('연결 끊김 · 이렇게 하세요',
+                 f'task_manager의 상태(/cell/state)가 {LINK_TIMEOUT:.0f}초 넘게 안 와요. 버튼이 '
+                 '먹지 않을 수 있어요.\n→ T2 터미널에서 셀이 켜져 있는지, 같은 ROS_DOMAIN_ID(52)인지 '
+                 '확인하세요. 셀이 돌던 중이면 로봇을 지켜보고, 필요하면 티치 펜던트로 멈추세요.')
+        if g is None and self.notice is not None and s['state'] in (READY, RUNNING):
+            title, text, t = self.notice
+            if s['state'] == READY or time.monotonic() - t < NOTICE_S:
+                g, warn = (f'안내 · {title}', text), True
+            else:
+                self.notice = None
         self.guide.setVisible(g is not None)
         if g is None:
             return
@@ -1906,7 +1934,7 @@ class MainPage(QWidget):
             text = ('멈춘 자리에서 바로 이어 하면 위험해서, 홈에 올 때까지 재개를 막아요. 쥔 시트 · 펜은 빼서 '
                     '제자리(시트는 그 단계 자리, 펜은 펜꽂이)에 두고, 수동 조작 탭의 홈 위치로를 누른 뒤 '
                     '수동 조작을 끄고 재개하세요. 처음부터 하려면 리셋하세요.')
-        color = AMBER if s['state'] == PAUSED else RED
+        color = AMBER if s['state'] == PAUSED or warn else RED
         body = ' '.join(text.split('\n'))          # 제목 다음에만 줄바꿈, 본문은 한 줄 (\n은 공백으로)
         self.guide.setText(f'<b style="color:{color}">{title}</b><br>'
                            f'<span style="color:{TEXT}">{body}</span>')
