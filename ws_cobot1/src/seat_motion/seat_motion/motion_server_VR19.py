@@ -137,12 +137,15 @@ FAST_LOAD = {
     ALIGN_ENTRY: (80., 100.),
     '2차 상공': (150., 220.),
 }
+# 12-18 16:40: the alignment's moves in the air (down beside the sheet, back off,
+# out) at a higher acceleration (the 1차 이탈 profile, 200 mm/s, 300 mm/s^2, ran all
+# day); the pushes (밀기) stay as they were.
 for _axis in ('1차', '2차'):
     FAST_LOAD.update({
-        f'{_axis} 시작': (80., 100.),
+        f'{_axis} 시작': (120., 250.),
         f'{_axis} 밀기': (80., 45.),
-        f'{_axis} 후퇴 20 mm': (80., 75.),
-        f'{_axis} 이탈': (200., 300.) if _axis == '1차' else (85., 160.),
+        f'{_axis} 후퇴 20 mm': (80., 200.),
+        f'{_axis} 이탈': (200., 300.),
     })
 
 

@@ -7,10 +7,12 @@ from seat_inspection import dense
 class Driver:
     def __init__(self):
         self.moves = []
+        self.turns = []
 
-    def move(self, target, *, monitor, speed_limit=None, rotation_limit=None):
+    def move(self, target, *, monitor, speed_limit=None, travel=None, rotation=None):
         monitor()
-        assert rotation_limit == dense.RESEAT_TURN_DEG_S
+        assert travel == dense.RESEAT_TRAVEL
+        self.turns.append(rotation)
         self.moves.append((list(target), speed_limit))
 
 
@@ -43,6 +45,8 @@ def test_reseat_pushes_only_plus_x_like_the_load_alignment():
     assert poses[9][2] == 185.0 and len(poses) == 10             # up, turning back on the way
     assert poses[9][:2] == [xy, y1 - 10.0] and poses[9][3:] == hover[3:]
     assert all(p[0] == xy for p in poses[5:])                    # the +y part: no x
+    assert d.turns[-1][0] == dense.RESEAT_TURN_DEG_S             # the lift turns back slowly
+    assert all(t == dense.RESEAT_TURN for t in d.turns[:-1])
 
 
 def test_reseat_matches_motion_alignment_end():

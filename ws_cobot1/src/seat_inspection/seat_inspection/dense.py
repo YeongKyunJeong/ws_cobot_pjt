@@ -96,6 +96,13 @@ RESEAT_Y_SPEED = 80.0           # mm/s (quick)
 # ran in ~0.2 s (wrist 30 deg/s, a click). Now the lift itself turns back (over 57 mm)
 # and every reseat move turns at most RESEAT_TURN_DEG_S.
 RESEAT_TURN_DEG_S = 30.0
+# 12-18 16:40: each reseat took 12.9 s (3 a sheet) at the scan's travel 100 mm/s,
+# 65 mm/s^2. Moves in the air now go RESEAT_TRAVEL (the Load alignment's fast profile
+# runs 200 mm/s, 300 mm/s^2), turning at RESEAT_TURN (Load '2차 상공': 60 deg/s,
+# 120 deg/s^2); the lift that turns back stays at RESEAT_TURN_DEG_S. The pushes keep
+# their speed (RESEAT_SPEED / RESEAT_Y_SPEED).
+RESEAT_TRAVEL = (150.0, 300.0)          # mm/s, mm/s^2
+RESEAT_TURN = (60.0, 120.0)             # deg/s, deg/s^2
 MARK_SIZE_MM = 30.0
 
 
@@ -115,9 +122,9 @@ def grid(start_pose, spacing=24.0):
 
 def reseat(driver, hover, contacts, top, monitor, log):
     """Push the sheet back +x, then +y, like the Load alignment (see RESEAT)."""
-    def mv(pose, speed=None):
-        driver.move(pose, monitor=monitor, speed_limit=speed,
-                    rotation_limit=RESEAT_TURN_DEG_S)
+    def mv(pose, speed=None, turn=RESEAT_TURN):
+        driver.move(pose, monitor=monitor, speed_limit=speed, travel=RESEAT_TRAVEL,
+                    rotation=turn)
 
     t = time.monotonic()
     x1, y = RESEAT_TO
@@ -136,10 +143,11 @@ def reseat(driver, hover, contacts, top, monitor, log):
         mv([xy, y0, z, *RESEAT_Y_ABC])
         mv([xy, y1, z, *RESEAT_Y_ABC], RESEAT_Y_SPEED)
         mv([xy, y1 - RESEAT_BACK_MM, z, *RESEAT_Y_ABC])
-        mv([xy, y1 - RESEAT_BACK_MM, top, *hover[3:]])   # up, turning back on the way
+        mv([xy, y1 - RESEAT_BACK_MM, top, *hover[3:]],   # up, turning back on the way
+           turn=(RESEAT_TURN_DEG_S, RESEAT_TURN[1]))
         info.update(y_from=y0, y_to=y1, x_y=xy)
     else:
-        mv([x1 - RESEAT_BACK_MM, y, top, *hover[3:]])
+        mv([x1 - RESEAT_BACK_MM, y, top, *hover[3:]], turn=(RESEAT_TURN_DEG_S, RESEAT_TURN[1]))
     info['s'] = time.monotonic() - t
     log.info(f"dense: sheet pushed back +x {x0:.0f} -> {x1:.1f} at y {y:.1f} z {z:.0f}"
              + (f", +y {info['y_from']:.0f} -> {info['y_to']:.1f} at x {info['x_y']:.1f}"

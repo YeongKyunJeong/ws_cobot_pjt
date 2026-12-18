@@ -37,9 +37,9 @@ def test_fast_load_covers_both_slots_and_scales():
             assert all(a > b > 0 for a, b in zip(fast, normal))
             assert vr.load_limits(label, speed, .5, fast=True) == tuple(x / 2 for x in fast)
         assert keys == set(vr.FAST_LOAD)
-        assert speeds == [
+        assert speeds == [               # 12-18 16:40: alignment air moves faster
             80, 80, 80, 120, 80, 200, 80, 80, 80, 80, 80, 80, 80,
-            80, 80, 80, 200, 150, 80, 80, 80, 85]
+            120, 80, 80, 200, 150, 120, 80, 80, 200]
 
 
 def test_load_can_end_with_the_rg2_closed():

@@ -270,7 +270,7 @@ class DsrDriver:
     # 비동기 직선 이동 중 측정 콜백을 실행하고 목표 도달, 조기 정지, 시간 초과를 판정한다.
     def move(self, target, *, probe=False, monitor, stop_when=None, speed_limit=None,
              pickup_lift=False, seating=False, precision=False, on_probe_start=None,
-             rotation_limit=None):
+             travel=None, rotation=None):
         """Monitor a linear move and optionally request a soft stop on contact."""
         if seating and not (probe and self.compliance_active and stop_when is not None):
             raise ValueError('Timed seating requires a monitored compliant probe')
@@ -301,12 +301,19 @@ class DsrDriver:
         # Match DSR_ROBOT2.amovel's scalar speed/acceleration for a probing stroke.
         auto_rotation = -10000.0  # DR_COND_NONE
         rotation_speed = min(velocity, value(self.settings, 'travel_rotation_deg_s'))
-        if rotation_limit is not None:          # deg/s (dense reseat turns)
-            rotation_speed = min(rotation_speed, rotation_limit)
+        rotation_acc = acceleration
+        if travel is not None and not probe:    # (mm/s, mm/s^2): dense reseat, in the air
+            velocity, acceleration = travel
+            if speed_limit is not None:
+                velocity = min(velocity, speed_limit)
+            rotation_speed = min(velocity, value(self.settings, 'travel_rotation_deg_s'))
+            rotation_acc = acceleration
+        if rotation is not None:                # (deg/s, deg/s^2): dense reseat turns
+            rotation_speed, rotation_acc = min(rotation_speed, rotation[0]), rotation[1]
         self.request(
             'motion/move_line', pos=target,
             vel=[velocity, auto_rotation if self.compliance_active else rotation_speed],
-            acc=[acceleration, auto_rotation if self.compliance_active else acceleration],
+            acc=[acceleration, auto_rotation if self.compliance_active else rotation_acc],
             ref=0, sync_type=1,
         )
         expected_duration = distance / velocity + velocity / acceleration

@@ -178,3 +178,32 @@ def test_bottom_bar_has_no_tool_force(qt):
     assert not hasattr(p, 'force_text')
     p._on_tick()
     assert p.backend.live.wanted                                # 4단계: 실시간 값을 셈
+
+
+def test_after_the_reseat_the_slow_way_down_is_not_the_press():
+    # 12-18 16:40: after the reseat the arm came down 12 mm slowly to the hover with a
+    # noisy Fz (read as a contact), stopped, then pressed: the curve went 30 mm deep.
+    p = LivePress()
+    t, z = 0.0, 185.0
+    for _ in range(20):                                          # at rest up high
+        t += DT
+        p.add(t, z, 3.0)
+    k = 0
+    while z > 173.4:                                             # slow and noisy, no contact
+        t += DT
+        k += 1
+        z = max(173.4, z - 10.0 * DT)
+        p.add(t, z, 5.5 + (2.5 if k % 7 < 4 else -1.0))
+    for _ in range(30):                                          # stop at the hover
+        t += DT
+        p.add(t, z, 4.5)
+    stroke(p, t, top=173.4, contact=163.0, peak=20.0, offset=4.5)
+    assert p.depth == pytest.approx(18.3, abs=0.5)
+    assert max(d for d, _ in p.trace) < 19.0
+
+
+def test_a_move_far_past_a_press_depth_is_dropped():
+    # the reseat push itself (down to TCP z 128 beside the sheet) is not a press
+    p = LivePress()
+    stroke(p, 0.0, top=185.0, contact=170.0, peak=8.0, depth=42.0)
+    assert not p.trace and math.isnan(p.depth)

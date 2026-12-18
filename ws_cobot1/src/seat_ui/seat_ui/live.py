@@ -27,6 +27,16 @@ DEBOUNCE = 3                # dense.DEBOUNCE
 STILL_MM = 0.02             # 한 프레임에 이보다 덜 내려가면 멈춤 · 올라감 (누를 때 프레임당 0.1~0.25 mm)
 LIFT_MM = 5.0               # 접촉 Z보다 이만큼 올라가면 그 누름은 끝
 DEPTH_MM = 18.0             # dense.DEPTH: 막대의 끝
+# 12-18 16:40: 재정렬(dense.reseat)은 시트 옆에서 TCP z 128까지 내려가 밀어서, 그 동작이 다음 점의
+# 누름으로 잡혀 67 · 89번 곡선이 깊이 29~33 mm로 그려졌다. 한 번 누름은 18 mm(+ 넘침 조금)라서
+# 접촉 뒤 이보다 깊이 내려가면 누름이 아님: 그 기록을 버리고 다음 누름을 기다립니다.
+NOT_PRESS_MM = DEPTH_MM + 4.0
+# 같은 날: 재정렬 뒤 다음 점 위로 12 mm를 느리게 내려가는 이동 중에 영점을 잡고 흔들림을 접촉으로
+# 읽어, 실제 누름이 깊이 30 mm 넘게 그려졌다. 누르기 전 로봇은 출발 높이에서 잠깐 멈추므로,
+# 접촉 뒤 깊이가 SHALLOW_MM보다 얕은데 STOP_FRAMES 프레임 넘게 멈춰 있으면 거기서 다시 셉니다.
+STOP_FRAMES = 5             # 10 ms 프레임: 50 ms
+STOP_MM = 0.03
+SHALLOW_MM = 12.0          # 진짜 누름은 바닥(약 18 mm)에서만 멈춤
 FORCE_BAR_N = 25.0          # 최대 힘 막대의 끝 (18 mm에서 보통 20 N 안팎, 상한 30 N)
 EMIT_S = 0.1                # 화면에 넘기는 간격 (초당 10번)
 
@@ -45,6 +55,8 @@ class LivePress:
         self.max_force = self.depth = math.nan
         self.trace = []             # 12-18: 이번 누름의 [(접촉 뒤 깊이, 힘)] (깊이-힘 그래프)
         self._prev = None
+        self._stopped = 0
+        self._hold = False          # 누름이 아닌 동작: 다시 올라갈 때까지 무시
         self._wait(None)
 
     def _wait(self, z):
@@ -61,6 +73,16 @@ class LivePress:
             self._wait(z)
             return
         pt, pz = prev
+        if self._hold:
+            if z > pz + STOP_MM:                    # 올라가기 시작: 다음 누름을 기다림
+                self._hold = False
+                self._wait(z)
+            return
+        self._stopped = self._stopped + 1 if abs(z - pz) < STOP_MM else 0
+        if (self._stopped >= STOP_FRAMES and self._top is not None and self._top != z
+                and (self._contact is None or self._contact - z < SHALLOW_MM)):
+            self._wait(z)                           # 누르기 전 멈춤: 여기서 다시 셈
+            return
         lifted = self._contact is not None and z >= self._contact + LIFT_MM
         still = z != pz and z >= pz - STILL_MM      # 같은 Z가 그대로 오면(멈춘 프레임) 판단 안 함
         if still and (self._contact is None or lifted):
@@ -85,6 +107,12 @@ class LivePress:
             self._contact, self._bottom = self._run[0], z
             self.max_force = f                      # 새 접촉: 이 누름부터 다시 셈
             self.trace = []
+        if self._contact - z > NOT_PRESS_MM:           # 누름이 아님 (재정렬 등)
+            self.max_force = self.depth = math.nan
+            self.trace = []
+            self._wait(z)
+            self._hold = True
+            return
         self.max_force = max(self.max_force, f)
         self._bottom = min(self._bottom, z)
         self.depth = self._contact - self._bottom
