@@ -137,10 +137,15 @@ SETTINGS = {
     # no line; symbol 2 had stepped 3.8 mm in and drew well. After the touch, keep
     # stepping down (at rest, same check) until Fz is >= surface_draw_n, at most
     # surface_draw_steps more steps (3 mm).
+    # 12-18 18:02: every stroke needed the full 3 mm (1.4-1.8 N) and the 6 checks took
+    # ~4.4 s a stroke. Now one move surface_draw_mm below the touch, one check, then at
+    # most surface_draw_steps more 0.5 mm steps (4 mm in all).
     'surface_draw_n': 1.8,
-    'surface_draw_steps': 6,
+    'surface_draw_mm': 3.0,
+    'surface_draw_steps': 2,
     'surface_rest_s': 0.25,         # wait at rest before each check (compliance settles)
-    'surface_air_settle_s': 0.6,    # extra wait before the air reading (the arm floats up)
+    'surface_air_settle_s': 0.4,    # extra wait before the air reading (the arm floats
+                                    # up). 12-18 18:02: was 0.6
     'floor_z_mm': 115.9,
     'floor_clear_mm': 5.0,
     # k is also saved here and read at the next start, so after one learning run the
@@ -169,7 +174,8 @@ SETTINGS = {
     # (max 58-80 deg/s); accelerations kept: marking already peaks near their max
     # (J4 ~100 deg/s^2). Measured from cell_runs 2026-12-17 bags.
     'travel_vel': 200.0, 'travel_acc': 300.0,   # mm/s, mm/s^2 (vel was 150)
-    'probe_vel': 5.0, 'probe_acc': 50.0,     # mm/s: slower touch = less push (was 10)
+    'probe_vel': 8.0, 'probe_acc': 50.0,     # 12-18 18:05: was 5 (the touch is checked
+                                             # at rest since 16:12, so a faster descent is ok)
     'draw_vel': 40.0, 'draw_acc': 130.0,        # 12-18: was 30, 100
     'turn_vel': 80.0, 'turn_acc': 120.0,        # deg/s for turning in the air (vel was 60)
     'free_z': 240.0,                # empty hand: move at this TCP z (base), not safe_z
@@ -1158,7 +1164,8 @@ class Marking:
             self._stop(self.dr.DR_QSTOP)
         step = s['surface_step_mm']
         on, extra, aim = None, 0, None
-        for i in range(int(abs(self._now()[2] - z_to) / step) + 2 + s['surface_draw_steps']):
+        first = s.get('surface_draw_mm', 0.0) or step
+        for i in range(int(abs(self._now()[2] - z_to) / step) + 3 + s['surface_draw_steps']):
             time.sleep(s['surface_rest_s'])
             push = self._rest_fz() - air
             z = self._now()[2]
@@ -1174,17 +1181,20 @@ class Marking:
                 on = min(z, self._touch_z if self._touch_z is not None else z)
                 aim = on
             if on is not None:
-                if push >= s['surface_draw_n'] or extra >= s['surface_draw_steps'] \
-                        or aim - step < z_to:
+                nxt = on - first - extra * step          # the first move goes `first` down
+                if push >= s['surface_draw_n'] or extra > s['surface_draw_steps'] \
+                        or nxt < z_to:
                     self._stop_z = min(aim, z)
                     self.log(f'그리는 높이: 힘 {push:+.1f} N, z {self._stop_z:.1f} '
-                             f'(닿은 z {on:.1f}에서 {extra}번 {step:g} mm 더 내림)')
+                             f'(닿은 z {on:.1f}에서 {on - self._stop_z:.1f} mm 더 내림)')
                     return True
                 extra += 1
-                aim = on - extra * step
+                aim = nxt
                 self._call(self.dr.amovel(self._posx(x, y, aim), vel=s['probe_vel'],
                                           acc=s['probe_acc']), 'amovel')
+                keep = self._touch_z
                 self._wait()
+                self._touch_z = keep        # _wait reads a 'touch' in the press: keep the first
                 continue
             if i == 0 and touched:
                 self.log(f'펜 공중 멈춤: 멈춘 뒤 힘 {push:+.1f} N (공중) → {step:g} mm씩 내림')

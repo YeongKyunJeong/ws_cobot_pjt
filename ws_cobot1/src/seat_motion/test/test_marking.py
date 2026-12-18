@@ -748,7 +748,7 @@ def test_a_light_touch_steps_down_until_the_pen_draws():
     m = make(robot)
     assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, False)
     assert m._touch_z == pytest.approx(top - 0.2)       # the touch stays where it was
-    assert m._stop_z == pytest.approx(top - 0.7)        # one more step: 3.5 N >= 1.8
+    assert m._stop_z == pytest.approx(top - 0.2 - m.s['surface_draw_mm'])   # one move down
 
 
 def test_a_soft_sheet_stops_after_the_extra_steps():
@@ -756,7 +756,8 @@ def test_a_soft_sheet_stops_after_the_extra_steps():
     robot = _on_sheet_robot(top - 0.2)
     m = make(robot, surface_draw_n=99.0)
     assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, False)
-    assert m._stop_z == pytest.approx(top - 0.2 - 0.5 * m.s['surface_draw_steps'])
+    assert m._stop_z == pytest.approx(top - 0.2 - m.s['surface_draw_mm']
+                                      - 0.5 * m.s['surface_draw_steps'])
 
 
 def test_extra_steps_never_draw_above_the_touch():
@@ -773,4 +774,4 @@ def test_extra_steps_never_draw_above_the_touch():
     m._now = rising
     m._touch_z = None
     assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, False)
-    assert m._stop_z <= m._touch_z - 0.5 * m.s['surface_draw_steps'] + 1e-6
+    assert m._stop_z <= m._touch_z - m.s['surface_draw_mm'] + 1e-6
