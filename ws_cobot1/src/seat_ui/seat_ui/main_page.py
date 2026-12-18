@@ -28,7 +28,8 @@ from .constants import (
     LOG_LINES, MANUAL, MANUAL_BIG_DEG, MANUAL_SPEEDS, MANUAL_STEP_DEG, MUTED, P_DONE, P_FAIL,
     P_MISS, P_NOW,
     P_NOW_LINE, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, PRESS27, READY, RED,
-    RED_SOFT, REWORK, RUNNING, SHEET_MM, STATE_COLOR_BAR, STATE_TEXT, STEP_TEXT, step_text,
+    RED_SOFT, REWORK, RUNNING, SHEET_MM, SHOWN_STEPS, STATE_COLOR_BAR, STATE_TEXT, step_no,
+    STEP_TEXT, step_text,
     STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG, TARGET_NORMAL, TEXT, THICKNESS,
     to_robot, to_sheet, TORQUE_REF, VIOLET, WARN,
 )
@@ -704,16 +705,16 @@ class MainPage(QWidget):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
         self.time_rows = []
-        for k in range(1, 12):
-            number = label(str(k), 14, MUTED)
+        for row, k in enumerate(SHOWN_STEPS, start=1):
+            number = label(str(step_no(k)), 14, MUTED)
             name = label(STEP_TEXT[k], 15, TEXT)
             bar = StepBar()
             value = label('', 15, TEXT)
             value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             value.setMinimumWidth(56)
             for col, w in enumerate((number, name, bar, value)):
-                grid.addWidget(w, k - 1, col)
-            self.time_rows.append((name, bar, value))
+                grid.addWidget(w, row - 1, col)
+            self.time_rows.append((k, name, bar, value))
         grid.setColumnStretch(2, 1)
         lay.addLayout(grid)
         line = QFrame()
@@ -1487,7 +1488,8 @@ class MainPage(QWidget):
                      f"{STATE_TEXT[prev['state']]} → {STATE_TEXT[new]}")
         step_changed = s['step'] and (s['step'] != prev['step'] or s['item_id'] != prev['item_id'])
         if step_changed:
-            self.log(INFO, '단계', f"{s['step']}. {step_text(s['step_name'])} · 시트 #{s['item_id']}")
+            self.log(INFO, '단계', f"{step_no(s['step'])}. {step_text(s['step_name'])} · "
+                     f"시트 #{s['item_id']}")
             if s['step'] == 1:
                 self.log(INFO, '투입·배출', f"투입 시작 · {s['slot']}번 칸 · 시트 #{s['item_id']}")
             elif s['step'] == 10:
@@ -1926,7 +1928,7 @@ class MainPage(QWidget):
     def _refresh_strip(self):
         s = self.cell
         if s['item_id']:
-            step = f"{s['step']}. {step_text(s['step_name'])}" if s['step'] else '대기'
+            step = f"{step_no(s['step'])}. {step_text(s['step_name'])}" if s['step'] else '대기'
             slot = f" · {s['slot']}번 칸" if s['slot'] else ''
             self.item_text.setText(f"시트 #{s['item_id']}{slot} · {step}   ")
         else:
@@ -2378,7 +2380,7 @@ class MainPage(QWidget):
             live_val = times.pop(live_step, 0.0) + self._live_elapsed()   # 앞서 작동한 시간 + 지금
         vmax = max(max(times.values(), default=0.0), (live_val or 0.0) * 1.25, 1.0)
         longest = max(times, key=times.get) if rec and rec['done'] and times else None
-        for k, (name, bar, value) in enumerate(self.time_rows, start=1):
+        for k, name, bar, value in self.time_rows:
             name_color, value_color = TEXT, TEXT
             if k in times:
                 v = times[k]

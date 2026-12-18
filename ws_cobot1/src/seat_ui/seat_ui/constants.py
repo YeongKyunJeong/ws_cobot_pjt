@@ -35,8 +35,17 @@ STEP_NAMES = ['', '집어서 눕혀 운반', '부드럽게 놓기', '밀어 정�
 
 
 def step_text(name):
-    """task_manager의 단계 이름 → 화면 글. 고밀도 스캔은 4단계에서 121점을 다 누르고 5단계는 건너뜁니다."""
-    return {'CHECK9': 'CHECK9 (고밀도는 건너뜀)'}.get(name, name.replace('PRESS27', '고밀도 121점'))
+    """task_manager의 단계 이름 → 화면 글 (4단계에서 121점을 다 누르고, 5단계는 쓰지 않음)."""
+    return name.replace('PRESS27', '121점 누르기')
+
+
+# 화면에 보이는 단계: task_manager 번호 5는 쓰지 않아 빼고, 보이는 번호는 1~10으로 다시 매김
+SHOWN_STEPS = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11]
+
+
+def step_no(k):
+    """task_manager 단계 번호(1~11) → 화면 번호(1~10)."""
+    return k - 1 if k > 5 else k
 
 
 STEP_TEXT = [step_text(n) for n in STEP_NAMES]
