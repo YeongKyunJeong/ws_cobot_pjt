@@ -101,7 +101,7 @@ def generate_launch_description():
                               description='inspection stroke mm/s (grading limits set at 2.5)'),
         DeclareLaunchArgument('speed', default_value='100',
                               description='start speed % (task_manager)'),
-        DeclareLaunchArgument('scan_method', default_value='press27',
+        DeclareLaunchArgument('scan_method', default_value='dense',
                               description='press27 | dense (121 position-control presses)'),
         DeclareLaunchArgument('scan_dir', default_value='',
                               description='inspection scan folder (empty = seat_scan.yaml)'),
