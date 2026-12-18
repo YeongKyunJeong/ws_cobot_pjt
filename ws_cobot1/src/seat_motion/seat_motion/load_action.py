@@ -2,6 +2,7 @@
 import socket
 from time import monotonic, sleep
 
+from .grip_weight import WeightFault
 from dsr_msgs2.srv import GetRobotState
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -31,6 +32,7 @@ class LoadServer:
             handle.abort()
             result.message = '로봇 사용 중'
             return result
+        pose = f'load_{handle.request.slot}'
         started = False
         try:
             if n.uncertain:
@@ -68,6 +70,7 @@ class LoadServer:
             tcp = n.get_parameter('taught_tcp').value.strip()
             offset = n.offsets[handle.request.slot-1]
             steps, = n.checked_path(tcp, offsets=(offset,))
+            baseline = n.weight.prepare(pose)
             n.verify_home()
             if n.call_driver(n.state, GetRobotState.Request()).robot_state != 1:
                 raise RuntimeError('로봇 대기 상태 확인 필요')
@@ -79,7 +82,10 @@ class LoadServer:
                     raise RuntimeError('투입 전 빈 그리퍼 96mm 개방 필요')
                 n.unload.running(handle)
                 started = True
-                n.execute_cycle(grip, steps, tcp, scale=scale, progress=progress)
+                n.execute_cycle(
+                    grip, steps, tcp, scale=scale, progress=progress,
+                    after_lift=lambda: n.weight.check(
+                        pose, baseline, lambda: n.unload.running(handle)))
             n.unload.running(handle)
             report('home')
             n.move_home()
@@ -91,6 +97,8 @@ class LoadServer:
             result.code = Load.Result.OK
             result.message = '정렬 및 홈 복귀 완료'
         except Exception as exc:
+            if isinstance(exc, WeightFault):
+                n.weight.trip(handle.request.item_id, pose, exc)
             if started:
                 n.uncertain = True
             result.message = str(exc)

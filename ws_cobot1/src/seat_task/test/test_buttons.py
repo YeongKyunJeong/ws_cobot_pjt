@@ -95,3 +95,20 @@ def test_reset_rechecks_after_wait():
         cell._homing = True
     cell.during_wait = other_reset
     assert not press(TaskManager._on_reset, cell).success
+
+
+def test_weight_fault_uses_button_stop_and_interrupts_retry():
+    from unittest.mock import MagicMock
+    import pytest
+    from seat_interfaces.msg import Alarm
+    from seat_task.task_manager import Interrupted
+    cell = MagicMock(spec=TaskManager)
+    cell._lock = threading.RLock()
+    cell._estop.side_effect = lambda message: TaskManager._estop(cell, message)
+    msg = Alarm(message='인양 하중 오류 [unload] 119 g')
+    TaskManager._weight_fault(cell, msg)
+    cell._set_state.assert_called_once_with(CellState.ESTOP)
+    cell._cancel_goals.assert_called_once()
+    cell._alarm.assert_called_once_with('EX-13', Alarm.ERROR, msg.message)
+    with pytest.raises(Interrupted):
+        TaskManager._check(cell)

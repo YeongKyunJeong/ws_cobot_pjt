@@ -15,6 +15,8 @@ class MotionServer(VR19):
         if self.real:
             from .load_action import LoadServer
             from .unload.server import UnloadServer
+            from .grip_weight import GripWeight
+            self.weight = GripWeight(self)
             self.unload = UnloadServer(self)
             self.load = LoadServer(self)
             self.get_logger().info('UI 통합 모드 /motion/load, /motion/unload 대기 중')

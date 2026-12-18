@@ -140,6 +140,8 @@ class TaskManager(Node):
         # Same message as soon as inspect is judged (before mark / unload), for the screen.
         self.pub_judged = self.create_publisher(InspectionResult, '/inspection/judged', reliable)
 
+        self.create_subscription(Alarm, '/motion/weight_fault', self._weight_fault,
+                                 reliable, callback_group=cb)
         self.ac_load = ActionClient(self, Load, '/motion/load', callback_group=cb)
         self.ac_mark = ActionClient(self, MarkAction, '/motion/mark', callback_group=cb)
         self.ac_unload = ActionClient(self, Unload, '/motion/unload', callback_group=cb)
@@ -233,12 +235,18 @@ class TaskManager(Node):
         return self._answer(res, True, '홈 이동 후 READY')
 
     def _on_estop(self, req, res):
+        self._estop('비상정지: 시트는 투입대 그 칸, 펜 · 압자는 거치대에 두고 리셋')
+        return self._answer(res, True, 'ESTOP')
+
+    def _weight_fault(self, alarm):
+        self._estop(alarm.message)
+
+    def _estop(self, message):
         with self._lock:
             self._interrupt = 'estop'
             self._set_state(CellState.ESTOP)
             self._cancel_goals()
-        self._alarm('EX-13', Alarm.ERROR, '비상정지: 시트는 투입대 그 칸, 펜 · 압자는 거치대에 두고 리셋')
-        return self._answer(res, True, 'ESTOP')
+        self._alarm('EX-13', Alarm.ERROR, message)
 
     def _on_set_speed(self, req, res):
         with self._lock:
@@ -372,8 +380,7 @@ class TaskManager(Node):
         finally:
             if gh in self._goals:
                 self._goals.remove(gh)
-        if res.status == GoalStatus.STATUS_CANCELED and self._interrupt:
-            raise Interrupted(self._interrupt)
+        self._check()  # A simultaneous abort must not trigger a retry after ESTOP.
         if res.status != GoalStatus.STATUS_SUCCEEDED:
             raise StepFailed(f'{name}: status {res.status}')
         return res.result

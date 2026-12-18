@@ -23,3 +23,9 @@ def test_error_by_alarm():
     assert '다시 실행' in guide(ERROR, 0, 1, 'load: motion_server 응답 없음')[1]
     assert '리셋' in guide(ERROR, 0, 1, '')[1]
     assert '펜꽂이' in guide(ESTOP, 8, 1)[1]
+
+
+def test_weight_alarm():
+    from seat_ui.guide import guide, ESTOP
+    title, detail = guide(ESTOP, 10, 1, '인양 하중 오류 [unload] 119 g')
+    assert '비상정지' in title and '119 g' in detail and '지지' in detail

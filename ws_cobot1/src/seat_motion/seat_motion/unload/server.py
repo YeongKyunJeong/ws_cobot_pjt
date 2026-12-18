@@ -3,6 +3,7 @@ import math
 import socket
 from time import monotonic
 
+from ..grip_weight import WeightFault
 from dsr_msgs2.srv import (GetCurrentPosj, GetRobotState, GetSolutionSpace, Ikin,
                            MoveJoint, MoveJointx, MoveLine)
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -161,6 +162,7 @@ class UnloadServer:
         if not n.busy.acquire(False):
             handle.abort()
             return result
+        pose = 'unload'
         started = False
         try:
             if n.uncertain or handle.request.grade not in SLOT_OF_GRADE:
@@ -172,9 +174,13 @@ class UnloadServer:
             scale = self.running(handle)
             start = monotonic()
             solutions = validate(n, slot)
+            baseline = n.weight.prepare(pose)
             n.verify_home()
             stage = None
-            for step in pass_plan(slot):
+            steps = pass_plan(slot)
+            if sum(step.reference == 'lift' for step in steps) != 1:
+                raise WeightFault('배출 인양 단계 누락')
+            for step in steps:
                 if n.call_driver(n.state, GetRobotState.Request()).robot_state != 1:
                     raise RuntimeError('로봇 대기 상태 확인 필요')
                 self.running(handle)
@@ -184,6 +190,8 @@ class UnloadServer:
                     handle.publish_feedback(Unload.Feedback(stage=stage))
                 started = True
                 self.perform(step, solutions, scale)
+                if step.reference == 'lift':
+                    n.weight.check(pose, baseline, lambda: self.running(handle))
             self.running(handle)
             n.get_logger().info(
                 f'Unload 완료 slot={slot} UI={scale:.0%} 소요={monotonic()-start:.2f}초')
@@ -191,6 +199,8 @@ class UnloadServer:
             result.ok = True
             result.sort_slot = slot
         except Exception as exc:
+            if isinstance(exc, WeightFault):
+                n.weight.trip(handle.request.item_id, pose, exc)
             if started:
                 n.uncertain = True
             n.get_logger().error(f'정상 배출 중단: {exc}')

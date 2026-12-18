@@ -154,3 +154,17 @@ def test_short_push_keeps_the_slow_cushion_contact():
     from seat_motion.unload.server import unload_limits
     step = pass_plan()[3]
     assert unload_limits(step, 1.0, True) == (26., 20.)
+
+
+@pytest.mark.parametrize('grade', [1, 2, 3])
+def test_no_transfer_after_weight_fault(server, grade):
+    from seat_motion.grip_weight import WeightFault
+    server.node.weight.check.side_effect = WeightFault('119 g')
+    server.perform = MagicMock()
+    handle = MagicMock(request=Unload.Goal(item_id=1, grade=grade), is_cancel_requested=False)
+    with patch('seat_motion.unload.server.validate'):
+        assert not server.execute(handle).ok
+    assert server.perform.call_args.args[0].reference == 'lift'
+    server.node.weight.trip.assert_called_once()
+    assert server.node.uncertain
+    handle.abort.assert_called_once()

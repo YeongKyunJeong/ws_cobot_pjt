@@ -41,6 +41,7 @@ GUIDE_X_MM = -25.0
 GUIDE_Y_MM = -20.0
 GUIDE_CLEARANCE_MM = 90.0
 GUIDE_HIGH = '가이드 안쪽 상공'
+LIFT_STEP = '수직 인양 (+Z 70 mm)'
 TILT_PREFIX = 'BASE -Y 바닥각'
 LIFT_OUT = '정렬 전 관절 상승'
 UNWIND = '정렬 전 손목 회전'
@@ -262,7 +263,7 @@ def plan(carry_z=CARRY_Z, *, offset_mm=0.0, open_at_end=True):
         ('픽 상공', high, 12.0),
         ('쿠션 접근', pick, 15),
         ('파지', CLOSE, 0),
-        ('수직 인양 (+Z 70 mm)', lifted, 20),
+        (LIFT_STEP, lifted, 20),
         *tilt,
         (SHIFT_STEP, shifted, 3.0),
         (CARRY, above('place', carry_z + EXTRA_HEIGHT), 40),
@@ -590,7 +591,10 @@ class MotionServer(Node):
             self.busy.release()
         return response
 
-    def execute_cycle(self, gripper, steps, taught_tcp, *, scale=1., progress=None):
+    def execute_cycle(self, gripper, steps, taught_tcp, *, scale=1., progress=None,
+                      after_lift=None):
+        if self.real and (after_lift is None or sum(s[0] == LIFT_STEP for s in steps) != 1):
+            raise RuntimeError('인양 하중 검사 단계 누락')
         if self.real:
             self.verify_task_tcp(taught_tcp)
 
@@ -658,6 +662,8 @@ class MotionServer(Node):
                 self.call_driver(self.line, MoveLine.Request(
                     pos=list(target), ref=0, vel=[velocity, turn], acc=[acceleration, turn_acc]))
             self.verify_pose(label, target)
+            if label == LIFT_STEP and after_lift:
+                after_lift()
             if label in (*JOINT_STEPS, CARRY):
                 actual = self.call_driver(self.joints, GetCurrentPosj.Request()).pos
                 expected = self.transitions[label][1]

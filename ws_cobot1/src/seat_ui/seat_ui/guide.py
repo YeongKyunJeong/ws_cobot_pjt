@@ -65,6 +65,9 @@ def guide(state, step, slot, alarm=''):
     if state == ERROR:
         return '오류 · 이렇게 하세요', _error(alarm or '', slot)
     if state == ESTOP:
+        if '인양 하중 오류' in (alarm or ''):
+            return ('비상정지 · 인양 하중 확인',
+                    alarm + '\n낙하 위험을 확인하고 쿠션을 지지하세요. 원인 해결 후 리셋하세요.')
         return ('비상정지 · 이렇게 하세요',
                 '원인을 없애고, 시트는 투입대 그 칸(또는 등급 칸) · 펜은 펜꽂이에 둔 뒤 리셋하세요.\n'
                 '로봇이 시트를 쥐고 있으면 ' + OPEN_RG2.replace('빼고', '빼세요.'))

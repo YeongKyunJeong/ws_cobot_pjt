@@ -41,3 +41,23 @@ def test_one_cushion_per_goal(server, slot, offset):
 @pytest.mark.parametrize('slot', [0, 3, 4, 5])
 def test_unknown_slot_never_reuses_a_pose(server, slot):
     assert server.goal(Load.Goal(slot=slot)) == GoalResponse.REJECT
+
+
+@pytest.mark.parametrize('slot', [1, 2])
+def test_light_load_stops(server, slot):
+    from seat_motion.grip_weight import WeightFault
+    n = server.node
+    goal = Load.Goal(item_id=12, slot=slot)
+    handle = MagicMock(request=goal, is_cancel_requested=False)
+    n.unload.cell = (0., goal)
+    n.weight.check.side_effect = WeightFault('119 g')
+    n.execute_cycle.side_effect = lambda *a, **kw: kw['after_lift']()
+    with patch('seat_motion.load_action.socket.create_connection'), \
+            patch('seat_motion.load_action.RG2') as rg:
+        rg.return_value.status.return_value = (0, 96.)
+        result = server.execute(handle)
+    assert result.code == Load.Result.FAIL and '119 g' in result.message
+    assert n.weight.trip.call_args.args[:2] == (12, f'load_{slot}')
+    assert n.uncertain and server.goal(goal) == GoalResponse.REJECT
+    n.move_home.assert_not_called()
+    handle.abort.assert_called_once()
