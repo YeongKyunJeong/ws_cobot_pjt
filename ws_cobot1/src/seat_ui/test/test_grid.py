@@ -215,6 +215,33 @@ def test_parse_voids_reads_the_curve_only_note():
     assert v[1]['curve'] == 18.9 and math.isnan(v[1]['z'])
 
 
+def test_strongest_pair_is_read_and_shown_not_left_in_the_remarks(qt):
+    """dense.grade 글 끝의 '최대 곡선 ...' (가장 무른 짝): 비고에 남기지 않고 판정 결과 · 판정 방법 창에 풀어 씀."""
+    from seat_ui.constants import PASS
+    from seat_ui.grid import note_rest, parse_top, parse_voids, top_text, void_strength
+    from seat_ui.judge_help import sheet_html
+    from seat_ui.widgets import ResultView
+    note = '기공 없음 (고밀도 121점), 최대 곡선 14.3%/18 점 [55, 56] (약한 점 11.2%/10)'
+    top = parse_top({'note': note})
+    assert top == {'mean': 14.3, 'mean_line': 18.0, 'weak': 11.2, 'weak_line': 10.0,
+                   'numbers': [55, 56]}
+    assert top_text(top) == '가장 무른 짝 55 · 56번 평균 14.3 % (기공 18 %), 약한 쪽 11.2 % (10 %)'
+    assert note_rest(note) == '' and note_rest('유효 점 90/121') == '유효 점 90/121'
+    r = {'grade': PASS, 'defect_type': 0, 'marks': [], 'note': note, 'item_id': 1}
+    rec = {'result': r, 'points': {}}
+    assert '가장 무른 짝 55 · 56번' in sheet_html(rec)
+    view = ResultView()
+    view.set_result(rec)
+    assert '가장 무른 짝 55 · 56번' in view.values['기공'].text()
+    assert view.values['비고'].text() == '-'
+    voids = parse_voids({'note': '작은 기공 (503, -2) 점 [52, 53] 곡선 18.9%, ' + note[13:]})
+    assert void_strength(voids[0]) == '곡선 18.9 % (가장 무른 짝 평균)'
+    r.update(note='작은 기공 (503, -2) 점 [52, 53] 곡선 18.9%', grade=1)
+    view.set_result(rec)
+    assert 'nan' not in view.values['기공'].text() and '곡선 18.9 %' in view.values['기공'].text()
+    assert void_strength(parse_voids({'note': '작은 기공 (1, 2) 점 [3] z 3.1'})[0]) == 'z 3.1'
+
+
 def test_pair_chart_needs_both_points_soft(qt):
     from seat_ui.press_chart import PairChart
     colors = {k: '#888888' for k in ('panel', 'text', 'muted', 'cur', 'ref', 'void', 'ok')}

@@ -8,6 +8,7 @@ seat_interfaces와 같은 상수, 화면 문구, 색, 고밀도 121점 격자, �
 """
 
 import math
+import re
 
 
 READY, RUNNING, PAUSED, ERROR, ESTOP = range(5)
@@ -151,6 +152,20 @@ def is_edge(cell):
     return r in (0, DENSE_N - 1) or c in (0, DENSE_N - 1)
 
 
+# 측정 중 시트 다시 밀어 맞추기 (seat_inspection dense.RESEAT_AFTER, 12-18 16:20): 스폰지가 누르는 동안 −x로
+# 밀려서, 3 · 5 · 7행의 −x 끝 점(44 · 66 · 88번)을 누른 뒤 투입 정렬처럼 +x, 이어서 +y로 밀고 이어 눌러요.
+# 그동안 CellState.detail은 '고밀도 44/121'이고, 다음 점을 누르기 시작하면 '고밀도 45/121 누르는 중'.
+RESEAT_AFTER_POINTS = (44, 66, 88)
+_DETAIL_DONE = re.compile(r'고밀도 (\d+)/(\d+)')
+
+
+def reseat_after(detail):
+    """CellState.detail로 본 다시 밀어 맞추는 중인 앞 점 번호 (44 · 66 · 88), 아니면 0."""
+    m = _DETAIL_DONE.fullmatch((detail or '').strip())
+    n = int(m.group(1)) if m and int(m.group(2)) == len(DENSE_GRID) else 0
+    return n if n in RESEAT_AFTER_POINTS else 0
+
+
 # ---------------------------------------------------------------- 로봇 상태 창
 JOINTS = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6']
 JOINT_NAMES = ['joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6']
@@ -160,8 +175,6 @@ JOINT_STALE_S = 2.0     # 이 시간(초) 동안 joint_states가 안 오면 "마
 # RG2 손가락 관절각(rad) → 폭(mm). seat_motion/gripper.py의 joint_to_width_mm과 같은 식.
 RG2_L1, RG2_L3 = 0.108505, 0.055
 RG2_THETA1, RG2_THETA3, RG2_DY = 1.41371, 0.76794, -0.0144
-
-
 # 12-18: the joint formula reads 11.0 mm fully closed (command 0) and 110.2 mm
 # at the 96 mm open command (12-18 12:21 run bag). Map those two to 0 and 96 so the
 # shown width is the commanded width.
@@ -182,7 +195,12 @@ def grip_width_mm(q):
 
 def grip_joint(width_mm):
     """그리퍼 폭(mm, 닫힘 0) → 손가락 관절각(rad). 데모 백엔드용 역변환."""
-    raw = GRIP_RAW_CLOSED + width_mm * (GRIP_RAW_OPEN - GRIP_RAW_CLOSED) / GRIP_CMD_OPEN
+    return grip_raw_joint(
+        GRIP_RAW_CLOSED + width_mm * (GRIP_RAW_OPEN - GRIP_RAW_CLOSED) / GRIP_CMD_OPEN)
+
+
+def grip_raw_joint(raw):
+    """관절식 폭(mm, 팁 오프셋 포함) → 손가락 관절각(rad). 3D 모델 맞춤용."""
     c = (raw / 2000.0 - RG2_DY - RG2_L1 * math.cos(RG2_THETA1)) / RG2_L3
     return math.acos(max(-1.0, min(1.0, c))) - RG2_THETA3
 

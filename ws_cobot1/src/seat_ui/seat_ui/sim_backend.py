@@ -11,10 +11,14 @@ ros_backend.RosBackend와 같은 시그널 · 메서드입니다. dict의 키는
                                               판정 뒤 27점을 PRESS27로 (가까운 점 값, 힘 · 깊이 0)
     judged(dict)       /inspection/judged     InspectionResult. 측정이 끝나는 순간 1회,
                                               step_times 모두 -1. note는 dense.grade와 같은 글
-                                              ("작은 기공 (x, y) 점 [..] z 3.1"), 실패면 MANUAL
+                                              ("작은 기공 (x, y) 점 [..] 곡선 21.9%, 최대 곡선 ..."),
+                                              실패면 MANUAL
     result(dict)       /inspection/result     InspectionResult. 11단계 끝(배출 후) 1회. 최종 기록
     alarm(dict|None)   /cell/alarm            Alarm (None = 리셋으로 지움)
-    joints(dict)       /dsr01/joint_states    JointState (position rad, velocity, effort N·m)
+    joints(dict)       /dsr01/joint_states    JointState (position rad, velocity, effort N·m).
+                                              4 · 7~9단계는 실제 셀 자리를 역기구학으로 따라감
+                                              (sim_arm: 점 위에서 누르기 · 44 · 66 · 88번 점 뒤
+                                              시트 다시 밀어 맞추기 · 펜꽂이 · 마킹 획)
     gripper(dict)      /onrobot_joint_states  JointState (손가락 관절 rad, 움직이는 동안 effort ≠ 0)
     motion(dict)       (두산 서비스 흉내)      손끝 속도 mm/s (10 Hz)
     probe(dict)        /rt_topic/seat_probe   4단계에서 점마다 내려가 누르고 올라오는 RT 프레임
@@ -27,8 +31,9 @@ ros_backend.RosBackend와 같은 시그널 · 메서드입니다. dict의 키는
                                                                 move_stop, /onrobot/sendCommand).
                                                                 작동 중이 아닐 때 그 목표로 움직임
 
-서비스 메서드는 모두 (success, message)를 돌려줍니다. 판정은 dense.judge처럼 z(+ = 무름)로 하되,
-z는 심어 둔 기공에서 바로 만듭니다 (데모라 곡선이 없음).
+서비스 메서드는 모두 (success, message)를 돌려줍니다. 판정은 dense.judge처럼 점마다 곡선 %(+ = 무름)의
+짝 규칙으로 하되, 곡선 %는 심어 둔 기공에서 바로 만들고 RT 프레임의 힘 곡선도 그 %만큼 덜 오르게 만듭니다
+(HMI 점 상세 그래프가 RT 곡선으로 세는 %와 거의 같음).
 """
 from functools import partial
 import math
@@ -37,25 +42,33 @@ import time
 
 from PyQt5.QtCore import pyqtSignal, QObject, QTimer
 
+from . import sim_arm
 from .constants import (
     CHECK9, DENSE_GRID, ERR, ERROR, ESTOP, FAIL, grip_joint, GRIP_MAX_MM, HOME_JOINTS_DEG,
     HOME_TOL_DEG, INFO, is_edge, JOINT_LIMITS_DEG, JOINT_NAMES, MANUAL, MARK_TRI, MARK_X, PASS,
-    PAUSED, PRESS27, READY, REWORK, RUNNING, STEP_NAMES, to_robot, TORQUE_REF, WARN,
+    PAUSED, PRESS27, READY, RESEAT_AFTER_POINTS, REWORK, RUNNING, STEP_NAMES, to_robot,
+    TORQUE_REF, WARN,
 )
 from .live import LiveFeed
 
 NAN = float('nan')
 HOME = [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]
-# 단계별 목표 자세 (도, 데모용 값). 4~6단계는 누르는 점 위치에 따라 J1, J2를 조금 바꿉니다.
+# 단계별 목표 자세 (도, 데모용 값). sim_arm이 있으면 4단계는 누르는 점 위에서 누르기,
+# 7~9단계는 마킹 경로를 따라갑니다 (아래 POSE는 그 대신값).
 POSE = {1: [-60, 20, 70, 0, 90, 0], 2: [0, 30, 60, 0, 90, 0], 3: [10, 25, 80, 0, 80, 0],
-        4: [15, 35, 75, 0, 70, 0], 7: [60, 15, 95, 0, 70, 30], 10: [-30, 25, 75, 0, 80, -20]}
-POSE[5] = POSE[6] = POSE[4]
+        4: [15, 35, 75, 0, 70, 0], 6: HOME, 7: [60, 15, 95, 0, 70, 30],
+        10: [-30, 25, 75, 0, 80, -20]}
+POSE[5] = POSE[4]
 POSE[8] = POSE[9] = POSE[7]
 POSE[11] = POSE[10]
-GRIP = {1: 45.0, 2: 85.0, 3: 85.0, 4: 20.0, 5: 20.0, 6: 20.0, 7: 12.0, 8: 12.0, 9: 85.0,
-        10: 60.0, 11: 85.0}   # RG2 폭 (mm, 데모용 값)
+PRESS_TOP, PRESS_DOWN = 12.0, 30.0     # 4단계: 접촉 높이 위 12 mm에서 30 mm (접촉 뒤 18 mm) 내려감
+PRESS_PHASE = (0.15, 0.5, 0.6, 0.85)   # 한 점의 몇 할까지: 옆으로 옮김 · 내려감 · 바닥 · 올라옴
+# RG2 명령 폭 (mm, 데모용). 측정(4~6)은 실제처럼 다 닫고 누름 (seat_scan.yaml gripper_scan_width_mm 0).
+# 펜을 쥐면 sim_arm.PEN_GRIP
+GRIP = {1: 45.0, 2: 85.0, 3: 85.0, 4: 0.0, 5: 0.0, 6: 0.0,
+        7: sim_arm.PEN_GRIP, 8: sim_arm.PEN_GRIP, 9: 85.0, 10: 60.0, 11: 85.0}
 GRIP_SPEED = 80.0             # mm/s (데모 그리퍼 움직임)
-MEASURE_STEPS = (4, 5, 6)
+MEASURE_STEPS = (4, 5)
 PHASES = ((1, 3), (4, 6), (7, 9), (10, 11))   # Action 단위: load · inspect · mark · unload
 HOMING_S = 1.5                # 리셋 뒤 홈까지 가는 시간 (데모)
 MARK_SIZE = 30.0              # dense.py의 MARK_SIZE_MM
@@ -64,11 +77,14 @@ RT_DT = 0.01                  # RT 프레임 간격 (데모 시간 초, 실제 �
 SURFACE_Z = 60.0              # 시트 윗면 접촉 높이 (로봇 base Z mm, 데모 값)
 HOVER_MM, TOUCH_MM = 12.0, 3.5   # dense.CLEAR, 1.5 N 접촉보다 위에서 스폰지에 닿는 높이
 FZ_OFFSET = 2.0               # 쉬고 있을 때 두산 Fz가 어긋난 값 (N, 영점으로 지움)
-Z_NEAR, Z_CORE = 2.0, 2.8     # dense.py와 같게
-# 시나리오별 심어 둔 기공: (시트 x, y, 반지름 mm, 가운데 z). 작은 기공 1곳 = 재작업, 큰 기공 = 불합격
+PAIR_PCT, PAIR_MIN_PCT = 18.0, 10.0   # dense.py: 붙은 두 점의 곡선 % 평균 · 짝의 약한 쪽
+PCT_NOISE = 3.0               # 기공 없는 곳의 곡선 % 흩어짐 (데모 값)
+# 시나리오별 심어 둔 기공: (시트 x, y, 반지름 mm, 가운데 곡선 %). 작은 기공 1곳 = 재작업, 큰 기공 = 불합격
 VOIDS = {'normal': [], 'manual': [],
-         'void': [(110.0, 174.0, 34.0, 4.0)],                 # 2점 (z 3.1 · 2.1) → 작은 기공
-         'wide': [(174.0, 126.0, 50.0, 4.5)]}                 # 가운데 + 둘레 4점 → 큰 기공
+         'void': [(114.0, 174.0, 28.0, 38.0)],                # 두 점 사이 (둘 다 약 22 %) → 작은 기공
+         'wide': [(174.0, 126.0, 50.0, 40.0)]}                # 가운데 40 % + 둘레 8점 → 큰 기공
+RESEAT_TIME = 0.4             # 다시 밀어 맞추기를 실제 빠르기의 이 배 시간에 (누르기 0.6초 / 실제 약 1.5초)
+RESEAT_S = 5.0                # sim_arm 경로를 못 만들 때 다시 밀어 맞추기 시간 (데모 초)
 
 
 def press27_xy():
@@ -80,36 +96,47 @@ def press27_xy():
     return out
 
 
-def judge(z):
+def judge(pct):
     """
-    dense.judge의 기공 묶기와 등급 (z = {(행, 열): z}, + = 무름) → (등급, 기공 목록).
+    dense.judge의 곡선 짝 규칙과 등급 (pct = {(행, 열): 곡선 %}, + = 무름) → (등급, 기공 목록, 가장 무른 짝).
 
-    z ≥ Z_NEAR인 점을 8방향으로 묶고, 최고 z ≥ Z_CORE면 기공 (모서리 한 점만은 뺌). 3줄 또는
-    3열 이상에 걸치면 큰 기공 (dense.LARGE_SPAN). 큰 기공이 있으면 불합격, 작은 기공만 = 재작업.
+    붙은 두 점(대각선 포함)의 평균이 PAIR_PCT 이상이고 약한 쪽도 PAIR_MIN_PCT 이상이면 기공 짝. 닿은 짝은 한
+    기공으로 묶고, 3줄 또는 3열 이상에 걸치면 큰 기공 (dense.LARGE_SPAN). 큰 기공이 있으면 불합격,
+    작은 기공만 = 재작업. 가장 무른 짝 = 판정 글의 '최대 곡선' (둘 다 PAIR_MIN_PCT 이상인 짝 중, 없으면 모든 짝 중).
     """
-    near = {c for c, v in z.items() if v >= Z_NEAR}
+    pairs = []
+    for (r, c), v in pct.items():
+        for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):
+            w = pct.get((r + dr, c + dc))
+            if w is not None:
+                a, lo = (v + w) / 2.0, min(v, w)
+                pairs.append({'keys': ((r, c), (r + dr, c + dc)), 'a': a, 'min': lo,
+                              'hit': a >= PAIR_PCT and lo >= PAIR_MIN_PCT})
+    hit = [p for p in pairs if p['hit']]
     seen, voids = set(), []
-    for start in sorted(near, key=lambda c: -z[c]):
-        if start in seen:
+    for p in sorted(hit, key=lambda p: -p['a']):
+        if p['keys'][0] in seen:
             continue
-        group, todo = [], [start]
+        group, todo = set(), set(p['keys'])
         while todo:
             c = todo.pop()
-            if c in seen:
+            if c in group:
                 continue
-            seen.add(c)
-            group.append(c)
-            todo += [(c[0] + a, c[1] + b) for a in (-1, 0, 1) for b in (-1, 0, 1)
-                     if (c[0] + a, c[1] + b) in near]
-        zs = sorted((z[c] for c in group), reverse=True)
-        corner = all(c[0] in (0, 10) and c[1] in (0, 10) for c in group)
-        if zs[0] >= Z_CORE and not corner:
-            span = max(max(c[0] for c in group) - min(c[0] for c in group),
-                       max(c[1] for c in group) - min(c[1] for c in group)) + 1
-            voids.append({'cells': group, 'z': zs[0], 'large': span >= 3})
+            group.add(c)
+            for h in hit:
+                if c in h['keys']:
+                    todo |= set(h['keys']) - group
+        seen |= group
+        mine = [h['a'] for h in hit if set(h['keys']) <= group]
+        span = max(max(c[0] for c in group) - min(c[0] for c in group),
+                   max(c[1] for c in group) - min(c[1] for c in group)) + 1
+        voids.append({'cells': sorted(group), 'large': span >= 3, 'span': span,
+                      'curve': round(max(mine), 1)})
+    top = max((p for p in pairs if p['min'] >= PAIR_MIN_PCT), key=lambda p: p['a'], default=None) \
+        or max(pairs, key=lambda p: p['a'], default=None)
     if any(v['large'] for v in voids):
-        return FAIL, voids
-    return (REWORK if voids else PASS), voids
+        return FAIL, voids, top
+    return (REWORK if voids else PASS), voids, top
 
 
 class SimBackend(QObject):
@@ -143,8 +170,14 @@ class SimBackend(QObject):
         self.sheet, self.resume_from = None, None
         self.homing = 0.0                    # > 0: 리셋 뒤 홈으로 가는 중 (남은 초)
         self.acc = {}                        # 단계 → 지금 시트에서 작동한 시간 (InspectionResult.step_times)
-        self.cur_xy = (150.0, 150.0)
+        self.cur_xy = self.prev_xy = (150.0, 150.0)
         self.q, self.grip_mm = list(HOME), 85.0
+        self.arm, self.track, self.track_from = None, None, {}   # 역기구학 · 마킹/배출 경로
+        try:
+            self.arm = sim_arm.Arm()
+        except (OSError, ValueError) as e:      # 모델 파일이 없으면 옛 데모 자세
+            print(f'sim_arm 없이 데모 자세로: {e}')
+            self.arm = None
         self.manual_q, self.manual_vel, self.manual_grip = None, 10.0, None   # 수동 조작 목표
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -302,51 +335,155 @@ class SimBackend(QObject):
         self.item += 1
         self.slot += 1
         case = random.choices(self.CASES, weights=self.WEIGHTS)[0]
-        z, force, thick, depth = {}, {}, {}, {}
+        pct, force, thick, depth = {}, {}, {}, {}
         tilt = random.uniform(-0.004, 0.004)
         for r, c, x, y in DENSE_GRID:
-            v = random.gauss(0.0, 0.3)
+            v = random.gauss(0.0, PCT_NOISE)
             for vx, vy, radius, peak in VOIDS[case]:
                 d = math.hypot(vx - x, vy - y)
                 if d < radius:
-                    v = max(v, peak * (1.0 - d / radius))
-            z[(r, c)] = v
-            # 테두리는 원래 무름 (판정이 묶음을 나누는 이유). 무를수록 18 mm에서의 힘이 낮음
-            force[(r, c)] = (21.0 * (0.9 if is_edge((r, c)) else 1.0) * (1.0 - 0.08 * max(0.0, v))
-                             + random.gauss(0.0, 0.4))
+                    v += peak * (1.0 - d / radius)
+            pct[(r, c)] = v
+            # 테두리는 원래 무름 (판정이 묶음을 나누는 이유). 1.5 N 접촉 뒤 힘이 오르는 기울기가 곡선 %만큼 낮음
+            base = 21.0 * (0.9 if is_edge((r, c)) else 1.0)
+            force[(r, c)] = 1.5 + (base - 1.5) * (1.0 - v / 100.0)
             thick[(r, c)] = tilt * (x - 30.0) + random.gauss(0.0, 0.25)   # 첫 점 대비 (mm)
             depth[(r, c)] = 18.0 + random.uniform(0.1, 0.5)       # 접촉 뒤 18 mm + 넘친 만큼
         first = thick[DENSE_GRID[0][:2]]
-        self.sheet = {'case': case, 'z': z, 'force': force, 'depth': depth,
+        self.sheet = {'case': case, 'pct': pct, 'force': force, 'depth': depth,
                       'thick': {c: v - first for c, v in thick.items()}}
         self.acc = {}
         self.plan = self._full_plan()
 
     def _full_plan(self):
-        """execute_dense 흉내: 4단계에 121점, 6단계(홈)에 판정과 27점, 기공이면 7~9단계 기호."""
+        """
+        execute_dense 흉내: 4단계에 121점, 6단계(홈)에 판정과 27점, 기공이면 7~9단계 기호.
+
+        4단계는 시간표(scan)대로: 점마다 PRESS_S 동안 누르고(시작에 '고밀도 n/121 누르는 중', 끝에 그 점의
+        /inspection/point와 '고밀도 n/121'), 44 · 66 · 88번 점 뒤에는 시트를 다시 밀어 맞춥니다 (detail 그대로).
+        """
         case = self.sheet['case']
         plan = [{'step': 1, 'dur': 1.5, 'ev': []}, {'step': 2, 'dur': 0.8, 'ev': []},
                 {'step': 3, 'dur': 1.5, 'ev': []}]
-        n = FAIL_AT if case == 'manual' else len(DENSE_GRID)
+        manual = case == 'manual'
+        scan, end = self._scan_slots(FAIL_AT + 1 if manual else len(DENSE_GRID))
+        total = len(DENSE_GRID)
         ev = [(0.05, partial(self._set_detail, '고밀도 측정 시작'))]
-        ev += [(0.2 + (k + 1) * self.PRESS_S, partial(self._dense_point, k)) for k in range(n)]
-        end = 0.2 + n * self.PRESS_S
-        if case == 'manual':
-            ev += [(end + self.PRESS_S, partial(self._dense_point, n, False)),
-                   (end + self.PRESS_S + 0.3, self._publish_judged)]
-            plan.append({'step': 4, 'dur': end + 1.0, 'ev': ev})
+        for t0, t1, kind, k in scan:
+            if kind == 'press':
+                ok = not (manual and k == FAIL_AT)
+                ev += [(t0, partial(self._set_detail, f'고밀도 {k + 1}/{total} 누르는 중')),
+                       (t1, partial(self._dense_point, k, ok))]
+        if manual:
+            ev.append((end + 0.3, self._publish_judged))
+            plan.append({'step': 4, 'dur': end + 1.0, 'ev': ev, 'scan': scan})
             return plan + [{'step': 10, 'dur': 1.5, 'ev': []}, {'step': 11, 'dur': 1.0, 'ev': []}]
-        plan.append({'step': 4, 'dur': end + 0.2, 'ev': ev})
+        plan.append({'step': 4, 'dur': end + 0.2, 'ev': ev, 'scan': scan})
         plan.append({'step': 6, 'dur': 1.8, 'ev': [(1.2, self._publish_judged),
                                                    (1.3, self._press27_maps)]})
-        if judge(self.sheet['z'])[0] != PASS:
+        if judge(self.sheet['pct'])[0] != PASS:
             plan += [{'step': 7, 'dur': 1.0, 'ev': []}, {'step': 8, 'dur': 1.5, 'ev': []},
                      {'step': 9, 'dur': 0.8, 'ev': []}]
         return plan + [{'step': 10, 'dur': 1.5, 'ev': []}, {'step': 11, 'dur': 1.0, 'ev': []}]
 
+    def _scan_slots(self, n):
+        """
+        4단계 시간표 ([(시작, 끝, 'press' | 'reseat', k)], 끝 시각).
+
+        점 k(0부터)를 PRESS_S 동안 누르고, RESEAT_AFTER_POINTS 점 뒤에는 다시 밀어 맞춤
+        (그 길이 = sim_arm 경로 × RESEAT_TIME).
+        """
+        slots, t = [], 0.2
+        for k in range(n):
+            slots.append((t, t + self.PRESS_S, 'press', k))
+            t += self.PRESS_S
+            if k + 1 in RESEAT_AFTER_POINTS and k + 1 < len(DENSE_GRID):
+                tr = self._reseat_track(k)
+                dur = tr.end[0] * RESEAT_TIME if tr else RESEAT_S
+                slots.append((t, t + dur, 'reseat', k))
+                t += dur
+        return slots, t
+
+    _reseats = {}                   # 앞 점 k → sim_arm.Track (자리가 늘 같아 한 번만 만듦)
+
+    def _hover(self, k):
+        """점 k 위 이동 높이의 TCP (로봇 mm)."""
+        return (*to_robot(*DENSE_GRID[k][2:]), sim_arm.PRESS_CONTACT_Z + PRESS_TOP)
+
+    def _reseat_track(self, k):
+        """k번째 점을 누르고 올라온 자리에서 시작하는 다시 밀어 맞추기 경로. 못 만들면 None."""
+        if self.arm is None:
+            return None
+        if k not in SimBackend._reseats:
+            home = self.arm.tcp(HOME)                   # 누를 때 TCP 자세 = 홈 자세 그대로
+            q = self.arm.ik(self._at(home, self._hover(k)), HOME)
+            try:
+                tr = (sim_arm.reseat_track(self.arm, q, 0.0, self._hover(k)[2], home[:3, :3])
+                      if q else None)
+            except ValueError as e:
+                print(f'다시 밀어 맞추기 경로를 못 만듦 ({e})')
+                tr = None
+            SimBackend._reseats[k] = tr
+        return SimBackend._reseats[k]
+
+    def _scan_at(self, t):
+        """
+        4단계 시간 t에 하는 일: ('press', k, u = 0~1) · ('reseat', k, 경로 시간 s) · None (시작 전 · 끝난 뒤).
+
+        시간표는 지금 계획의 4단계 것 (없으면 121점을 쉬지 않고 누름).
+        """
+        entry = self.plan[self.idx] if self.plan and self.idx < len(self.plan) else {}
+        scan = entry.get('scan')
+        if scan is None:
+            k = math.floor((t - 0.2) / self.PRESS_S)
+            if not 0 <= k < len(DENSE_GRID):
+                return None
+            return 'press', k, (t - 0.2) / self.PRESS_S - k
+        for t0, t1, kind, k in scan:
+            if t0 <= t < t1:
+                if kind == 'press':
+                    return kind, k, (t - t0) / (t1 - t0)
+                return kind, k, (t - t0) / RESEAT_TIME
+        return None
+
+    @staticmethod
+    def _at(rot, xyz):
+        m = rot.copy()
+        m[:3, 3] = [v / 1000.0 for v in xyz]
+        return m
+
+    def _make_track(self, i):
+        """
+        마킹 경로 (7단계에 들어설 때): 지금 자세에서 만들고 7 · 8 · 9단계 길이를 맞춤.
+
+        track_from = 단계 → 경로 위 시작 시간. 못 만들면 옛 데모 자세 (POSE)로.
+        """
+        step = self.plan[i]['step']
+        if step != 7:                           # 8 · 9단계: 7단계에서 만든 경로를 이어 감
+            if step not in self.track_from:
+                self.track = None
+            return
+        self.track, self.track_from = None, {}
+        if self.arm is None:
+            return
+        try:
+            marks = [tuple(m) for m in self.sheet['res']['marks']]
+            tr = sim_arm.mark_track(self.arm, self.q, self.grip_mm, marks, HOME)
+        except (ValueError, KeyError) as e:
+            print(f'데모 경로를 못 만듦 ({e}): 데모 자세로')
+            return
+        start = 0.0
+        for entry in self.plan[i:]:
+            if entry['step'] in tr.cuts:
+                self.track_from[entry['step']] = start
+                entry['dur'] = max(entry['dur'], tr.cuts[entry['step']] - start)
+                start = tr.cuts[entry['step']]
+        self.track = tr
+
     def _enter(self, i):
         self.idx, self.t, self.fired = i, 0.0, 0
         self.step = self.plan[i]['step']
+        self._make_track(i)
         self.step_start = time.time()
         self.detail = STEP_NAMES[self.step]
         self._emit()
@@ -418,15 +555,14 @@ class SimBackend(QObject):
         self._emit()
 
     def _probe_frames(self, t0, t1):
-        """4단계: 점마다 내려가 누르고 올라오는 RT 프레임 [시각, Z, Fz]을 RT_DT마다 넣습니다."""
+        """4단계: 점마다 내려가 누르고 올라오는 RT 프레임 [시각, Z, Fz]을 RT_DT마다 넣습니다 (밀어 맞출 때는 뺌)."""
         n = max(1, round((t1 - t0) / RT_DT))
-        last = FAIL_AT if self.sheet['case'] == 'manual' else len(DENSE_GRID) - 1
         for i in range(1, n + 1):
             t = t0 + (t1 - t0) * i / n
-            k = math.floor((t - 0.2) / self.PRESS_S)
-            if not 0 <= k <= last:
+            now = self._scan_at(t)
+            if now is None or now[0] != 'press':
                 continue
-            u = (t - 0.2) / self.PRESS_S - k
+            _, k, u = now
             z, f = self._press_at(k, u, ok=k < FAIL_AT or self.sheet['case'] != 'manual')
             # 한 번에 몰아 넣으므로 마지막 프레임에서만 화면에 넘김 (그 밖은 now = -inf)
             self.live.frame(t, z, FZ_OFFSET + f + random.gauss(0.0, 0.08),
@@ -457,20 +593,22 @@ class SimBackend(QObject):
     def _dense_point(self, k, ok=True):
         """고밀도 k번째 점 (0부터). 접촉 뒤 18 mm를 눌러 그때의 최대 힘을 보냅니다."""
         r, c, x, y = DENSE_GRID[k]
-        self.cur_xy = (x, y)
+        self.prev_xy, self.cur_xy = self.cur_xy, (x, y)
         zone = self._zone(x, y)
-        self.live.new_point()                         # 실제 셀: /inspection/point를 받으면 다음 점
+        # 실제 셀(ros_backend)처럼 /inspection/point를 받으면 다음 점을 세고, 끝난 점의 깊이-힘 곡선을 붙임
+        trace = self.live.new_point()
         if not ok:
-            self._send(self.point, self._point_msg(CHECK9, -1, x, y, NAN, NAN, 0.4, zone=zone,
-                                                   ok=False))
+            self._send(self.point, dict(self._point_msg(CHECK9, -1, x, y, NAN, NAN, 0.4, zone=zone,
+                                                        ok=False), trace=trace))
             self._alarm(WARN, 'EX-05', f'고밀도 {k + 1}번 점 접촉 없음 (no contact within 25 mm). '
                         '이 시트는 수작업 대기로 뺍니다.')
             self.detail = f'고밀도 {k + 1}번 점 접촉 없음 → 수작업 대기'
         else:
             s = self.sheet
-            self._send(self.point, self._point_msg(
-                CHECK9, -1, x, y, round(s['thick'][(r, c)], 2),
-                round(s['depth'][(r, c)], 2), round(s['force'][(r, c)], 2), zone=zone))
+            msg = self._point_msg(CHECK9, -1, x, y, round(s['thick'][(r, c)], 2),
+                                  round(s['depth'][(r, c)], 2), round(s['force'][(r, c)], 2),
+                                  zone=zone)
+            self._send(self.point, dict(msg, trace=trace))
             self.detail = f'고밀도 {k + 1}/{len(DENSE_GRID)}'
         self._emit()
 
@@ -497,35 +635,85 @@ class SimBackend(QObject):
             for i, (x, y) in enumerate(press27_xy()):
                 cell = self._nearest(x, y)
                 res['thickness_map'][i] = s['thick'][cell]
-                res['stiffness_map'][i] = round(-8.0 * s['z'][cell], 1)
-            grade, voids = judge(s['z'])
+                res['stiffness_map'][i] = round(-s['pct'][cell], 1)
+            grade, voids, top = judge(s['pct'])
             symbol = MARK_X if grade == FAIL else MARK_TRI
             reasons, marks = [], []
             order = {g[:2]: k + 1 for k, g in enumerate(DENSE_GRID)}
             pos = {(r, c): (x, y) for r, c, x, y in DENSE_GRID}
-            for v in voids:
-                w = [max(1e-6, s['z'][c]) for c in v['cells']]
+            for v in voids:                         # dense.grade: 무른 만큼 무게를 둔 가운데에 기호
+                w = [max(s['pct'][c], 0.1) for c in v['cells']]
                 sx = sum(pos[c][0] * a for c, a in zip(v['cells'], w)) / sum(w)
                 sy = sum(pos[c][1] * a for c, a in zip(v['cells'], w)) / sum(w)
                 x, y = to_robot(sx, sy)
                 marks.append((symbol, x, y, MARK_SIZE))
                 reasons.append(f"{'큰' if v['large'] else '작은'} 기공 ({x:.0f}, {y:.0f}) "
-                               f"점 {sorted(order[c] for c in v['cells'])} z {round(v['z'], 1)}")
+                               f"점 {sorted(order[c] for c in v['cells'])} 곡선 {v['curve']}% "
+                               f"걸친 줄 {v['span']}")
+            large = sum(v['large'] for v in voids)
+            if large:
+                reasons.insert(0, f'불합격: 큰 기공 {large}곳 (3줄/열 이상에 걸침)')
+            elif voids:
+                reasons.insert(0, f'재작업: 작은 기공 {len(voids)}곳 (모두 2×2점 안)')
             if voids:
-                main = max(voids, key=lambda v: (v['large'], len(v['cells']), v['z']))
+                main = max(voids, key=lambda v: (v['large'], len(v['cells']), v['curve']))
                 cx, cy = marks[voids.index(main)][1:3]
-                res.update(grade=grade, defect_type=1, defect_x_mm=cx, defect_y_mm=cy,
-                           marks=marks, note=', '.join(reasons))
+                res.update(grade=grade, defect_type=1, defect_x_mm=cx, defect_y_mm=cy, marks=marks)
                 self.detail = f"기공 {len(voids)}곳 → {'불합격' if grade == FAIL else '재작업'}"
             else:
-                res['note'] = '기공 없음 (고밀도 121점)'
+                reasons.append('기공 없음 (고밀도 121점)')
                 self.detail = '기공 없음 → 합격'
+            if top is not None:
+                reasons.append(f"최대 곡선 {top['a']:.1f}%/{PAIR_PCT:g} 점 "
+                               f"{sorted(order[c] for c in top['keys'])} "
+                               f"(약한 점 {top['min']:.1f}%/{PAIR_MIN_PCT:g})")
+            res['note'] = ', '.join(reasons)
         res['marks_drawn'] = [0] * len(res['marks'])          # PENDING
         s['grade'], s['res'] = res['grade'], res
         self._send(self.judged, dict(res, step_times=[-1.0] * 11, cycle_time_s=0.0))
         self._emit()
 
     # ================================================================ 로봇 · 그리퍼 (가짜 값)
+    def _press_q(self):
+        """
+        4단계: 지금 점 위에서 누르는 자세 (역기구학, 눌림은 RT 흉내와 같은 구간), 밀어 맞출 때는 그 경로.
+
+        시작 전에는 1번 점 위, 끝난 뒤에는 마지막 점 위. 못 풀면 None.
+        """
+        if self.arm is None:
+            return None
+        now = self._scan_at(self.t)
+        if now is None:
+            k = 0 if self.t < 0.2 else len(DENSE_GRID) - 1
+            now = ('press', k, 0.0 if k == 0 else 1.0)
+        kind, k, frac = now
+        if kind == 'reseat':
+            tr = self._reseat_track(k)
+            return tr.at(frac)[0] if tr else None
+        # 떠서 옆으로 옮김 → 내려감 → 바닥 → 다 올라옴 → 떠 있음 (눌린 채로 옆으로 안 감).
+        # 앞 점 뒤에 밀어 맞췄으면 그 끝자리에서 옴
+        b = to_robot(*DENSE_GRID[k][2:])
+        if k == 0:
+            a = b
+        elif k in RESEAT_AFTER_POINTS and self._reseat_track(k - 1):
+            a = tuple(self.arm.tcp(self._reseat_track(k - 1).end[1])[:2, 3] * 1000.0)
+        else:
+            a = to_robot(*DENSE_GRID[k - 1][2:])
+        u = min(1.0, frac / PRESS_PHASE[0])
+        u = u * u * (3 - 2 * u)
+        x, y = (a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u)
+        down, hold, up = PRESS_PHASE[1:]
+        if frac < PRESS_PHASE[0]:
+            g = 0.0
+        elif frac < down:
+            g = (frac - PRESS_PHASE[0]) / (down - PRESS_PHASE[0])
+        elif frac < hold:
+            g = 1.0
+        else:
+            g = max(0.0, 1.0 - (frac - hold) / (up - hold))
+        z = sim_arm.PRESS_CONTACT_Z + PRESS_TOP - PRESS_DOWN * g
+        return self.arm.ik(self._at(self.arm.tcp(HOME), (x, y, z)), self.q)
+
     def _robot_step(self):
         """/dsr01/joint_states와 /onrobot_joint_states를 10 Hz로 흉내 냅니다."""
         rate = self._rate()
@@ -535,12 +723,20 @@ class SimBackend(QObject):
             far = max(abs(t - q) for t, q in zip(target, self.q))
             alpha = min(1.0, self.manual_vel * self.TICK / far) if far > 1e-9 else 1.0
             grip_target = self.grip_mm if self.manual_grip is None else self.manual_grip
+        elif self.st == RUNNING and rate > 0 and self.track and self.step in self.track_from:
+            target, grip_target = self.track.at(self.track_from[self.step] + self.t)   # 마킹 경로
+            alpha = 1.0
+            self.grip_mm = grip_target
         elif self.st == RUNNING and rate > 0:
             target = list(POSE.get(self.step, HOME))
-            if self.step in MEASURE_STEPS:
-                target[0] += (self.cur_xy[0] - 150) / 300 * 40
-                target[1] += (self.cur_xy[1] - 150) / 300 * 25
             alpha = min(1.0, 0.12 * rate)
+            if self.step in MEASURE_STEPS:
+                press = self._press_q()
+                if press is not None:
+                    target, alpha = press, 1.0
+                else:
+                    target[0] += (self.cur_xy[0] - 150) / 300 * 40
+                    target[1] += (self.cur_xy[1] - 150) / 300 * 25
             grip_target = GRIP.get(self.step, 85.0)
         elif self.st == READY or self.homing:
             target, alpha, grip_target = HOME, 0.1, 85.0
@@ -554,8 +750,9 @@ class SimBackend(QObject):
 
         # 4단계: 누르는 동안 관절 토크가 조금 오르고 손끝 속도는 누르는 속도 (_press_at과 같은 구간)
         force, speed = 0.0, 550.0 * math.sqrt(sum(v * v for v in velocity[:3]))
-        if self.step == 4 and self.st == RUNNING:
-            frac = ((self.t - 0.2) % self.PRESS_S) / self.PRESS_S
+        now = self._scan_at(self.t) if self.step == 4 and self.st == RUNNING else None
+        if now and now[0] == 'press':
+            frac = now[2]
             g = max(0.0, (frac - 0.3) / 0.5) if frac < 0.86 else 0.0
             force, speed = 21.0 * min(1.0, g) ** 1.6, (25.0 if 0.3 <= frac < 0.86 else 200.0)
 

@@ -21,23 +21,21 @@ from PyQt5.QtWidgets import (
 
 from .constants import (
     AMBER, BAR_ERR, BAR_MUTED, BAR_TEXT, BLUE, BLUE_DIM, BLUE_TEXT, CHECK9, DEFECT_TEXT,
-    dense_cell, DENSE_GRID, DENSE_ORDER, DENSE_STEP_MM, ERR, ERROR, ESTOP, FAIL, GRADE_COLOR,
-    GRADE_TEXT, GREEN, GRIP_CLOSE_MM, GRIP_OPEN_MM, grip_width_mm, HOME_JOINTS_DEG, HOME_TOL_DEG,
-    INFO, is_edge,
-    JOINT_LIMITS_DEG, JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT,
-    LOG_LINES, MANUAL, MANUAL_BIG_DEG, MANUAL_SPEEDS, MANUAL_STEP_DEG, MUTED, P_DONE, P_FAIL,
-    P_MISS, P_NOW,
-    P_NOW_LINE, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, PRESS27, READY, RED,
-    RED_SOFT, REWORK, RUNNING, SHEET_MM, SHOWN_STEPS, STATE_COLOR_BAR, STATE_TEXT, step_no,
-    STEP_TEXT, step_text,
-    STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG, TARGET_NORMAL, TEXT, THICKNESS,
-    to_robot, to_sheet, TORQUE_REF, VIOLET, WARN,
+    dense_cell, DENSE_GRID, DENSE_ORDER, ERR, ERROR, ESTOP, FAIL, GRADE_COLOR, GRADE_TEXT, GREEN,
+    GRIP_CLOSE_MM, GRIP_OPEN_MM, grip_width_mm, HOME_JOINTS_DEG, HOME_TOL_DEG, INFO, is_edge,
+    JOINT_LIMITS_DEG, JOINT_STALE_S, JOINTS, LAMP_COLOR, LEVEL_NAME, LINE, LINK_TIMEOUT, LOG_LINES,
+    MANUAL, MANUAL_BIG_DEG, MANUAL_SPEEDS, MANUAL_STEP_DEG, MUTED, P_DONE, P_FAIL, P_MISS, P_NOW,
+    P_NOW_LINE, P_OK, P_REWORK, P_TODO, PANEL, PANEL2, PASS, PAUSED, PRESS27, READY, RED, RED_SOFT,
+    reseat_after, REWORK, RUNNING, SHOWN_STEPS, STAGES, STATE_COLOR_BAR, STATE_TEXT, step_no,
+    STEP_TEXT,
+    step_text, STIFFNESS, TARGET_CHECKED, TARGET_DEFECT, TARGET_LINE_AVG, TARGET_NORMAL, TEXT,
+    THICKNESS, to_robot, TORQUE_REF, VIOLET, WARN,
 )
 from .convert import joint_order, joint_torques, speed_text
-from .drawing import render_heatmap, signed, thick_text, view_frac
+from .drawing import render_heatmap, signed, thick_text
 from .grid import heat_values, MIN_GROUP, stiffness_pct, void_cells
 from .guide import guide, notice
-from .judge_help import method_html, point_reasons, reason_html, sheet_html
+from .judge_help import method_parts, point_reasons, reason_html, sheet_html
 from .live import DEPTH_MM, FORCE_BAR_N, meter
 from .press_chart import (
     curve_pct, NEIGHBOURS, PairChart, PressChart, resample, sheet_pcts,
@@ -89,7 +87,9 @@ MANUAL_SETTLE_S = 0.6       # 관절 이동을 보낸 뒤 이만큼은 '움직�
 MOTION_STALE_S = 2.0    # 속도가 이만큼 안 오면 '-'
 LIVE_STALE_S = 1.0      # 실시간 최대 힘 · 깊이가 이만큼 안 오면 '기다리는 중'
 SIDE_GROW_S = 1.0       # 점 상세 글자를 다시 키우기 전에 기다리는 시간
-WEB_EVERY = 2           # 웹 값은 화면 갱신(0.25초) 2번에 한 번 (웹 화면이 0.5초마다 읽음)
+GRADE_CODE_WEB = {PASS: 'pass', REWORK: 'rework', FAIL: 'fail', MANUAL: 'manual'}   # 웹 등급 색
+LIVE_CODE = {READY: 'ready', RUNNING: 'running', PAUSED: 'paused', ERROR: 'error', ESTOP: 'estop'}
+WEB_EVERY = 1           # 웹 값은 화면 갱신(0.25초)마다 (웹 화면도 0.25초마다 읽음: 누르는 동작이 보이게)
 SCROLL_BG = f'QScrollArea, QScrollArea > QWidget > QWidget {{background:{PANEL};}}'
 LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
 POINT_COLUMNS = ['번호', '행-열', '좌표 (mm)', '위치', '힘 (N)', '깊이 (mm)', '두께 (mm)', '강성 (%)']
@@ -773,24 +773,29 @@ class MainPage(QWidget):
 
     def _judge_popup(self):
         """판정 방법: 위 = 지금 보는 시트가 왜 그 등급인지, 아래 = 판정 순서 설명 (judge_help.py)."""
-        self.judge_win, lay, self.judge_title = self._popup_frame('판정 방법', 780)
+        # 넓게 두고 설명을 두 단(① ② ③ | ④ ⑤)으로 놓아 1920 × 1080에서 스크롤 없이 다 보이게
+        self.judge_win, lay, self.judge_title = self._popup_frame('판정 방법', 1480)
         self.judge_sheet = QLabel()
         self.judge_sheet.setWordWrap(True)
         self.judge_sheet.setTextFormat(Qt.RichText)
         self.judge_sheet.setStyleSheet(f'background:#F5F9FF;border:1px solid {LINE};'
                                        'border-radius:8px;padding:8px 12px;')
         lay.addWidget(self.judge_sheet)
-        body = QLabel(method_html())
-        body.setWordWrap(True)
-        body.setTextFormat(Qt.RichText)
-        body.setStyleSheet('background:white;padding:0 6px 0 0;')
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(body)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet(SCROLL_BG)
-        scroll.setFixedHeight(560)
-        lay.addWidget(scroll)
+        head, left, right = method_parts()
+
+        def text(html):
+            w = QLabel(html)
+            w.setWordWrap(True)
+            w.setTextFormat(Qt.RichText)
+            w.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+            return w
+        lay.addWidget(text(head))
+        cols = QHBoxLayout()
+        cols.setSpacing(28)
+        cols.addWidget(text(left), 1)
+        cols.addWidget(text(right), 1)
+        lay.addLayout(cols)
+        lay.addStretch(1)                       # 남는 높이는 아래로
 
     def _refresh_judge(self):
         if not self.judge_win.isVisible():
@@ -799,6 +804,7 @@ class MainPage(QWidget):
         item = f' · 시트 #{self.view_item}' if rec else ''
         self.judge_sheet.setText(f'<b style="font-size:16px;color:{TEXT}">지금 보는 시트{item}</b>'
                                  + sheet_html(rec))
+        self._refit(self.judge_win)
 
     # ================================================================ 팝업
     def resizeEvent(self, e):
@@ -811,6 +817,10 @@ class MainPage(QWidget):
 
     def _place(self, frame):
         frame.adjustSize()
+        lay = frame.layout()
+        if lay.hasHeightForWidth():             # 줄바꿈 글: 이 폭에서 실제로 필요한 높이 (잘리지 않게)
+            need = lay.totalHeightForWidth(frame.width())
+            frame.resize(frame.width(), max(frame.height(), need))
         drawer = self.findChild(QFrame, 'drawer')
         y = drawer.y() - frame.height() - 8 if drawer else self.height() - frame.height()
         frame.move(self.width() - frame.width() - 16, max(8, y))
@@ -832,20 +842,32 @@ class MainPage(QWidget):
     def _toggle_points(self):
         self._toggle(self.points)
         self._refresh_points()
+        self._refit(self.points)
 
     def _toggle_times(self):
         self._toggle(self.times)
         self._refresh_times()
+        self._refit(self.times)
 
     def _toggle_robot(self):
         self._toggle(self.robot_win)
         self._refresh_robot()
+        self._refit(self.robot_win)
 
     def _toggle_judge(self):
         self._toggle(self.judge_win)
         self._refresh_judge()
-        if self.judge_win.isVisible():
-            self._place(self.judge_win)
+        self._refit(self.judge_win)
+
+    def _refit(self, frame):
+        """열린 팝업의 글이 바뀌어 필요한 높이가 달라졌으면 다시 맞춤 (아래가 잘리지 않게, 스크롤 없이)."""
+        if not frame.isVisible():
+            return
+        lay = frame.layout()
+        need = (lay.totalHeightForWidth(frame.width()) if lay.hasHeightForWidth()
+                else lay.totalSizeHint().height())
+        if need != frame.height():
+            self._place(frame)
 
     def _toggle_log(self):
         show = not self.log_view.isVisible()
@@ -1498,6 +1520,10 @@ class MainPage(QWidget):
                 self.log(INFO, '투입·배출', f"투입 시작 · {s['slot']}번 칸 · 시트 #{s['item_id']}")
             elif s['step'] == 10:
                 self.log(INFO, '투입·배출', f"배출 시작 · 시트 #{s['item_id']}")
+        n = self._reseat(s)
+        if n and n != self._reseat(prev):
+            self.log(INFO, '측정', f"시트 #{s['item_id']} {n}번 점 뒤: 스폰지가 밀린 만큼 시트를 +x → +y로 "
+                     '다시 밀어 맞춰요 (투입 정렬처럼, 끝나면 이어서 눌러요)')
 
         if prev['state'] == RUNNING and new != RUNNING and self.clock.isValid():
             self.accum_ms += self.clock.elapsed()
@@ -1619,6 +1645,25 @@ class MainPage(QWidget):
         elif prev is not None:                         # velocity가 없으면 위치 변화로 판단
             self.joint_moving = any(abs(a - b) > 0.0005 for a, b in
                                     zip(self._joint_values(m)[0], self._joint_values(prev)[0]))
+        if self.web_state is not None and self.web_state.active():
+            self._web_sample(m)
+
+    def _web_sample(self, m):
+        """
+        웹 시뮬레이션 재생용 자세 하나: [시각, J1~J6 rad, RG2 손가락 rad, 단계, 수동 조작 0/1].
+
+        관절이 올 때마다 (실제 셀 10 Hz) 넘겨, 웹이 0.25초 읽기 사이의 움직임도 그대로 그립니다.
+        손가락은 마지막 그리퍼 값 (JOINT_STALE_S 넘으면 None). 관절이 모자라면 넘기지 않음.
+        """
+        q = self._joint_values(m)[0]
+        if not q or len(q) < 6 or not all(math.isfinite(v) for v in q[:6]):
+            return
+        g, finger = self.grip_msg, None
+        if g and g.get('position') and time.monotonic() - self.grip_rx <= JOINT_STALE_S:
+            v = g['position'][0]
+            finger = round(v, 5) if v is not None and math.isfinite(v) else None
+        self.web_state.push_sample([round(time.time(), 3), *[round(v, 5) for v in q[:6]], finger,
+                                    int(self.cell.get('step') or 0), int(self.manual_armed)])
 
     def on_probe(self, snap):
         """
@@ -1775,6 +1820,8 @@ class MainPage(QWidget):
             self._refresh_times()
         if self.robot_win.isVisible():
             self._refresh_robot()
+        for frame in self.popups:                   # 글이 바뀌어 높이가 달라진 팝업
+            self._refit(frame)
         self._refresh_motion()                      # 끊기면 '-'
         web = self.web_state is not None and self.web_state.active()
         if hasattr(self.backend, 'torque_wanted'):   # 두산 토크 서비스는 토크가 보일 때만 물음
@@ -1794,6 +1841,8 @@ class MainPage(QWidget):
 
         작업완료 = 배출까지 끝남, 진행중 = 지금 하는 시트, 그 밖은 대기중. 시트가 slot_count보다
         많이 들어오면(투입대를 다시 채움) 칸이 늘어납니다.
+        작업완료는 grade(글) · grade_code(pass · rework · fail · manual, 색), 지금 시트는
+        live(running · paused · error · estop · manual: 셀 상태 · 수동 조작)와 stage(단계 묶음 · 단계).
         """
         ids = sorted(self.records)
         queue = []
@@ -1806,50 +1855,53 @@ class MainPage(QWidget):
                      'status': 'done' if rec['done'] else 'running'}
             if rec['done']:
                 entry['grade'] = GRADE_TEXT.get(rec['grade'], '-')
+                entry['grade_code'] = GRADE_CODE_WEB.get(rec['grade'], 'none')
+            elif ids[k] == self.cell['item_id']:
+                entry['live'] = self._web_live()
+                step = int(self.cell.get('step') or 0)
+                stage = next((n for n, a, b in STAGES if a <= step <= b), '')
+                entry['stage'] = f'{stage} · {step_no(step)}단계' if stage else ''
             queue.append(entry)
         return queue
 
-    def _web_map(self):
-        """
-        웹 측정 맵: 지금 작업 중인 시트(없으면 None)의 121칸. HMI 누름 시트와 같은 방향 · 색.
+    def _web_live(self):
+        """지금 상태 (웹 글자 · 색): 수동 조작을 켰으면 manual, 아니면 셀 상태."""
+        if self.manual_armed:
+            return 'manual'
+        return LIVE_CODE.get(self.cell['state'], 'running')
 
-        cells = [화면 비율 u, v (칸 가운데), 상태]. 상태: todo 아직 · now 누르는 중 · done 측정 완료
-        (판정 전) · miss 측정 실패 · ok 정상 · bad 기공 칸 (판정 뒤). cell = 칸 한 변 (시트 대비 비율).
+    def _work_seconds(self):
+        """작업 경과 시간 (초, HMI 위 바의 '경과'와 같음: 일시정지 · 오류 중에는 멈춤)."""
+        running = self.cell['state'] == RUNNING and self.clock.isValid()
+        return (self.accum_ms + (self.clock.elapsed() if running else 0)) // 1000
+
+    def _web_bar(self):
+        """웹 머리줄 오른쪽: 핑 (HMI 연결 표시와 같은 /cell/state 지연 ms) · 연결 여부 · 작업 시간 (초)."""
+        ping = round(self.latency) if self.link_ok and self.latency is not None else None
+        return {'ping_ms': ping, 'link_ok': bool(self.link_ok),
+                'work_s': int(self._work_seconds())}
+
+    def _web_cell(self):
         """
-        rec = self.records.get(self.live_item)
-        if rec is None:
-            return None
-        result = rec['result']
-        voids = void_cells(result) if result else set()
-        now = self._pressing(rec)
-        cells = []
-        for r, c, x, y in DENSE_GRID:
-            m = rec['points'].get((r, c))
-            if (r, c) == now:
-                st = 'now'
-            elif m is None:
-                st = 'todo'
-            elif not m['ok']:
-                st = 'miss'
-            elif result is None:
-                st = 'done'
-            else:
-                st = 'bad' if (r, c) in voids else 'ok'
-            u, v = view_frac(x, y)
-            cells.append([round(float(u), 4), round(float(v), 4), st])
-        marks = []
-        for symbol, x, y, size in (result or {}).get('marks', []):
-            u, v = view_frac(*to_sheet(x, y))
-            marks.append({'u': round(float(u), 4), 'v': round(float(v), 4),
-                          'size': size / SHEET_MM, 'symbol': symbol})
-        return {'item_id': rec['item'], 'done': len(rec['points']), 'total': len(DENSE_GRID),
-                'cell': DENSE_STEP_MM / SHEET_MM, 'cells': cells, 'marks': marks,
-                'grade': GRADE_TEXT.get(result['grade']) if result else None,
-                'fail': bool(result) and result['grade'] == FAIL}
+        웹 시뮬레이션용 셀 값: 상태 · 단계 · 지금 시트 번호 · 펜으로 그릴 표시 (로봇 베이스 mm).
+
+        marks = [[기호 (Mark.X 0 · TRI 1 · O 2), x, y, 크기]], 판정 뒤에만 있음. 시뮬레이션은
+        단계로 펜 · 시트를 집고 놓는지 가리고, 페이지를 늦게 열었을 때 이미 그린 표시를 이 값으로 그림.
+        reseat = 측정 중 시트를 다시 밀어 맞추는 동안 그 앞 점 번호 (44 · 66 · 88), 아니면 0.
+        """
+        s = self.cell
+        rec = self.records.get(self.live_item) if s['item_id'] else None
+        result = rec['result'] if rec else None
+        marks = [[int(sym), round(float(x), 1), round(float(y), 1), round(float(size), 1)]
+                 for sym, x, y, size in (result or {}).get('marks', [])]
+        return {'state': int(s['state']), 'step': int(s.get('step') or 0),
+                'item_id': int(s['item_id'] or 0), 'marks': marks,
+                'manual': bool(self.manual_armed), 'live': self._web_live(),
+                'reseat': self._reseat(s)}
 
     def _web_robot(self):
         """
-        관절 6개 (각도 °, 토크 N·m, 수신 양호 여부) · 손끝 속도 · 그리퍼가 누르는 힘.
+        관절 6개 (각도 °, 토크 N·m, 수신 양호 여부) · 손끝 속도 · 그리퍼가 누르는 힘 · 손가락 관절 (rad).
 
         수신 양호(초록) = joint_states가 JOINT_STALE_S 안에 왔고 그 관절의 각도 · 토크가 모두 있음.
         토크가 두산 서비스의 1초 넘은 마지막 값(service_old)이면 불량(빨강)으로 봅니다.
@@ -1873,14 +1925,19 @@ class MainPage(QWidget):
         lv = self._live_now()
         press = finite(lv['force']) if lv else None
         speed = finite(self._motion_value('speed_mm_s'))
+        g = self.grip_msg               # RG2 손가락 관절 (rad): 웹 시뮬레이션이 그리퍼를 벌림
+        finger = None
+        if g and g.get('position') and time.monotonic() - self.grip_rx <= JOINT_STALE_S:
+            finger = finite(g['position'][0])
         return {'joints': joints, 'torque_ref': list(TORQUE_REF),
                 'speed_mm_s': None if speed is None else round(speed, 1),
-                'press_n': None if press is None else round(max(0.0, press), 1)}
+                'press_n': None if press is None else round(max(0.0, press), 1),
+                'finger': None if finger is None else round(finger, 4)}
 
     def _push_web(self):
         self.web_state.set_data(
             state_text=STATE_TEXT[self.cell['state']], queue=self._queue(),
-            map=self._web_map(), robot=self._web_robot())
+            cell=self._web_cell(), robot=self._web_robot(), bar=self._web_bar())
 
     def _apply_buttons(self):
         st, ok = self.cell['state'], self.link_ok
@@ -1953,10 +2010,17 @@ class MainPage(QWidget):
                                 'border-radius:12px;padding:3px 10px;font-size:15px;'
                                 'font-weight:bold;')
 
+    @staticmethod
+    def _reseat(s):
+        """측정 중 시트를 다시 밀어 맞추는 동안이면 그 앞 점 번호 (44 · 66 · 88), 아니면 0."""
+        return reseat_after(s.get('detail')) if s.get('step') == 4 else 0
+
     def _refresh_strip(self):
         s = self.cell
         if s['item_id']:
             step = f"{step_no(s['step'])}. {step_text(s['step_name'])}" if s['step'] else '대기'
+            if self._reseat(s):
+                step += ' · 시트 다시 밀어 맞춤'
             slot = f" · {s['slot']}번 칸" if s['slot'] else ''
             self.item_text.setText(f"시트 #{s['item_id']}{slot} · {step}   ")
         else:
@@ -1969,8 +2033,7 @@ class MainPage(QWidget):
             self.detail_text.setStyleSheet(f'color:{RED};font-size:17px;font-weight:bold;')
 
     def _update_clock(self):
-        running = self.cell['state'] == RUNNING and self.clock.isValid()
-        sec = (self.accum_ms + (self.clock.elapsed() if running else 0)) // 1000
+        sec = self._work_seconds()
         self.elapsed.setText(f'경과 <b style="font-family:monospace;font-size:18px">'
                              f'{sec // 60:02d}:{sec % 60:02d}</b>')
 
@@ -2519,7 +2582,9 @@ class MainPage(QWidget):
         busy = any(abs(e) > 1e-6 for e in g.get('effort') or [])
         stale = time.monotonic() - self.grip_rx > JOINT_STALE_S
         state = '마지막 값' if stale else ('움직이는 중' if busy else '멈춤')
-        return (f'<b>{grip_width_mm(g["position"][0]):.0f} mm</b> '
+        w = grip_width_mm(g['position'][0])
+        shut = ' (다 닫힘)' if w <= 1.0 else ''
+        return (f'<b>{w:.0f} mm{shut}</b> '
                 f'<span style="color:{MUTED}">· {state}</span>')
 
     @staticmethod

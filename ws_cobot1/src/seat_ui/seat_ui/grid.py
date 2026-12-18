@@ -1,9 +1,10 @@
 """
 고밀도 121점: 히트맵 값(강성 % · 두께)과 판정 글에서 읽는 기공. rclpy · Qt 없이 돕니다.
 
-points = {(행, 열): 점 dict (MeasurePoint 필드)}. 판정(seat_inspection/dense.py)은 점마다 깊은 구간
-기울기를 묶음(테두리 40 · 안쪽 81)과 비교한 z로 기공을 찾지만, 메시지에는 z가 없습니다. 그래서 화면의
-강성 %는 받은 값(최대 힘 ÷ 누른 깊이)을 같은 묶음 중앙값과 비교한 값이고, 기공 칸은 판정 글(note)에서
+points = {(행, 열): 점 dict (MeasurePoint 필드)}. 판정(seat_inspection/dense.py, 12-18 16:20)은 점마다
+접촉 뒤 5~14 mm 힘 곡선의 기울기가 같은 묶음(테두리 40 · 안쪽 81) 중앙 곡선보다 몇 % 무른지(곡선 %)를 보고,
+붙은 두 점의 평균 18 % · 둘 다 10 % 이상인 짝을 기공으로 묶지만, 메시지에는 곡선 %가 없습니다. 그래서 화면의
+강성 %는 받은 값(최대 힘 ÷ 누른 깊이)을 같은 묶음 중앙값과 비교한 값이고, 기공 칸 · 곡선 %는 판정 글(note)에서
 읽습니다.
 """
 
@@ -68,6 +69,8 @@ VOID_RE = re.compile(r'(큰|작은) 기공 \((-?[\d.]+), (-?[\d.]+)\) 점 \[([\d
 # 12-18 17:05: 판정 글 맨 앞의 등급 기준 줄 ('재작업: 작은 기공 2곳 (...)') — 화면이 따로 보여 줌
 GRADE_LINE_RE = re.compile(r'(?:재작업|불합격): [^(]*\([^)]*\)')
 NO_VOID = '기공 없음 (고밀도 121점)'
+# 12-18 16:20 판정 글 끝: 그 시트에서 가장 무른 짝 (둘 다 10 % 이상인 짝 중, 없으면 모든 짝 중). 기공이 아니어도 옴
+TOP_RE = re.compile(r'최대 곡선 (-?[\d.]+)%/([\d.]+) 점 \[([\d, ]*)\] \(약한 점 (-?[\d.]+)%/([\d.]+)\)')
 
 
 def parse_voids(result):
@@ -81,6 +84,34 @@ def parse_voids(result):
                     'numbers': idx, 'z': float(z),
                     'curve': float(curve) if curve else float('nan')})
     return out
+
+
+def parse_top(result):
+    """
+    판정 글의 가장 무른 짝 → {'mean', 'mean_line', 'numbers', 'weak', 'weak_line'} (%), 없으면 None.
+
+    mean = 두 점 곡선 %의 평균, weak = 덜 무른 점의 곡선 %, *_line = 기공 기준 (18 · 10).
+    """
+    m = TOP_RE.search((result or {}).get('note') or '')
+    if not m:
+        return None
+    mean, mean_line, nums, weak, weak_line = m.groups()
+    return {'mean': float(mean), 'mean_line': float(mean_line), 'weak': float(weak),
+            'weak_line': float(weak_line),
+            'numbers': [int(n) for n in nums.replace(' ', '').split(',') if n]}
+
+
+def void_strength(v):
+    """기공의 세기 글: 가장 무른 짝의 평균 곡선 % (12-18 판정 글), 옛 글이면 z."""
+    c = v.get('curve', math.nan)
+    return f'곡선 {c:.1f} % (가장 무른 짝 평균)' if math.isfinite(c) else f"z {v['z']:.1f}"
+
+
+def top_text(top):
+    """가장 무른 짝 한 줄 (판정 결과 · 판정 방법 창)."""
+    nums = ' · '.join(map(str, top['numbers']))
+    return (f"가장 무른 짝 {nums}번 평균 {top['mean']:.1f} % (기공 {top['mean_line']:g} %), "
+            f"약한 쪽 {top['weak']:.1f} % ({top['weak_line']:g} %)")
 
 
 def void_cells(result):
@@ -101,6 +132,6 @@ def void_cells(result):
 
 
 def note_rest(note):
-    """판정 글에서 기공 줄(화면이 따로 보여 줌)을 뺀 나머지 (수작업 이유 등). 없으면 ''."""
-    rest = GRADE_LINE_RE.sub('', VOID_RE.sub('', note or '')).replace(NO_VOID, '')
+    """판정 글에서 기공 줄 · 등급 기준 줄 · 가장 무른 짝(화면이 따로 보여 줌)을 뺀 나머지 (수작업 이유 등). 없으면 ''."""
+    rest = TOP_RE.sub('', GRADE_LINE_RE.sub('', VOID_RE.sub('', note or ''))).replace(NO_VOID, '')
     return ', '.join(p.strip() for p in rest.split(',') if p.strip())

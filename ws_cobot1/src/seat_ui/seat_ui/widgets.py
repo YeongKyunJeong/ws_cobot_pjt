@@ -19,7 +19,9 @@ from .drawing import (
     cell_rect, font_px, HEAT_H, heat_rects, HEAT_W, outline_cells, paint_heat, paint_marks,
     paint_sheet, RELATIVE_THICK_MM, signed, tile_gap, view_to_sheet,
 )
-from .grid import median, note_rest, parse_voids, void_cells
+from .grid import (
+    median, note_rest, parse_top, parse_voids, top_text, void_cells, void_strength,
+)
 
 DRAWN_TEXT = {DRAWN_OK: ' (그림)', DRAWN_SKIPPED: ' (미표시)'}
 CELL_AT = {(r, c): (x, y) for r, c, x, y in DENSE_GRID}       # (행, 열) → 시트 좌표 (mm)
@@ -413,10 +415,13 @@ class ResultView(QWidget):
         v['등급'].setText(f'{GRADE_TEXT[g]} ({GRADE_CODE[g]})')
         v['등급'].setStyleSheet(f'color:{GRADE_COLOR[g]};font-size:24px;font-weight:bold;')
         v['불량 유형'].setText(DEFECT_TEXT[r['defect_type']])
-        voids = parse_voids(r)
-        v['기공'].setText('<br>'.join(
-            f"{'큰' if d['large'] else '작은'} 기공 ({d['x']:.0f}, {d['y']:.0f}) mm · "
-            f"{len(d['numbers'])}점 · z {d['z']:.1f}" for d in voids) or '없음')
+        voids, top = parse_voids(r), parse_top(r)
+        lines = [f"{'큰' if d['large'] else '작은'} 기공 ({d['x']:.0f}, {d['y']:.0f}) mm · "
+                 f"{len(d['numbers'])}점 · {void_strength(d)}" for d in voids]
+        if not voids:
+            small = f'<span style="font-size:16px;font-weight:normal;color:{MUTED}">'
+            lines = ['없음'] + ([f'{small}{top_text(top)}</span>'] if top else [])
+        v['기공'].setText('<br>'.join(lines))
         drawn = r.get('marks_drawn') or [DRAWN_PENDING] * len(r['marks'])
         final = any(t > 0 for t in r.get('step_times') or [])
         v['표시'].setText(', '.join(

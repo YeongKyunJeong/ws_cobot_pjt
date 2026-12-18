@@ -332,3 +332,21 @@ def test_feeder_slot_combo_picks_all_or_one(qt):
     assert p.slots_box.currentText() == '2번 칸만' and '1장' in p.slots_label.text()
     p._start()
     assert sent == [[2]]
+
+
+def test_web_robot_carries_the_finger_joint(qt):
+    p = manual_page([])
+    assert p._web_robot()['finger'] is None
+    p.on_gripper({'position': [grip_joint(60.0)], 'effort': [0.0]})
+    r = p._web_robot()
+    assert r['finger'] == pytest.approx(grip_joint(60.0), abs=1e-4)
+    assert [j['angle'] for j in r['joints']] == Q0
+
+
+def test_closed_gripper_reads_the_tip_offset(qt):
+    """다 닫힌 RG2(0 mm)는 그리퍼 폭 옆에 다 닫힘이라고 적음."""
+    p = manual_page([])
+    p.on_gripper({'position': [grip_joint(0.0)], 'effort': [0.0]})
+    assert '0 mm (다 닫힘)' in p._grip_html()
+    p.on_gripper({'position': [grip_joint(25.0)], 'effort': [0.0]})       # 펜을 쥠
+    assert '25 mm' in p._grip_html() and '다 닫힘' not in p._grip_html()
