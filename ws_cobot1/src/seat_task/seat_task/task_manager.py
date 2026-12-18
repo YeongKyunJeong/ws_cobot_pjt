@@ -23,6 +23,10 @@ Pause / resume / reset / emergency stop
   same item_id) is inspected again from step 1.
 - emergency_stop: cancel every Action, ESTOP, alarm EX-13. The state is
   published at once so motion_server and inspection_node can halt in place.
+- collision (12-18): while RUNNING the robot state is read 5 times a second; a
+  safety stop (SAFE_STOP / SAFE_OFF, what the controller does on a collision) or
+  a failed Action with the robot in one -> PAUSED like the pause button, alarm
+  EX-14. Resume first clears the safety stop (set_robot_control), then goes on.
 """
 
 import threading
@@ -43,6 +47,15 @@ from seat_interfaces.srv import SetSpeed
 from seat_task.steps import (INSPECT_STAGE_STEP, LOAD_STAGE_STEP, ON_BED_STAGES,
                              STEP_NAMES, UNLOAD_STAGE_STEP)
 from std_srvs.srv import Trigger
+try:
+    from dsr_msgs2.srv import GetRobotState, SetRobotControl
+except ImportError:             # no Doosan packages: no collision watch
+    GetRobotState = SetRobotControl = None
+
+# Doosan robot_state after a collision (protective stop) -> set_robot_control to clear it
+SAFETY_STOP = {3: ('SAFE_OFF', [3]), 5: ('SAFE_STOP', [2]), 9: ('SAFE_STOP2', [4, 7]),
+               10: ('SAFE_OFF2', [5, 7])}
+STANDBY = 1
 
 
 def resume_blocked(sheet):
@@ -165,6 +178,16 @@ class TaskManager(Node):
         self.add_on_set_parameters_callback(self._on_params)
 
         self.create_timer(0.2, self._publish_state, callback_group=cb)
+        # 12-18: a collision (robot safety stop) pauses the cell instead of an error
+        self._robot_state = self._robot_control = None
+        self._state_call = None
+        if p('collision_pause', True).value and GetRobotState is not None:
+            prefix = p('robot_prefix', '/dsr01/dsr_controller2/').value
+            self._robot_state = self.create_client(
+                GetRobotState, prefix + 'system/get_robot_state', callback_group=cb)
+            self._robot_control = self.create_client(
+                SetRobotControl, prefix + 'system/set_robot_control', callback_group=cb)
+            self.create_timer(0.2, self._watch_robot, callback_group=cb)
         self._worker = threading.Thread(target=self._worker_loop, daemon=True)
         self._worker.start()
         self.get_logger().info('task_manager ready (READY)')
@@ -224,6 +247,9 @@ class TaskManager(Node):
                 return self._answer(res, False, 'resume: 속도 0%')
         if not self._worker_idle.wait(3.0):
             return self._answer(res, False, '아직 멈추는 중, 잠시 후 다시')
+        why = self._clear_safety_stop()
+        if why:
+            return self._answer(res, False, why)
         with self._lock:
             # A reset or emergency stop may have come in while waiting: do not
             # overwrite it (a finished reset would otherwise start a new sheet).
@@ -278,6 +304,78 @@ class TaskManager(Node):
             self._set_state(CellState.ESTOP)
             self._cancel_goals()
         self._alarm('EX-13', Alarm.ERROR, message)
+
+    # ------------------------------------------------------------ collision
+
+    def _watch_robot(self):
+        """5 Hz while RUNNING: a safety stop of the robot = collision -> pause."""
+        if self._state != CellState.RUNNING or self._homing or self._state_call is not None:
+            return
+        if not self._robot_state.service_is_ready():
+            return
+        self._state_call = self._robot_state.call_async(GetRobotState.Request())
+
+        def done(f):
+            self._state_call = None
+            try:
+                st = f.result().robot_state
+            except Exception:
+                return
+            if st in SAFETY_STOP:
+                self._collision(st)
+        self._state_call.add_done_callback(done)
+
+    def _read_robot_state(self, timeout=1.0):
+        """robot_state now, or None (no service / no answer). Not for the executor thread."""
+        c = self._robot_state
+        if c is None or not c.wait_for_service(timeout_sec=0.3):
+            return None
+        f = c.call_async(GetRobotState.Request())
+        end = time.monotonic() + timeout
+        while not f.done():
+            if time.monotonic() > end:
+                return None
+            time.sleep(0.02)
+        try:
+            return f.result().robot_state
+        except Exception:
+            return None
+
+    def _collision(self, st):
+        """Robot safety stop while RUNNING: PAUSED like the button (resume clears it)."""
+        with self._lock:
+            if self._state != CellState.RUNNING:
+                return False
+            self._interrupt = 'pause'
+            self._set_state(CellState.PAUSED)
+            self._cancel_goals()
+        name = SAFETY_STOP.get(st, (str(st),))[0]
+        self._alarm('EX-14', Alarm.WARN,
+                    f'로봇 충돌 감지 (안전 정지 {name}) → 일시정지. 주변을 확인하고 재개하세요 '
+                    '(재개하면 안전 정지를 풀고 이어서 함)')
+        return True
+
+    def _clear_safety_stop(self):
+        """Before resume: clear a robot safety stop. '' = OK, else why not."""
+        st = self._read_robot_state()
+        if st is None or st not in SAFETY_STOP:
+            return ''
+        name, steps = SAFETY_STOP[st]
+        c = self._robot_control
+        if c is None or not c.wait_for_service(timeout_sec=0.5):
+            return f'재개 불가: 로봇 안전 정지({name}) 해제 서비스 없음 (티치 펜던트에서 해제)'
+        for code in steps:
+            f = c.call_async(SetRobotControl.Request(robot_control=code))
+            end = time.monotonic() + 2.0
+            while not f.done() and time.monotonic() < end:
+                time.sleep(0.02)
+        end = time.monotonic() + 3.0
+        while time.monotonic() < end:
+            if self._read_robot_state() == STANDBY:
+                self._alarm('', Alarm.INFO, f'로봇 안전 정지({name}) 해제')
+                return ''
+            time.sleep(0.2)
+        return f'재개 불가: 로봇 안전 정지({name})가 풀리지 않음 (티치 펜던트에서 해제 후 재개)'
 
     def _on_set_speed(self, req, res):
         with self._lock:
@@ -418,6 +516,9 @@ class TaskManager(Node):
                 self._goals.remove(gh)
         self._check()  # A simultaneous abort must not trigger a retry after ESTOP.
         if res.status != GoalStatus.STATUS_SUCCEEDED:
+            st = self._read_robot_state() if self._robot_state is not None else None
+            if st in SAFETY_STOP and self._collision(st):
+                raise Interrupted('pause')         # collision: pause, not a retry / error
             raise StepFailed(f'{name}: status {res.status}')
         return res.result
 

@@ -87,6 +87,12 @@ RESEAT_ABC = (11.33, -178.73, 101.29)   # P['x1'] orientation
 RESEAT_RUN_MM = 30.0            # go down this far -x of the end (sheet crept <= ~20 mm)
 RESEAT_SPEED = 40.0             # mm/s, the push itself
 RESEAT_BACK_MM = 10.0           # back off -x before lifting (clear of the sheet edge)
+# 12-18: then a quick +y push like '2차 밀기' (P['y1']): its TCP end, orientation, from
+# RESEAT_RUN_MM -y of it, at RESEAT_Y_SPEED; back RESEAT_BACK_MM -y, up. False: +x only.
+RESEAT_Y = True
+RESEAT_Y_TO = (472.4, -135.3)   # TCP x, y at the end of '2차 밀기' (P['y1'] + GripperDA 208)
+RESEAT_Y_ABC = (134.12, 177.37, -47.8)  # P['y1'] orientation
+RESEAT_Y_SPEED = 80.0           # mm/s (quick)
 # 12-18 14:10: a 30 mm void centred on a grid point reaches only that point (its
 # neighbours are 24 mm away, the void's edge 15 mm): #52 read 25.3 % (score 4.5) alone,
 # its neighbours 12.5 % at most, pair mean 18.9 %: missed. So one point also counts when
@@ -123,10 +129,23 @@ def reseat(driver, hover, contacts, top, monitor, log):
     driver.move([x1, y, z, *RESEAT_ABC], monitor=monitor, speed_limit=RESEAT_SPEED)
     driver.move([x1 - RESEAT_BACK_MM, y, z, *RESEAT_ABC], monitor=monitor)
     driver.move([x1 - RESEAT_BACK_MM, y, top, *RESEAT_ABC], monitor=monitor)
-    driver.move([x1 - RESEAT_BACK_MM, y, top, *hover[3:]], monitor=monitor)   # turn back
-    info = {'x_from': x0, 'x_to': x1, 'y': y, 'z': z, 's': time.monotonic() - t}
-    log.info(f"dense: sheet pushed back +x {x0:.0f} -> {x1:.1f} at y {y:.1f} z {z:.0f} "
-             f"(Load alignment) ({info['s']:.1f} s)")
+    info = {'x_from': x0, 'x_to': x1, 'y': y, 'z': z}
+    last = [x1 - RESEAT_BACK_MM, y, top]
+    if RESEAT_Y:
+        xy, y1 = RESEAT_Y_TO
+        y0 = y1 - RESEAT_RUN_MM
+        driver.move([xy, y0, top, *RESEAT_Y_ABC], monitor=monitor)      # over, turned
+        driver.move([xy, y0, z, *RESEAT_Y_ABC], monitor=monitor)
+        driver.move([xy, y1, z, *RESEAT_Y_ABC], monitor=monitor, speed_limit=RESEAT_Y_SPEED)
+        driver.move([xy, y1 - RESEAT_BACK_MM, z, *RESEAT_Y_ABC], monitor=monitor)
+        driver.move([xy, y1 - RESEAT_BACK_MM, top, *RESEAT_Y_ABC], monitor=monitor)
+        info.update(y_from=y0, y_to=y1, x_y=xy)
+        last = [xy, y1 - RESEAT_BACK_MM, top]
+    driver.move([*last, *hover[3:]], monitor=monitor)                    # turn back
+    info['s'] = time.monotonic() - t
+    log.info(f"dense: sheet pushed back +x {x0:.0f} -> {x1:.1f} at y {y:.1f} z {z:.0f}"
+             + (f", +y {info['y_from']:.0f} -> {info['y_to']:.1f} at x {info['x_y']:.1f}"
+                if RESEAT_Y else '') + f" (Load alignment) ({info['s']:.1f} s)")
     return info
 
 

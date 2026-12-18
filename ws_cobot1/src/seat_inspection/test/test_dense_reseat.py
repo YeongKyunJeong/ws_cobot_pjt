@@ -1,4 +1,4 @@
-"""12-18: the halfway push that puts the sheet back +x, like the Load alignment."""
+"""12-18: the halfway push that puts the sheet back +x, then +y, like the Load alignment."""
 
 import pytest
 from seat_inspection import dense
@@ -24,7 +24,7 @@ def test_reseat_pushes_only_plus_x_like_the_load_alignment():
     info = dense.reseat(d, hover, {(0, 0): 163.0}, 185.0, lambda: None, Log())
     x1, y = dense.RESEAT_TO
     poses = [m[0] for m in d.moves]
-    assert all(p[1] == y for p in poses)                         # never moves in y
+    assert all(p[1] == y for p in poses[:5])                     # the +x part: no y
     assert poses[0][2] == 185.0 and poses[0][3:] == list(dense.RESEAT_ABC)   # turned up high
     assert poses[1][:3] == [x1 - dense.RESEAT_RUN_MM, y, dense.RESEAT_Z]     # down outside
     assert poses[2][:3] == [x1, y, dense.RESEAT_Z]               # the push: +x only, slow
@@ -33,6 +33,14 @@ def test_reseat_pushes_only_plus_x_like_the_load_alignment():
     assert poses[4][2] == 185.0                                  # then up
     assert poses[-1][3:] == hover[3:]                            # scan orientation again
     assert info['x_to'] == x1 and info['z'] == dense.RESEAT_Z
+    xy, y1 = dense.RESEAT_Y_TO                                    # then the quick +y push
+    assert poses[5][:3] == [xy, y1 - dense.RESEAT_RUN_MM, 185.0]
+    assert poses[5][3:] == list(dense.RESEAT_Y_ABC)
+    assert poses[6][:3] == [xy, y1 - dense.RESEAT_RUN_MM, dense.RESEAT_Z]
+    assert poses[7][:3] == [xy, y1, dense.RESEAT_Z] and d.moves[7][1] == dense.RESEAT_Y_SPEED
+    assert poses[8][:3] == [xy, y1 - 10.0, dense.RESEAT_Z]       # back 10 mm (-y)
+    assert poses[9][2] == 185.0 and len(poses) == 11             # up, then turn back
+    assert all(p[0] == xy for p in poses[5:])                    # the +y part: no x
 
 
 def test_reseat_matches_motion_alignment_end():
@@ -40,3 +48,6 @@ def test_reseat_matches_motion_alignment_end():
     end = m.gripper_tcp(m.P['x1'])
     assert abs(end[0] - dense.RESEAT_TO[0]) < 0.3 and abs(end[1] - dense.RESEAT_TO[1]) < 0.3
     assert tuple(m.P['x1'][3:]) == dense.RESEAT_ABC and m.ALIGN_TCP_Z_MM == dense.RESEAT_Z
+    end = m.gripper_tcp(m.P['y1'])
+    assert abs(end[0] - dense.RESEAT_Y_TO[0]) < 0.3 and abs(end[1] - dense.RESEAT_Y_TO[1]) < 0.3
+    assert tuple(m.P['y1'][3:]) == dense.RESEAT_Y_ABC

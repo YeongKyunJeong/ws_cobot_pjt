@@ -21,6 +21,8 @@ class Cell:
         self._wake = threading.Event()
         self._worker_idle = threading.Event()
         self.during_wait = None              # runs while resume/reset waits
+        self.safety_why = ''                 # _clear_safety_stop answer
+        self.alarms = []
 
         idle, cell = self._worker_idle, self
 
@@ -44,6 +46,12 @@ class Cell:
 
     def _cancel_goals(self):
         pass
+
+    def _clear_safety_stop(self):
+        return self.safety_why
+
+    def _alarm(self, code, level, message):
+        self.alarms.append((code, message))
 
     def _answer(self, res, ok, msg):
         res.success, res.message = ok, msg
@@ -112,3 +120,24 @@ def test_weight_fault_uses_button_stop_and_interrupts_retry():
     cell._alarm.assert_called_once_with('EX-13', Alarm.ERROR, msg.message)
     with pytest.raises(Interrupted):
         TaskManager._check(cell)
+
+
+def test_collision_pauses_like_the_button():
+    cell = Cell(CellState.RUNNING)
+    cell._interrupt = None
+    assert TaskManager._collision(cell, 5)
+    assert cell._state == CellState.PAUSED and cell._interrupt == 'pause'
+    assert cell.alarms[0][0] == 'EX-14' and 'SAFE_STOP' in cell.alarms[0][1]
+
+
+def test_collision_ignored_unless_running():
+    cell = Cell(CellState.PAUSED)
+    assert not TaskManager._collision(cell, 5)
+    assert not cell.alarms
+
+
+def test_resume_refused_while_safety_stop_stays():
+    cell = Cell()
+    cell.safety_why = '재개 불가: 안전 정지'
+    r = press(TaskManager._on_resume, cell)
+    assert not r.success and cell._state == CellState.PAUSED

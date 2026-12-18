@@ -27,6 +27,8 @@ GRID_MM = [i * 0.5 for i in range(33)]      # dense.CURVE_D: 0 ~ 16 mm, 0.5 mm �
 LO_MM, HI_MM, STEP_MM = 5.0, 14.0, 3.0      # dense.CURVE_LO / HI / STEP
 VOID_PCT = 20.0                             # dense.CURVE_ONLY_PCT
 SINGLE_PCT = 22.0                           # dense.SINGLE_PCT: one point alone (+ its score)
+SINGLE_Z = 3.5                              # dense.SINGLE_Z: ... and its score at least this
+K_MM = ((6.0, 14.0), (11.0, 15.0))          # dense k1 = f14 - f6, k2 = f15 - f11 (18 mm press)
 X_MAX = 18.0
 
 
@@ -104,6 +106,52 @@ def sheet_pcts(curves, edge):
         for k, c in g.items():
             out[k] = curve_pct(c, every)
     return out
+
+
+def _robust(v):
+    """dense._robust: (v - 중앙값) / (1.4826 × 중앙 절대 편차). NaN은 그대로."""
+    ok = [x for x in v if math.isfinite(x)]
+    if not ok:
+        return list(v)
+    m = median(ok)
+    sd = 1.4826 * median(abs(x - m) for x in ok)
+    return [(x - m) / sd if sd > 0 and math.isfinite(x) else (0.0 if math.isfinite(x) else x)
+            for x in v]
+
+
+def _force_at(curve, d):
+    i = int(round(d / 0.5))
+    return curve[i] if 0 <= i < len(curve) and curve[i] is not None else math.nan
+
+
+def sheet_scores(curves, edge):
+    """
+    {칸: resample한 곡선} → {칸: 점수}. dense.judge의 z와 같은 식 (+ = 무름).
+
+    깊은 구간 강성 두 개(6→14 mm, 11→15 mm에서 힘이 오른 양)가 같은 묶음 중앙값보다 몇 %
+    낮은지를 시트 안 흩어짐(중앙 절대 편차)으로 나눠 평균하고, 시트 전체에서 한 번 더 같은
+    방식으로 맞춘 값. 0 = 시트의 보통 점, 3.5 이상 = 보통보다 아주 무름.
+    """
+    k = {}
+    for c, cur in curves.items():
+        if not cur:
+            continue
+        ks = [_force_at(cur, b) - _force_at(cur, a) for a, b in K_MM]
+        if all(math.isfinite(v) for v in ks):
+            k[c] = ks
+    zk = {c: [] for c in k}
+    for j in range(len(K_MM)):
+        for flag in (True, False):
+            g = [c for c in k if edge(c) == flag]
+            if not g:
+                continue
+            med = median(k[c][j] for c in g)
+            if med <= 0:
+                continue
+            for c, v in zip(g, _robust([1 - k[c][j] / med for c in g])):
+                zk[c].append(v)
+    cells = [c for c in zk if zk[c]]
+    return dict(zip(cells, _robust([sum(zk[c]) / len(zk[c]) for c in cells])))
 
 
 NEIGHBOURS = ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1))
@@ -259,11 +307,17 @@ class PairChart(QWidget):
         super().__init__(parent)
         self.c = colors
         self.title, self.rows, self.note = '', [], ''
-        self.setMinimumSize(260, 150)
+        self.score, self.corner = math.nan, False
+        self.setMinimumSize(260, 190)
 
-    def set_data(self, title, rows, note=''):
-        """rows: [(이름, 값 %)], 맨 앞은 이 점 자신, 나머지는 짝 평균."""
+    def set_data(self, title, rows, note='', score=math.nan, corner=False):
+        """
+        rows: [(이름, 값 %)], 맨 앞은 이 점 자신, 나머지는 짝 평균.
+
+        score: 이 점의 점수 (sheet_scores), corner: 네 모서리 (한 점 규칙에서 빠짐).
+        """
         self.title, self.rows, self.note = title, rows, note
+        self.score, self.corner = score, corner
         self.update()
 
     def paintEvent(self, _):
@@ -278,7 +332,8 @@ class PairChart(QWidget):
         p.setFont(QFont(self.font().family(), 9))
         p.setPen(QColor(c['muted']))
         p.drawText(QRectF(10, 22, w - 20, 16), Qt.AlignLeft | Qt.AlignVCenter,
-                   '붙은 두 점 평균 20 % ↑ 또는 한 점 혼자 22 % ↑(점수도 높음)면 기공')
+                   f'붙은 두 점 평균 {VOID_PCT:g} % ↑, 또는 한 점 혼자 {SINGLE_PCT:g} % ↑이면서 '
+                   f'점수 {SINGLE_Z:g} ↑면 기공')
         rows = [(n, v) for n, v in self.rows if math.isfinite(v)]
         if not rows:
             p.drawText(QRectF(10, 40, w - 20, h - 46), Qt.AlignCenter,
@@ -293,8 +348,17 @@ class PairChart(QWidget):
             who = best[0].replace('+ ', '').replace(' 평균', '')
             verdict, color = f'→ 기공: {who}과 평균 {best[1]:.0f} %', c['void']
         elif alone >= SINGLE_PCT:
-            verdict = f'→ 기공 후보: 이 점 혼자 {alone:.0f} % (점수도 높으면 기공)'
-            color = c['void']
+            sc = self.score
+            if self.corner:
+                verdict, color = f'→ 정상: 혼자 {alone:.0f} %지만 모서리라 한 점 규칙 안 씀', c['ok']
+            elif not math.isfinite(sc):
+                verdict, color = f'→ 기공 후보: 혼자 {alone:.0f} % (점수를 아직 못 셈)', c['void']
+            elif sc >= SINGLE_Z:
+                verdict = f'→ 기공: 혼자 {alone:.0f} % · 점수 {sc:.1f} ≥ {SINGLE_Z:g}'
+                color = c['void']
+            else:
+                verdict = f'→ 정상: 혼자 {alone:.0f} %지만 점수 {sc:.1f} < {SINGLE_Z:g}'
+                color = c['ok']
         elif best is None:
             verdict, color = '→ 붙은 이웃을 아직 안 쟀어요', c['muted']
         else:
@@ -302,7 +366,7 @@ class PairChart(QWidget):
         p.setPen(QColor(color))
         p.drawText(QRectF(10, 38, w - 20, 18), Qt.AlignLeft | Qt.AlignVCenter, verdict)
         p.setFont(QFont(self.font().family(), 9))
-        left, right, top, bottom = 104, 44, 60, 18
+        left, right, top, bottom = 104, 44, 60, 50
         pw = max(10, w - left - right)
         lo = min(-20.0, min(v for _, v in rows) - 5)
         hi = max(40.0, max(v for _, v in rows) + 5)
@@ -332,5 +396,13 @@ class PairChart(QWidget):
         y0 = top                                           # '이 점 혼자' row: its own line
         p.setPen(QPen(QColor(c['void']), 1, Qt.DotLine))
         p.drawLine(QPointF(x(SINGLE_PCT), y0), QPointF(x(SINGLE_PCT), y0 + rh))
-
+        # 점수: 한 점 규칙의 두 번째 조건 (깊은 강성이 이 시트의 보통 점보다 얼마나 낮은가)
+        sc = self.score
+        p.setFont(QFont(self.font().family(), 9))
+        p.setPen(QColor(c['void'] if math.isfinite(sc) and sc >= SINGLE_Z else c['muted']))
+        txt = (f'이 점 점수 {sc:.1f}' if math.isfinite(sc) else '이 점 점수 -') + \
+            f' (한 점 기공 기준 {SINGLE_Z:g} 이상) · 점수 = 깊은 곳(6~15 mm) 단단함이 이 시트의 ' \
+            '보통 점보다 얼마나 낮은지 (0 = 보통, 클수록 무름)'
+        p.drawText(QRectF(10, yb + 15, w - 20, 40), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap,
+                   txt)
         p.end()

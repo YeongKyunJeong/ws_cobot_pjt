@@ -11,6 +11,7 @@ from std_srvs.srv import Trigger
 def cell(home=None):
     c = MagicMock()
     c._weight_problem.return_value = ""
+    c._clear_safety_stop.return_value = ""             # no robot safety stop
     c._lock = threading.Lock()
     c._state, c._speed_set, c._home_first = CellState.READY, 50, False
     c._slot, c.slot_count = 1, 0                   # no slots: only the home step runs

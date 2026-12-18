@@ -40,7 +40,7 @@ from .guide import guide
 from .judge_help import method_html, point_reasons, reason_html, sheet_html
 from .live import DEPTH_MM, FORCE_BAR_N, meter
 from .press_chart import (
-    curve_pct, NEIGHBOURS, PairChart, PressChart, resample, sheet_pcts,
+    curve_pct, NEIGHBOURS, PairChart, PressChart, resample, sheet_pcts, sheet_scores,
 )
 from .widgets import (
     ArrowCombo, CELL_AT, dot_icon, GradeTile, JointSlider, label, Lamp, panel, ResultView,
@@ -2052,6 +2052,14 @@ class MainPage(QWidget):
             e['_curve'] = resample(e['trace'])
         return e['_curve']
 
+    def _sheet_scores(self, rec):
+        """이 시트 점들의 점수 (판정의 z와 같은 식, 점이 늘 때만 다시 셈)."""
+        n = len(rec['points'])
+        if rec.get('_scores', (None,))[0] != n:
+            curves = {k: self._curve(e) for k, e in rec['points'].items()}
+            rec['_scores'] = (n, sheet_scores(curves, is_edge))
+        return rec['_scores'][1]
+
     def _sheet_pcts(self, rec):
         """이 시트 점들의 곡선 % (점이 늘 때만 다시 셈)."""
         n = len(rec['points'])
@@ -2109,7 +2117,11 @@ class MainPage(QWidget):
                 if math.isfinite(v):
                     pairs.append((f'+ {DENSE_ORDER[k] + 1}번 평균', (pct + v) / 2))
             rows += sorted(pairs, key=lambda r: -r[1])
-        self.pair_chart.set_data('② 기공 판정 · 붙은 이웃과 함께 무른가', rows)
+        score = (self._sheet_scores(rec).get(cell, math.nan)
+                 if rec and cell is not None else math.nan)
+        corner = cell is not None and cell[0] in (0, 10) and cell[1] in (0, 10)
+        self.pair_chart.set_data('② 기공 판정 · 붙은 이웃과 함께 무른가', rows, score=score,
+                                 corner=corner)
 
     def _sheet_head(self, rec):
         now = rec['item'] == self.live_item and not rec['done']
