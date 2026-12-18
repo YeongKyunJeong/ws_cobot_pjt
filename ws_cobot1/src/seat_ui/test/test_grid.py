@@ -101,7 +101,8 @@ def test_signed_text_has_no_negative_zero():
 # ---------------------------------------------------------------- 판정 설명
 def test_method_mentions_every_step_and_grade():
     html = method_html()
-    for word in ('121점', '깊은 곳 확인', '테두리 40점', 'z', '큰 기공', '작은 기공', '합격', '재작업',
+    for word in ('121점', '점수 없음', '18 %', '10 %', '테두리 40점', '큰 기공', '작은 기공', '합격',
+                 '재작업',
                  '불합격', '수작업', '97점'):
         assert word in html
 
@@ -201,3 +202,25 @@ def test_parse_voids_reads_the_curve_note():
     v = parse_voids({'note': note})
     assert [x['numbers'] for x in v] == [[85, 86], [52]]
     assert v[1]['curve'] == 25.3 and v[1]['z'] == 4.5 and not v[1]['large']
+
+
+def test_parse_voids_reads_the_curve_only_note():
+    # 12-18 16:20: no score in the note any more
+    import math
+    from seat_ui.grid import parse_voids
+    note = ('작은 기공 (398, 70) 점 [85, 86] 곡선 22.8%; 작은 기공 (503, -2) 점 [52, 53] 곡선 18.9%; '
+            '최대 곡선 22.8%/18 점 [85, 86] (약한 점 13.9%/10)')
+    v = parse_voids({'note': note})
+    assert [x['numbers'] for x in v] == [[85, 86], [52, 53]]
+    assert v[1]['curve'] == 18.9 and math.isnan(v[1]['z'])
+
+
+def test_pair_chart_needs_both_points_soft(qt):
+    from seat_ui.press_chart import PairChart
+    colors = {k: '#888888' for k in ('panel', 'text', 'muted', 'cur', 'ref', 'void', 'ok')}
+    ch = PairChart(colors)
+    ch.resize(400, 300)
+    ch.set_data('t', [('이 점 혼자', 49.5, 49.5), ('+ 120번 평균', 27.6, 5.8)])
+    ch.grab()                                     # paints without error
+    ch.set_data('t', [('이 점 혼자', 20.1, 20.1), ('+ 53번 평균', 18.9, 17.8)])
+    ch.grab()

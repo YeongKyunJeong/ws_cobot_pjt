@@ -40,7 +40,7 @@ from .guide import guide, notice
 from .judge_help import method_html, point_reasons, reason_html, sheet_html
 from .live import DEPTH_MM, FORCE_BAR_N, meter
 from .press_chart import (
-    curve_pct, NEIGHBOURS, PairChart, PressChart, resample, sheet_deep, sheet_pcts,
+    curve_pct, NEIGHBOURS, PairChart, PressChart, resample, sheet_pcts,
 )
 from .widgets import (
     ArrowCombo, CELL_AT, dot_icon, GradeTile, JointSlider, label, Lamp, panel, ResultView,
@@ -2080,14 +2080,6 @@ class MainPage(QWidget):
             e['_curve'] = resample(e['trace'])
         return e['_curve']
 
-    def _sheet_deep(self, rec):
-        """이 시트 점들의 깊은 곳 비교 (한 점 규칙, 점이 늘 때만 다시 셈)."""
-        n = len(rec['points'])
-        if rec.get('_deep', (None,))[0] != n:
-            curves = {k: self._curve(e) for k, e in rec['points'].items()}
-            rec['_deep'] = (n, sheet_deep(curves, is_edge))
-        return rec['_deep'][1]
-
     def _sheet_pcts(self, rec):
         """이 시트 점들의 곡선 % (점이 늘 때만 다시 셈)."""
         n = len(rec['points'])
@@ -2137,18 +2129,15 @@ class MainPage(QWidget):
         self.chart.set_data(title, cur, group, note, pct)
         rows = []
         if cell is not None and math.isfinite(pct):
-            rows.append(('이 점 혼자', pct))
+            rows.append(('이 점 혼자', pct, pct))
             pairs = []
             for dr, dc in NEIGHBOURS:
                 k = (cell[0] + dr, cell[1] + dc)
                 v = pcts.get(k, math.nan)
                 if math.isfinite(v):
-                    pairs.append((f'+ {DENSE_ORDER[k] + 1}번 평균', (pct + v) / 2))
+                    pairs.append((f'+ {DENSE_ORDER[k] + 1}번 평균', (pct + v) / 2, min(pct, v)))
             rows += sorted(pairs, key=lambda r: -r[1])
-        deep = self._sheet_deep(rec).get(cell) if rec and cell is not None else None
-        corner = cell is not None and cell[0] in (0, 10) and cell[1] in (0, 10)
-        self.pair_chart.set_data('② 기공 판정 · 붙은 이웃과 함께 무른가', rows, deep=deep,
-                                 corner=corner)
+        self.pair_chart.set_data('② 기공 판정 · 붙은 이웃과 함께 무른가', rows)
 
     def _sheet_head(self, rec):
         now = rec['item'] == self.live_item and not rec['done']

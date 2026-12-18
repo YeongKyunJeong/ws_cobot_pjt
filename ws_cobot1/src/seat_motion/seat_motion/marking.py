@@ -123,7 +123,18 @@ SETTINGS = {
     'surface_press_mm': 0.0,
     'surface_touch_n': 0.5,
     'surface_rezero_s': (0.3, 0.9),
-    'surface_depth_mm': 10.0,       # no touch this far below the surface: failed stroke
+    # 12-18 16:02: the first try ended its move at 201.8 with the pen just on the sponge
+    # (soft Z lags ~3 mm), before any touch reading: 'no touch'. Go deeper.
+    'surface_depth_mm': 20.0,       # no touch this far below the surface: failed stroke
+    # 12-18 16:12: a touch read while moving (the moving Fz offset dips when the arm
+    # slows) stopped the pen in the air: after the stop Fz was back to its air value.
+    # So every stop is checked at rest: Fz (median) minus the air Fz at rest before the
+    # move must be >= surface_confirm_n (touch on the sponge: +1.5..+2.2 N, air -0.4).
+    # Else step down surface_step_mm at a time (at rest, same check) to the bottom.
+    'surface_confirm_n': 0.8,
+    'surface_step_mm': 0.5,
+    'surface_rest_s': 0.25,         # wait at rest before each check (compliance settles)
+    'surface_air_settle_s': 0.6,    # extra wait before the air reading (the arm floats up)
     'floor_z_mm': 115.9,
     'floor_clear_mm': 5.0,
     # k is also saved here and read at the next start, so after one learning run the
@@ -209,7 +220,8 @@ SETTINGS = {
     # 12-18: the pen in the cap leans 5-10 deg counter-clockwise about base +Y (user):
     # its axis goes down toward -x. Press (and pull out at the pick) along that axis:
     # x moves tan(tilt) per mm of z. Negative = the other way; 0 = straight down.
-    'pen_cap_tilt_deg': 7.0,
+    # 12-18 16:20 (user): no tilt, straight down (and straight up at the pick).
+    'pen_cap_tilt_deg': 0.0,
     'pen_seated_mm': 3.0,
     # 12-18 13:59: a press that leaves the pen above this is on the rim, not in the
     # hole: spiral search instead of failing (in the hole the press goes below it).
@@ -709,6 +721,10 @@ class Marking:
             stx = s['pen_insert_stiffness']
         k = stx[2] / 1000.0                                # N/mm
         lean = math.tan(math.radians(s.get('pen_cap_tilt_deg', 0.0)))
+        # 12-18 16:03 / 16:12: re-aimed from where the pen was, the soft XY walked it
+        # -y by 9 mm in 4 s (first stop dy -1.7 / -1.5, the end -10.5 / -10.1). The xy
+        # target stays where the pen went into the cap; only z is re-aimed.
+        start = list(self._now())
         floor = p[2] - s['pen_press_below_mm']
         vel, acc = self._va('probe')
         t0, last, still = time.monotonic(), before, 0
@@ -719,9 +735,9 @@ class Marking:
                     self._halt(kind)
                     raise Stopped(kind)
                 now = list(self._now())
-                target = list(now)
+                target = list(start)
                 target[2] = max(floor, now[2] - s['pen_press_n'] / k)
-                target[0] -= (now[2] - target[2]) * lean   # down the cap's axis
+                target[0] -= (start[2] - target[2]) * lean   # down the cap's axis
                 self._call(dr.amovel(posx(target), vel=vel, acc=acc), 'amovel')
                 time.sleep(0.2)
                 z = self._now()[2]
@@ -936,7 +952,7 @@ class Marking:
             self._move(self._pose(x0, y0, above), 'travel')
         if surface is not None:
             z = self._probe(x0, y0, above, bottom, touch_n=s['surface_touch_n'],
-                            rezero=s['surface_rezero_s'])
+                            rezero=s['surface_rezero_s'], confirm=True)
         else:
             z = self._probe(x0, y0, above, bottom)
         link = {'probe_mode': mode, 'probe_start_z': above, 'insp_contact_z': contact}
@@ -1076,8 +1092,13 @@ class Marking:
         f = self.dr.get_tool_force()
         return float(f[2]) if isinstance(f, (list, tuple)) and len(f) > 2 else 0.0
 
-    def _probe(self, x, y, z_from, z_to, touch_n=None, rezero=None):
-        """Go down from z_from toward z_to; return the TCP z at touch or None."""
+    def _probe(self, x, y, z_from, z_to, touch_n=None, rezero=None, confirm=False):
+        """
+        Go down from z_from toward z_to; return the TCP z at touch or None.
+
+        confirm: decide the touch at rest (see surface_confirm_n), stepping down
+        if the pen stopped in the air or the move ended without a touch reading.
+        """
         s = self.s
         self._move(self._pose(x, y, z_from), 'travel')
         if s['virtual_touch']:                # no sheet in the emulator: assume the touch
@@ -1091,11 +1112,17 @@ class Marking:
         self._stop_z = None
         try:
             self._zero_force()
+            air = None
+            if confirm:
+                time.sleep(s['surface_air_settle_s'])
+                air = self._rest_fz()
             self._call(self.dr.amovel(self._posx(x, y, z_to), vel=s['probe_vel'],
                                       acc=s['probe_acc']), 'amovel')
             touched = self._wait(touch=True, touch_n=touch_n,
                                  rezero=rezero or s.get('probe_rezero_s') or None)
-            if touched:
+            if confirm:
+                touched = self._confirm_touch(x, y, z_to, air, touched)
+            elif touched:
                 self._stop_z = self._now()[2]       # where the pen stopped (force felt)
         finally:
             if s['probe_compliance']:
@@ -1103,6 +1130,45 @@ class Marking:
         if touched:
             self.log(f'펜 접촉 z {self._touch_z:.1f}, 멈춘 z {self._stop_z:.1f}')
         return self._touch_z if touched else None
+
+    def _rest_fz(self, n=8):
+        """Median Fz over n polls (20 ms apart), the arm at rest."""
+        v = []
+        for _ in range(n):
+            v.append(self._fz())
+            time.sleep(0.02)
+        return sorted(v)[len(v) // 2]
+
+    def _confirm_touch(self, x, y, z_to, air, touched):
+        """
+        At rest: is the pen on the sheet? Else step down until it is (or z_to).
+
+        Sets _stop_z (and _touch_z if no touch was read) and returns True, or
+        False at z_to without contact.
+        """
+        s = self.s
+        if self.dr.check_motion() != 0:
+            self._stop(self.dr.DR_QSTOP)
+        step = s['surface_step_mm']
+        for i in range(int(abs(self._now()[2] - z_to) / step) + 2):
+            time.sleep(s['surface_rest_s'])
+            push = self._rest_fz() - air
+            z = self._now()[2]
+            if push >= s['surface_confirm_n']:
+                if i or not touched:
+                    self.log(f'펜 접촉 확인: 멈춘 뒤 힘 {push:+.1f} N, z {z:.1f} '
+                             f'({i}번 {step:g} mm씩 더 내림)')
+                    self._touch_z = z
+                self._stop_z = z
+                return True
+            if i == 0 and touched:
+                self.log(f'펜 공중 멈춤: 멈춘 뒤 힘 {push:+.1f} N (공중) → {step:g} mm씩 내림')
+            if z - step < z_to:
+                return False
+            self._call(self.dr.amovel(self._posx(x, y, z - step), vel=s['probe_vel'],
+                                      acc=s['probe_acc']), 'amovel')
+            self._wait()
+        return False
 
     def _zero_force(self):
         """Settle, then the median Fz as the zero (Fz swings 1-3 N after a fast move)."""

@@ -312,9 +312,25 @@ def pose_error(p, q):
     return math.dist(p[:3], q[:3]), math.degrees(2*math.acos(min(1., dot)))
 
 
+# 12-18 16:13: holding the sheet the RG2 'busy' bit came on for a moment right before the
+# release (the sponge settles in the fingers), and the place step failed with the sheet
+# still in the gripper. Wait this long for it to clear before calling it busy.
+BUSY_WAIT_S = 1.5
+
+
+def wait_not_busy(gripper, timeout=BUSY_WAIT_S):
+    """Poll until the busy bit is off (or timeout); returns the last (flags, width)."""
+    flags, width = gripper.status()
+    deadline = monotonic() + timeout
+    while flags & 1 and monotonic() < deadline:
+        sleep(0.1)
+        flags, width = gripper.status()
+    return flags, width
+
+
 def verify_idle(gripper, label):
     # status() still rejects Modbus faults and safety switch errors.
-    flags, _ = gripper.status()
+    flags, _ = wait_not_busy(gripper)
     if flags & 1:
         raise RuntimeError(f'{label}: RG2 동작 중')
 
@@ -374,9 +390,11 @@ class RG2:
         return flags, width
 
     def set_width(self, width_mm, *, grip_force_n=GRIP_FORCE_N, close_force_n=ALIGN_FORCE_N):
-        flags, current = self.status()
         if width_mm not in (0, CLOSE, OPEN):
             raise ValueError('RG2 목표 폭 오류')
+        flags, current = wait_not_busy(self)
+        if width_mm == OPEN:
+            flags &= ~1                 # opening is the safe way: a late busy bit is fine
         if flags & 1 or (width_mm in (0, CLOSE) and (flags & 2 or current < OPEN - 2)):
             raise RuntimeError(f'RG2 초기 상태 확인 필요: {current:.1f} mm, 상태=0x{flags:04x}')
         # RG2 registers use tenths of a newton and tenths of a millimetre.

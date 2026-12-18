@@ -12,9 +12,9 @@ contact (+12 mm) and may go up to 10 mm above the start Z.
 Judge (local_tests/analyze_dense.py v3): every point re-zeroed from the air
 just above the touch; deep stiffness F(end-1)-F(6) and F(end)-F(end-4) against
 its group (EDGE ring / INNER), robust z (+ = softer). Void (12-18, 30 mm minimum):
-a pair of touching points (corners out) over both the curve criterion (slope of the
-force-depth curve 5-14 mm, % softer than the group median curve) and the score
-criterion (pair mean z); see CURVE_PCT / PAIR_Z. LARGE = 3+ points. FAIL: a LARGE
+a pair of touching points whose force-depth curve (slope 5-14 mm, % softer than
+the group median curve) is soft on both: see PAIR_PCT / PAIR_MIN_PCT. No score
+(12-18 16:20). LARGE = 3+ points. FAIL: a LARGE
 void or 2+ voids, REWORK: one void, PASS: none. The result note gives each
 criterion's strongest pair, so a near miss shows.
 
@@ -55,23 +55,20 @@ LIFT_ACC, TRAVEL_ACC, GRIP_TOL = 250.0, 400.0, 1.0
 OUT_MM = 6.0                # lift to this far above the contact before moving sideways
 ARRIVE_MM = 0.15            # stop the planned stroke this close to its end
 MIN_AIR_MM = 1.0
-# 12-18 (local): void criteria for the 30 mm minimum void, both on PAIRS of
-# touching points (a 30 mm void always spans two 24 mm grid points), corners left
-# out. A = force-depth curve: the slope dF/dd over 3 mm steps from 5 to 14 mm past
-# the contact against its group's median curve, % softer, pair mean >= CURVE_PCT.
-# B = score: the robust z (deep stiffness, + = softer), pair mean >= PAIR_Z.
-# Set from the only 30 mm void at the cell settings (v5: A 21.0 %, B 3.5) and the
-# normal sheets (cell 12-18: A 16.8 %, B 2.7; v3 hand-placed: 11.4 %, 1.6), at the
-# middle. A void needs both. The 12-17 v1 / v3 voids (fingers half open, A 13.5-14.1 %,
-# B 2.4-2.8) stay under them.
+# Void criterion (12-18 16:20, curve only, the score is gone). A = force-depth curve:
+# the slope dF/dd over 3 mm steps from 5 to 14 mm past the contact against its group's
+# median curve (EDGE ring 40 / INNER 81), % softer. A 30 mm void always reaches two
+# touching grid points (24 mm apart, diagonals too): a pair is a void when its mean is
+# >= PAIR_PCT and the weaker point alone >= PAIR_MIN_PCT (both are soft; one soft
+# point with a normal neighbour is the sheet's creep at a corner, not a void).
+# Replayed on the 11 cell scans of 12-18: normal sheets' strongest such pair 14.3 %
+# (161139 [55, 56]); the test sheet's voids 18.9 % ([52, 53] 16:02, [51, 52] 14:18)
+# to 43 %; the corner void [10, 11, 13] 23.5 %. The 20 % pair / 22 % + score single
+# rule missed [52, 53] at 16:02 (20.1 / 17.8 %) and called the last corner's creep
+# (#121 49.5 %, its neighbours 5.5 / 5.8 %) a large void at 16:11.
 CURVE_D = np.arange(0.0, 16.01, 0.5)
 CURVE_LO, CURVE_HI, CURVE_STEP = 5.0, 14.0, 3.0
-CURVE_PCT, PAIR_Z = 19.0, 3.1
-# 12-18: curve criterion only (no score), corners included, 20 %. Replayed on
-# the scans with the current grip: normals max 17.1 % (no void), every >= 30 mm void
-# found (12-18 12:09: #5 corner 30 mm as [10, 11, 13], 50 and 60 mm; 12-17 v5: 21 %).
-# The score missed the corner 30 mm (z 2.2). False: the two-criteria rule above.
-CURVE_ONLY, CURVE_ONLY_PCT, CURVE_ONLY_CORNERS = True, 20.0, True
+PAIR_PCT, PAIR_MIN_PCT = 18.0, 10.0
 # 12-18 13:30: the sponge creeps -x during the scan (12:50: the last corner,
 # x 575, read 22.7-57.1 % on a normal area). Halfway, right after the middle row ends
 # at its -x point, push the sheet back the way Load aligns it (motion_server '1차 밀기'):
@@ -80,7 +77,9 @@ CURVE_ONLY, CURVE_ONLY_PCT, CURVE_ONLY_CORNERS = True, 20.0, True
 # version (scan orientation, z 155.5 = 8 mm into the top, to x 290) did not push it home:
 # the top layer gave instead. Only +x here (the alignment also turns 10 deg on the way).
 RESEAT = True
-RESEAT_AFTER = (5, 0)           # (row, col): the middle row ends here, at -x
+# 12-18 16:20: once was not enough (the sheet crept again before the end). Three times,
+# at the -x ends of rows 3, 5 and 7 (points 44, 66, 88 of the -x edge line).
+RESEAT_AFTER = ((3, 0), (5, 0), (7, 0))   # (row, col): these rows end here, at -x
 RESEAT_TO = (299.2, 27.0)       # TCP x, y at the end of '1차 밀기' (P['x1'] + GripperDA 208)
 RESEAT_Z = 128.0                # motion_server ALIGN_TCP_Z_MM
 RESEAT_ABC = (11.33, -178.73, 101.29)   # P['x1'] orientation
@@ -93,13 +92,10 @@ RESEAT_Y = True
 RESEAT_Y_TO = (472.4, -135.3)   # TCP x, y at the end of '2차 밀기' (P['y1'] + GripperDA 208)
 RESEAT_Y_ABC = (134.12, 177.37, -47.8)  # P['y1'] orientation
 RESEAT_Y_SPEED = 80.0           # mm/s (quick)
-# 12-18 14:10: a 30 mm void centred on a grid point reaches only that point (its
-# neighbours are 24 mm away, the void's edge 15 mm): #52 read 25.3 % (score 4.5) alone,
-# its neighbours 12.5 % at most, pair mean 18.9 %: missed. So one point also counts when
-# both its curve and its score are clearly soft. Normal scans: highest single point
-# 18.4 % / score 2.9 (non-corner); real voids 25.3-46 % / 4.5-5.2. Thresholds in between.
-# Corners never alone (the sheet's creep shows there). False: pairs only.
-SINGLE, SINGLE_PCT, SINGLE_Z = True, 22.0, 3.5
+# 12-18 16:09: after the +y lift a separate ~3 deg turn back to the scan orientation
+# ran in ~0.2 s (wrist 30 deg/s, a click). Now the lift itself turns back (over 57 mm)
+# and every reseat move turns at most RESEAT_TURN_DEG_S.
+RESEAT_TURN_DEG_S = 30.0
 MARK_SIZE_MM = 30.0
 
 
@@ -118,30 +114,32 @@ def grid(start_pose, spacing=24.0):
 
 
 def reseat(driver, hover, contacts, top, monitor, log):
-    """Push the sheet back +x like the Load alignment (see RESEAT). Returns what it did."""
+    """Push the sheet back +x, then +y, like the Load alignment (see RESEAT)."""
+    def mv(pose, speed=None):
+        driver.move(pose, monitor=monitor, speed_limit=speed,
+                    rotation_limit=RESEAT_TURN_DEG_S)
+
     t = time.monotonic()
     x1, y = RESEAT_TO
     z = RESEAT_Z
     x0 = x1 - RESEAT_RUN_MM
-    out = [x0, y, top, *RESEAT_ABC]
-    driver.move(out, monitor=monitor)                       # turn the wrist up here
-    driver.move([x0, y, z, *RESEAT_ABC], monitor=monitor)
-    driver.move([x1, y, z, *RESEAT_ABC], monitor=monitor, speed_limit=RESEAT_SPEED)
-    driver.move([x1 - RESEAT_BACK_MM, y, z, *RESEAT_ABC], monitor=monitor)
-    driver.move([x1 - RESEAT_BACK_MM, y, top, *RESEAT_ABC], monitor=monitor)
+    mv([x0, y, top, *RESEAT_ABC])                        # turn the wrist up here
+    mv([x0, y, z, *RESEAT_ABC])
+    mv([x1, y, z, *RESEAT_ABC], RESEAT_SPEED)
+    mv([x1 - RESEAT_BACK_MM, y, z, *RESEAT_ABC])
     info = {'x_from': x0, 'x_to': x1, 'y': y, 'z': z}
-    last = [x1 - RESEAT_BACK_MM, y, top]
     if RESEAT_Y:
+        mv([x1 - RESEAT_BACK_MM, y, top, *RESEAT_ABC])
         xy, y1 = RESEAT_Y_TO
         y0 = y1 - RESEAT_RUN_MM
-        driver.move([xy, y0, top, *RESEAT_Y_ABC], monitor=monitor)      # over, turned
-        driver.move([xy, y0, z, *RESEAT_Y_ABC], monitor=monitor)
-        driver.move([xy, y1, z, *RESEAT_Y_ABC], monitor=monitor, speed_limit=RESEAT_Y_SPEED)
-        driver.move([xy, y1 - RESEAT_BACK_MM, z, *RESEAT_Y_ABC], monitor=monitor)
-        driver.move([xy, y1 - RESEAT_BACK_MM, top, *RESEAT_Y_ABC], monitor=monitor)
+        mv([xy, y0, top, *RESEAT_Y_ABC])                 # over, turned
+        mv([xy, y0, z, *RESEAT_Y_ABC])
+        mv([xy, y1, z, *RESEAT_Y_ABC], RESEAT_Y_SPEED)
+        mv([xy, y1 - RESEAT_BACK_MM, z, *RESEAT_Y_ABC])
+        mv([xy, y1 - RESEAT_BACK_MM, top, *hover[3:]])   # up, turning back on the way
         info.update(y_from=y0, y_to=y1, x_y=xy)
-        last = [xy, y1 - RESEAT_BACK_MM, top]
-    driver.move([*last, *hover[3:]], monitor=monitor)                    # turn back
+    else:
+        mv([x1 - RESEAT_BACK_MM, y, top, *hover[3:]])
     info['s'] = time.monotonic() - t
     log.info(f"dense: sheet pushed back +x {x0:.0f} -> {x1:.1f} at y {y:.1f} z {z:.0f}"
              + (f", +y {info['y_from']:.0f} -> {info['y_to']:.1f} at x {info['x_y']:.1f}"
@@ -351,8 +349,10 @@ def scan(driver, gripper, settings, *, log, on_start=None, on_point=None, on_don
             result['points'].append(r)
             if on_point:
                 on_point(r)
-            if RESEAT and (p['row'], p['col']) == RESEAT_AFTER and i + 1 < len(pts):
-                result['reseat'] = reseat(driver, hover, contacts, top, transfer, log)
+            if RESEAT and (p['row'], p['col']) in RESEAT_AFTER and i + 1 < len(pts):
+                result.setdefault('reseats', []).append(
+                    reseat(driver, hover, contacts, top, transfer, log))
+                result['reseat'] = result['reseats'][0]
     finally:
         result['total_s'] = time.monotonic() - started
         lifted = False
@@ -449,7 +449,7 @@ def curve_softness(rows):
 
 
 def judge(run):
-    """(rows, voids). rows: z (+ = softer, NaN = not used), loss_pct (+ = softer)."""
+    """(rows, voids). rows: curve_pct (+ = softer), loss_pct (deep stiffness, + = softer)."""
     rows = curves(run)
     if not rows:
         return rows, []
@@ -457,28 +457,24 @@ def judge(run):
     nc = max(r['col'] for r in rows) + 1
     for r in rows:
         r['edge'] = r['row'] in (0, nr - 1) or r['col'] in (0, nc - 1)
-        r['z'] = r['loss_pct'] = float('nan')
+        r['loss_pct'] = float('nan')
+    # loss_pct only for the 27-point stiffness map (not for the judge).
     use = [r for r in rows if r['valid'] and np.isfinite(r['k1']) and np.isfinite(r['k2'])]
     for r in use:
-        r['zk'], r['lk'] = [], []
+        r['lk'] = []
     for key in ('k1', 'k2'):
         for edge in (True, False):
             g = [r for r in use if r['edge'] == edge]
             if not g:
                 continue
             loss = 1 - np.array([r[key] for r in g]) / np.median([r[key] for r in g])
-            for r, v, lo in zip(g, _robust(loss), loss):
-                r['zk'].append(v)
+            for r, lo in zip(g, loss):
                 r['lk'].append(lo)
-    for r, v in zip(use, _robust([np.mean(r['zk']) for r in use])):
-        r['z'] = float(v)
+    for r in use:
         r['loss_pct'] = float(100 * np.mean(r['lk']))
     curve_softness(rows)
-    corner = {(0, 0), (0, nc - 1), (nr - 1, 0), (nr - 1, nc - 1)}
-    if CURVE_ONLY and CURVE_ONLY_CORNERS:
-        corner = set()
     at = {(r['row'], r['col']): r for r in rows
-          if (r['row'], r['col']) not in corner and r['valid']}
+          if r['valid'] and np.isfinite(r['curve_pct'])}
     pairs = []
     for k, r in at.items():
         for d in ((0, 1), (1, 0), (1, 1), (1, -1)):
@@ -486,25 +482,13 @@ def judge(run):
             if q is None:
                 continue
             a = (r['curve_pct'] + q['curve_pct']) / 2
-            b = (r['z'] + q['z']) / 2
-            if CURVE_ONLY and np.isfinite(a):
-                pairs.append({'keys': (k, (q['row'], q['col'])), 'a': a,
-                              'b': b if np.isfinite(b) else float('-inf'),
-                              'hit_a': a >= CURVE_ONLY_PCT, 'hit_b': True})
-            elif np.isfinite(a) and np.isfinite(b):
-                pairs.append({'keys': (k, (q['row'], q['col'])), 'a': a, 'b': b,
-                              'hit_a': a >= CURVE_PCT, 'hit_b': b >= PAIR_Z})
-    if CURVE_ONLY and SINGLE:
-        real_corner = {(0, 0), (0, nc - 1), (nr - 1, 0), (nr - 1, nc - 1)}
-        for k, r in at.items():
-            if (k not in real_corner and np.isfinite(r['curve_pct']) and np.isfinite(r['z'])
-                    and r['curve_pct'] >= SINGLE_PCT and r['z'] >= SINGLE_Z):
-                pairs.append({'keys': (k, k), 'a': r['curve_pct'], 'b': r['z'],
-                              'hit_a': True, 'hit_b': True, 'single': True})
-    hit = [p for p in pairs if p['hit_a'] and p['hit_b']]
+            lo = min(r['curve_pct'], q['curve_pct'])
+            pairs.append({'keys': (k, (q['row'], q['col'])), 'a': a, 'min': lo,
+                          'hit': a >= PAIR_PCT and lo >= PAIR_MIN_PCT})
+    hit = [p for p in pairs if p['hit']]
     # Touching hit pairs form one void.
     seen, voids = set(), []
-    for p in sorted(hit, key=lambda p: -(p['a'] if CURVE_ONLY else p['b'])):
+    for p in sorted(hit, key=lambda p: -p['a']):
         if p['keys'][0] in seen:
             continue
         group, todo = set(), set(p['keys'])
@@ -518,23 +502,19 @@ def judge(run):
                     todo |= set(h['keys']) - group
         seen |= group
         mine = [h for h in hit if set(h['keys']) <= group]
-        w = np.array([max(at[c]['curve_pct' if CURVE_ONLY else 'z'], 0.1)
-                      if np.isfinite(at[c]['curve_pct' if CURVE_ONLY else 'z']) else 0.1
-                      for c in group])
+        w = np.array([max(at[c]['curve_pct'], 0.1) for c in group])
         voids.append({
             'size': 'LARGE' if len(group) >= 3 else 'SMALL',
             'x': float(np.average([at[c]['x'] for c in group], weights=w)),
             'y': float(np.average([at[c]['y'] for c in group], weights=w)),
             'points': sorted(at[c]['idx'] for c in group),
-            'z': round(max(h['b'] for h in mine), 1)
-            if np.isfinite(max(h['b'] for h in mine)) else 0.0,
             'curve_pct': round(max(h['a'] for h in mine), 1)})
-    # For the log: the strongest pair of each criterion, also below the line.
-    for key in ('a', 'b'):
-        top = max(pairs, key=lambda p: p[key], default=None)
-        if top is not None:
-            rows[0][f'top_{key}'] = {'value': round(top[key], 2),
-                                     'points': sorted(at[c]['idx'] for c in top['keys'])}
+    # For the log: the strongest pair (both points soft), also below the line.
+    top = max((p for p in pairs if p['min'] >= PAIR_MIN_PCT), key=lambda p: p['a'],
+              default=None) or max(pairs, key=lambda p: p['a'], default=None)
+    if top is not None:
+        rows[0]['top_a'] = {'value': round(top['a'], 2), 'min': round(top['min'], 2),
+                            'points': sorted(at[c]['idx'] for c in top['keys'])}
     return rows, voids
 
 
@@ -565,23 +545,18 @@ def grade(rows, voids, press27, board_z=None):
                                  size_mm=MARK_SIZE_MM, drawn=Mark.PENDING))
         out['reasons'].append(f"{'큰' if v['size'] == 'LARGE' else '작은'} 기공 "
                               f"({v['x']:.0f}, {v['y']:.0f}) 점 {v['points']} "
-                              f"곡선 {v['curve_pct']}% 점수 {v['z']}")
+                              f"곡선 {v['curve_pct']}%")
     if voids:
-        main = max(voids, key=lambda v: (v['size'] == 'LARGE', len(v['points']), v['z']))
+        main = max(voids, key=lambda v: (v['size'] == 'LARGE', len(v['points']),
+                                         v['curve_pct']))
         out.update(defect_type=R.VOID, defect_x_mm=main['x'], defect_y_mm=main['y'])
     else:
         out['reasons'].append('기공 없음 (고밀도 121점)')
     if rows:
-        ta, tb = rows[0].get('top_a'), rows[0].get('top_b')
-        if ta and tb:
-            if CURVE_ONLY:
-                out['reasons'].append(f"최대 곡선 {ta['value']:.1f}%/{CURVE_ONLY_PCT:g} 점 "
-                                      f"{ta['points']} (곡선 기준만), 참고 점수 "
-                                      f"{tb['value']:.1f} 점 {tb['points']}")
-            else:
-                out['reasons'].append(f"최대 곡선 {ta['value']:.1f}%/{CURVE_PCT:g} 점 "
-                                      f"{ta['points']}, 최대 점수 {tb['value']:.1f}/"
-                                      f"{PAIR_Z:g} 점 {tb['points']}")
+        ta = rows[0].get('top_a')
+        if ta:
+            out['reasons'].append(f"최대 곡선 {ta['value']:.1f}%/{PAIR_PCT:g} 점 {ta['points']}"
+                                  f" (약한 점 {ta['min']:.1f}%/{PAIR_MIN_PCT:g})")
     return out
 
 
@@ -598,7 +573,7 @@ def to_msg(item, kind, idx, zone, x, y, contact, depth, force, stiffness, ok=Tru
 def save_judge(path, rows, voids, judged):
     """Write the judge beside the scan file: per point values, voids, thresholds, grade."""
     keep = ('idx', 'x', 'y', 'row', 'col', 'contact', 'air', 'valid', 'depth', 'force',
-            'k1', 'k2', 'z', 'loss_pct', 'curve_pct', 'edge')
+            'k1', 'k2', 'loss_pct', 'curve_pct', 'edge')
 
     def num(v):
         if isinstance(v, (bool, np.bool_)):
@@ -608,14 +583,11 @@ def save_judge(path, rows, voids, judged):
             return v if math.isfinite(v) else None
         return v
     out = {
-        'thresholds': {'curve_pct': CURVE_PCT, 'pair_z': PAIR_Z, 'curve_mm': [
-            CURVE_LO, CURVE_HI, CURVE_STEP], 'curve_only': CURVE_ONLY,
-            'curve_only_pct': CURVE_ONLY_PCT, 'corners': CURVE_ONLY_CORNERS,
-            'single': SINGLE, 'single_pct': SINGLE_PCT, 'single_z': SINGLE_Z},
+        'thresholds': {'pair_pct': PAIR_PCT, 'pair_min_pct': PAIR_MIN_PCT,
+                       'curve_mm': [CURVE_LO, CURVE_HI, CURVE_STEP]},
         'grade': int(judged['grade']), 'reasons': judged.get('reasons', []),
         'voids': voids,
         'top_curve': rows[0].get('top_a') if rows else None,
-        'top_score': rows[0].get('top_b') if rows else None,
         'points': [{k: num(r.get(k)) for k in keep} for r in rows],
     }
     p = Path(path)

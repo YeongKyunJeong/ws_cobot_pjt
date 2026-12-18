@@ -8,8 +8,9 @@ class Driver:
     def __init__(self):
         self.moves = []
 
-    def move(self, target, *, monitor, speed_limit=None):
+    def move(self, target, *, monitor, speed_limit=None, rotation_limit=None):
         monitor()
+        assert rotation_limit == dense.RESEAT_TURN_DEG_S
         self.moves.append((list(target), speed_limit))
 
 
@@ -39,7 +40,8 @@ def test_reseat_pushes_only_plus_x_like_the_load_alignment():
     assert poses[6][:3] == [xy, y1 - dense.RESEAT_RUN_MM, dense.RESEAT_Z]
     assert poses[7][:3] == [xy, y1, dense.RESEAT_Z] and d.moves[7][1] == dense.RESEAT_Y_SPEED
     assert poses[8][:3] == [xy, y1 - 10.0, dense.RESEAT_Z]       # back 10 mm (-y)
-    assert poses[9][2] == 185.0 and len(poses) == 11             # up, then turn back
+    assert poses[9][2] == 185.0 and len(poses) == 10             # up, turning back on the way
+    assert poses[9][:2] == [xy, y1 - 10.0] and poses[9][3:] == hover[3:]
     assert all(p[0] == xy for p in poses[5:])                    # the +y part: no x
 
 
@@ -51,3 +53,9 @@ def test_reseat_matches_motion_alignment_end():
     end = m.gripper_tcp(m.P['y1'])
     assert abs(end[0] - dense.RESEAT_Y_TO[0]) < 0.3 and abs(end[1] - dense.RESEAT_Y_TO[1]) < 0.3
     assert tuple(m.P['y1'][3:]) == dense.RESEAT_Y_ABC
+
+
+def test_reseat_three_times_on_the_minus_x_edge():
+    assert dense.RESEAT_AFTER == ((3, 0), (5, 0), (7, 0))
+    order = {(p['row'], p['col']): i + 1 for i, p in enumerate(dense.grid([335.0, -97.5]))}
+    assert [order[k] for k in dense.RESEAT_AFTER] == [44, 66, 88]

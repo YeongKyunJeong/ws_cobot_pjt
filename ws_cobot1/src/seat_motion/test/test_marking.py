@@ -692,3 +692,49 @@ def test_sheet_height_never_brings_the_tip_near_the_floor():
     m.run([mark(Mark.X)], surface=surface)
     floor = m.s['floor_z_mm'] + m.s['pen_len_mm'] + m.s['floor_clear_mm']
     assert min(_sheet_zs(robot)) == pytest.approx(floor)
+
+
+def _on_sheet_robot(z):
+    robot = FakeRobot()
+    robot.holding = True
+    robot.pos = [455.0, -1.5, z, *robot.HOME[3:]]
+    return robot
+
+
+def test_a_stop_in_the_air_steps_down_to_the_sheet():
+    # 12-18 16:12: stopped in the air on a moving-Fz dip; at rest Fz is the air value
+    top = REAL['sheet_top_z'] + TIP                      # pen tip on the sheet
+    robot = _on_sheet_robot(top + 2.0)
+    m = make(robot)
+    assert m._confirm_touch(455.0, -1.5, top - 20.0, 0.0, True)
+    assert top - 1.0 < m._stop_z < top                   # half-mm steps until it pushes
+    assert m._touch_z == m._stop_z
+
+
+def test_a_move_that_ends_on_the_sheet_counts_as_a_touch():
+    # 12-18 16:02: the move ended on the sponge before any touch reading: no retry
+    top = REAL['sheet_top_z'] + TIP
+    robot = _on_sheet_robot(top - 1.0)
+    m = make(robot)
+    assert m._confirm_touch(455.0, -1.5, top - 1.0, 0.0, False)
+    assert m._stop_z == pytest.approx(top - 1.0) and not robot.moves
+
+
+def test_no_sheet_down_to_the_bottom_is_no_touch():
+    robot = _on_sheet_robot(300.0)
+    robot.no_touch = 1
+    m = make(robot)
+    assert not m._confirm_touch(455.0, -1.5, 297.0, 0.0, True)
+
+
+def test_press_in_keeps_the_xy_where_the_pen_went_in():
+    # 12-18: re-aimed from where the pen was, soft XY walked it -y by 9 mm
+    robot = FakeRobot()
+    robot.holding = True
+    p = list(REAL['pen_pick_pose'])
+    robot.pos = [p[0] + 5.0, p[1] + 1.3, p[2] + 6.0, *p[3:]]
+    m = make(robot, pen_cap_tilt_deg=REAL['pen_cap_tilt_deg'])
+    m._press_in(p, {}, fail=False)
+    xy = {tuple(round(v, 3) for v in b[:2]) for _, b in robot.moves}
+    assert xy == {(round(p[0] + 5.0, 3), round(p[1] + 1.3, 3))}
+    assert REAL['pen_cap_tilt_deg'] == 0.0               # straight down (user, 12-18)
