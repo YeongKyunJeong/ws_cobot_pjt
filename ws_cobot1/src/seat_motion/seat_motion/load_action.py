@@ -97,7 +97,7 @@ class LoadServer:
             result.code = Load.Result.OK
             result.message = '정렬 및 홈 복귀 완료'
         except Exception as exc:
-            if isinstance(exc, WeightFault):
+            if started and isinstance(exc, WeightFault):
                 n.weight.trip(handle.request.item_id, pose, exc)
             if started:
                 n.uncertain = True

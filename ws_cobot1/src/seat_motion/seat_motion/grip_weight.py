@@ -58,6 +58,22 @@ class GripWeight:
         node.create_service(Trigger, '~/sample_lift_fz', self.sample_service,
                             callback_group=MutuallyExclusiveCallbackGroup())
 
+        node.create_service(Trigger, '~/check_weight_ready', self.ready,
+                            callback_group=MutuallyExclusiveCallbackGroup())
+
+    def ready(self, req, res):
+        try:
+            for pose in POSES:
+                calibration(self.path, pose)
+            first = self.fresh()[0]
+            sleep(.05)
+            self.fresh(first)
+            res.success = True
+            res.message = '세 자세 보정 및 Fz 수신 확인'
+        except WeightFault as exc:
+            res.message = str(exc)
+        return res
+
     def receive(self, msg):
         self.frame = tuple(msg.data)
 

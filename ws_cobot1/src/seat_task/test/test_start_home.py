@@ -10,6 +10,7 @@ from std_srvs.srv import Trigger
 
 def cell(home=None):
     c = MagicMock()
+    c._weight_problem.return_value = ""
     c._lock = threading.Lock()
     c._state, c._speed_set, c._home_first = CellState.READY, 50, False
     c._slot, c.slot_count = 1, 0                   # no slots: only the home step runs
@@ -68,3 +69,13 @@ def test_resume_refused_while_the_sheet_is_held_or_already_on_the_bed():
         why = resume_blocked(SimpleNamespace(phase=phase, stage=stage, slot=2))
         assert (word in why and why) if word else why == '', (phase, stage, why)
     assert resume_blocked(None) == ''
+
+
+def test_missing_calibration_keeps_ready_without_home():
+    c = cell()
+    c._weight_problem.return_value = '하중 보정 필요'
+    c._answer = TaskManager._answer
+    reply = TaskManager._on_start(c, Trigger.Request(), Trigger.Response())
+    assert not reply.success and '보정 필요' in reply.message
+    assert c._state == CellState.READY and not c._home_first
+    c._wake.set.assert_not_called()

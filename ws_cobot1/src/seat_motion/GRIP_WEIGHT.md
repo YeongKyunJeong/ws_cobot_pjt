@@ -17,7 +17,16 @@ ros2 topic hz /rt_topic/seat_probe
 ros2 service call /motion_server/sample_lift_fz std_srvs/srv/Trigger "{}"
 ```
 
-기본 파일은 모션 서버 실행 계정의 `~/.ros_cobot_real/grip_weight.json`이다. 아래 null 자리에 자세별 측정 결과의 중앙값을 N 단위 숫자로 넣는다. 부호도 보존한다. 보정값은 액션 시작 시 읽으며, 투입 시 해당 칸과 분류 보정을 미리 확인한다.
+기본 파일은 모션 서버 실행 계정의 `~/.ros_cobot_real/grip_weight.json`이다. 모션 서버와 같은 PC 및 사용자 계정에서 자동 운전을 중지한 상태로 아래 프로그램을 실행한다.
+
+```bash
+sod
+export ROS_DOMAIN_ID=50
+export ROS_HOME=$HOME/.ros_cobot_real
+ros2 run seat_motion calibrate_weight
+```
+
+load_1, load_2, unload 순서로 각 인양 자세에서 빈 그리퍼와 120 g 시료를 차례로 준비한 뒤 Enter를 누른다. 프로그램은 자세와 시료를 자동으로 바꾸지 않는다. 시료 종류는 작업자가 확인한다. 각 조건에서 10회 측정의 중앙값을 3번 구하고 그 중앙값을 저장한다. 도중에 실패하면 기존 파일은 유지된다. 전체 성공 시 기존 파일을 같은 폴더에 백업한다. 아래 구조의 null 자리에는 프로그램이 N 단위 숫자를 기록한다. 부호도 보존한다. 보정값은 액션 시작 시 읽으며, 투입 시 해당 칸과 분류 보정을 미리 확인한다.
 
 ```json
 {
@@ -31,4 +40,6 @@ ros2 service call /motion_server/sample_lift_fz std_srvs/srv/Trigger "{}"
 
 추정 질량(g) = 120 × (측정 Fz − 빈 Fz) / (120 g 기준 Fz − 빈 Fz). 120 g 이상일 때만 통과한다. 120 g에 해당하는 중력은 약 1.177 N이다. 보정 차이 절댓값 0.8~1.55 N, 측정 중 Z 범위 0.5 mm 이하, Fz 범위 0.5 N 이하, 프레임 최대 지연 150 ms는 시운전용 임시 기준이다. 실제 반복 측정으로 빈 상태와 기준 미달·이상 시료가 구분되는지 확인한다. 분포가 겹치면 이 방법만으로 120 g 판정이 불가능하다. 공구, 자세 또는 하중 설정 변경 후 재보정한다.
 
-하중 미달·신호 오류·보정 오류 시 모션을 차단하고 /motion/weight_fault를 통해 UI 비상정지와 같은 ESTOP 및 EX-13 경로로 전달한다. 상태 확인이 없으면 /cell/emergency_stop을 요청한다. 통신이 끊기면 모션 서버가 다음 투입·분류를 차단해도 UI에 표시되지 않을 수 있다. 자동 개방·홈 복귀는 없다. 현장 안전 절차에 따라 낙하 위험 제거, 쿠션 회수, 원인 해소 후 리셋한다. 리셋은 홈 이동과 그리퍼 개방을 일으킨다. 이 소프트웨어 기능은 물리 비상정지를 대체하지 않으며 이송 중 낙하를 감시하지 않는다.
+실물 UI 시작 전에 세 자세의 보정과 Fz 수신을 확인한다. 실패하면 READY에서 경고를 표시하고 홈 이동을 시작하지 않는다. 공정 사이 재확인에서 실패하면 ERROR로 중단한다. 준비 상태 조회 명령은 `ros2 service call /motion_server/check_weight_ready std_srvs/srv/Trigger "{}"`이다.
+
+인양 후 하중 미달·신호 오류 시 모션을 차단하고 /motion/weight_fault를 통해 UI 비상정지와 같은 ESTOP 및 EX-13 경로로 전달한다. 상태 확인이 없으면 /cell/emergency_stop을 요청한다. 통신이 끊기면 모션 서버가 다음 투입·분류를 차단해도 UI에 표시되지 않을 수 있다. 자동 개방·홈 복귀는 없다. 현장 안전 절차에 따라 낙하 위험 제거, 쿠션 회수, 원인 해소 후 리셋한다. 리셋은 홈 이동과 그리퍼 개방을 일으킨다. 이 소프트웨어 기능은 물리 비상정지를 대체하지 않으며 이송 중 낙하를 감시하지 않는다.

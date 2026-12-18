@@ -106,7 +106,7 @@ def generate_launch_description():
         DeclareLaunchArgument('scan_dir', default_value='',
                               description='inspection scan folder (empty = seat_scan.yaml)'),
         Node(package='seat_task', executable='task_manager', output='screen',
-             parameters=[{'speed_pct': ParameterValue(LaunchConfiguration('speed'),
+             parameters=[{'require_weight_check': real, 'speed_pct': ParameterValue(LaunchConfiguration('speed'),
                                                       value_type=int)}]),
         Node(package='seat_motion', executable='motion_server', output='screen',
              parameters=[{'real': real, 'rg2_ip': LaunchConfiguration('rg2_ip'),

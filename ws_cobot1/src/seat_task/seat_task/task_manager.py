@@ -142,6 +142,9 @@ class TaskManager(Node):
 
         self.create_subscription(Alarm, '/motion/weight_fault', self._weight_fault,
                                  reliable, callback_group=cb)
+        self.weight_ready = self.create_client(
+            Trigger, '/motion_server/check_weight_ready', callback_group=cb
+        ) if p('require_weight_check', True).value else None
         self.ac_load = ActionClient(self, Load, '/motion/load', callback_group=cb)
         self.ac_mark = ActionClient(self, MarkAction, '/motion/mark', callback_group=cb)
         self.ac_unload = ActionClient(self, Unload, '/motion/unload', callback_group=cb)
@@ -161,7 +164,28 @@ class TaskManager(Node):
 
     # ------------------------------------------------------------------ buttons
 
+    def _weight_problem(self):
+        if self.weight_ready is None:
+            return ''
+        try:
+            if not self.weight_ready.wait_for_service(timeout_sec=.5):
+                return '하중 확인 서비스 연결 필요'
+            reply = self.weight_ready.call(Trigger.Request(), timeout_sec=1.)
+            if not reply:
+                return '하중 확인 응답 없음'
+            return '' if reply.success else reply.message or '하중 확인 실패'
+        except Exception as exc:
+            return f'하중 확인 실패 {exc}'
+
     def _on_start(self, req, res):
+        with self._lock:
+            if self._state != CellState.READY:
+                return self._answer(res, False, 'start: READY에서만')
+        problem = self._weight_problem()
+        if problem:
+            message = f'시작 차단 · {problem}'
+            self._alarm('EX-02', Alarm.WARN, message)
+            return self._answer(res, False, message)
         with self._lock:
             if self._state != CellState.READY:
                 return self._answer(res, False, 'start: READY에서만')
@@ -357,6 +381,11 @@ class TaskManager(Node):
         if not client.wait_for_server(timeout_sec=self.server_wait):
             server = 'inspection_node' if name == 'inspect' else 'motion_server'
             raise CellError('EX-11', f'{name}: {server} 응답 없음')
+        if name in ('load', 'unload'):
+            problem = self._weight_problem()
+            self._check()
+            if problem:
+                raise CellError('EX-02', f'{name} 작업 전 하중 확인 실패 · {problem}')
         self._check()
         send = client.send_goal_async(goal, feedback_callback=feedback)
         try:

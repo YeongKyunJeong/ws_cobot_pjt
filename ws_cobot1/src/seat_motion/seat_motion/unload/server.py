@@ -199,7 +199,7 @@ class UnloadServer:
             result.ok = True
             result.sort_slot = slot
         except Exception as exc:
-            if isinstance(exc, WeightFault):
+            if started and isinstance(exc, WeightFault):
                 n.weight.trip(handle.request.item_id, pose, exc)
             if started:
                 n.uncertain = True
