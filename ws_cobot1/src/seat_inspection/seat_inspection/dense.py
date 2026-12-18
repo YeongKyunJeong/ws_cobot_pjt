@@ -86,7 +86,7 @@ RESEAT_Z = 128.0                # motion_server ALIGN_TCP_Z_MM
 RESEAT_ABC = (11.33, -178.73, 101.29)   # P['x1'] orientation
 RESEAT_RUN_MM = 30.0            # go down this far -x of the end (sheet crept <= ~20 mm)
 RESEAT_SPEED = 40.0             # mm/s, the push itself
-RESEAT_BACK_MM = 3.0            # back off before lifting
+RESEAT_BACK_MM = 10.0           # back off -x before lifting (clear of the sheet edge)
 # 12-18 14:10: a 30 mm void centred on a grid point reaches only that point (its
 # neighbours are 24 mm away, the void's edge 15 mm): #52 read 25.3 % (score 4.5) alone,
 # its neighbours 12.5 % at most, pair mean 18.9 %: missed. So one point also counts when

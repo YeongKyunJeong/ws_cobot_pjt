@@ -1,5 +1,6 @@
 """12-18: the halfway push that puts the sheet back +x, like the Load alignment."""
 
+import pytest
 from seat_inspection import dense
 
 
@@ -28,13 +29,13 @@ def test_reseat_pushes_only_plus_x_like_the_load_alignment():
     assert poses[1][:3] == [x1 - dense.RESEAT_RUN_MM, y, dense.RESEAT_Z]     # down outside
     assert poses[2][:3] == [x1, y, dense.RESEAT_Z]               # the push: +x only, slow
     assert d.moves[2][1] == dense.RESEAT_SPEED
-    assert poses[3][0] < x1 and poses[4][2] == 185.0             # back off, then up
+    assert poses[3][0] == pytest.approx(x1 - 10.0)               # back 10 mm (-x)
+    assert poses[4][2] == 185.0                                  # then up
     assert poses[-1][3:] == hover[3:]                            # scan orientation again
     assert info['x_to'] == x1 and info['z'] == dense.RESEAT_Z
 
 
 def test_reseat_matches_motion_alignment_end():
-    import pytest
     m = pytest.importorskip('seat_motion.motion_server_VR19')
     end = m.gripper_tcp(m.P['x1'])
     assert abs(end[0] - dense.RESEAT_TO[0]) < 0.3 and abs(end[1] - dense.RESEAT_TO[1]) < 0.3
