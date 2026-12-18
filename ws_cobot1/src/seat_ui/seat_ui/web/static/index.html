@@ -96,6 +96,11 @@
   #monitor .wide { grid-column:1 / 3; display:flex; flex-direction:column; min-height:0; }
   .slot { flex:1; min-height:60px; display:flex; align-items:center; justify-content:center; text-align:center;
           color:var(--muted); border:2px dashed var(--line); border-radius:10px; font-size:15px; }
+  /* 그래프 2개 (HMI press_chart.py와 같은 그림): ① 얼마나 무른가 · ② 붙은 이웃과 함께 무른가 */
+  .charts { flex:1; min-height:220px; display:grid; grid-template-columns:1.4fr 1fr; gap:12px; }
+  .charts canvas { width:100%; height:100%; min-height:220px; border:1px solid var(--line); border-radius:10px;
+                   background:#fff; }
+  #monitor .wide h2 small { color:var(--muted); font-size:13px; font-weight:400; margin-left:8px; }
   .legend { color:var(--muted); font-size:13px; margin-top:6px; }
   .legend i { display:inline-block; width:11px; height:11px; border-radius:2px; margin:0 4px 0 10px;
               vertical-align:-1px; }
@@ -174,8 +179,8 @@
     </div>
     <div id="queue" class="box"><h2>대기열 <small id="queueSum"></small></h2><ul id="queueList"></ul></div>
     <div id="monitor">
-      <div class="box wide"><h2>그래프</h2>
-        <div class="slot">그래프 자리<br>(판정 지표가 정해지면 추가)</div></div>
+      <div class="box wide"><h2>그래프 <small id="chartSub">HMI 현재 점 탭과 같아요 · 누르는 동안 실시간</small></h2>
+        <div class="charts"><canvas id="cPress"></canvas><canvas id="cPair"></canvas></div></div>
       <div class="box"><h2>관절 각도 · 토크</h2><div id="torque"></div>
         <div class="sub"><b style="color:#16A34A">●</b> 수신 양호 · <b style="color:#DC2626">●</b> 값이 안 오거나 오래됨</div></div>
       <div class="box">
@@ -357,8 +362,158 @@
       : got ? '일부 관절 값이 안 와요 · 받은 관절만 움직여요'
       : '관절 값이 안 와요 · 홈 자세(또는 마지막 자세)로 보여요') + (phase ? ' · ' + phase : '');
   }
+  // ------------------------------------------------ 그래프 (seat_ui/press_chart.py PressChart · PairChart와 같게)
+  const GC = {line: '#BBD4F8', text: '#0B2559', muted: '#3F5F94', cur: '#1D4ED8', ref: '#8A97AD',
+              void: '#DC2626', band: '#EEF4FD', soft: '#FCA5A5', stiff: '#BBF7D0', ok: '#16A34A'};
+  const GRID_MM = Array.from({length: 33}, (_, i) => i * 0.5), LO = 5, HI = 14, X_MAX = 18;
+  const VOID_PCT = 18, MIN_PCT = 10;
+  const FONT = '"Noto Sans CJK KR", "Malgun Gothic", sans-serif';
+  function ctx2d(cv) {
+    const r = cv.getBoundingClientRect(), k = window.devicePixelRatio || 1;
+    const w = Math.max(10, Math.round(r.width)), h = Math.max(10, Math.round(r.height));
+    if (cv.width !== w * k || cv.height !== h * k) { cv.width = w * k; cv.height = h * k; }
+    const g = cv.getContext('2d');
+    g.setTransform(k, 0, 0, k, 0, 0);
+    g.clearRect(0, 0, w, h);
+    return [g, w, h];
+  }
+  function font(g, px, bold) { g.font = (bold ? '700 ' : '') + px + 'px ' + FONT; }
+  function text(g, t, x, y, color, align, base) {
+    g.fillStyle = color; g.textAlign = align || 'left'; g.textBaseline = base || 'middle'; g.fillText(t, x, y);
+  }
+  function drawPress(c) {
+    const [g, w, h] = ctx2d($('cPress'));
+    const left = 58, right = 16, top = 80, bottom = 40;
+    const pw = Math.max(10, w - left - right), ph = Math.max(10, h - top - bottom);
+    const cur = c.cur, ref = c.ref;
+    let fmax = 5;
+    for (const curve of [cur, ref]) for (const v of curve || []) if (v != null) fmax = Math.max(fmax, v);
+    fmax = Math.ceil(fmax * 1.1 / 5) * 5;
+    const X = d => left + pw * d / X_MAX, Y = f => top + ph - ph * Math.max(0, f) / fmax;
+    g.fillStyle = GC.band; g.fillRect(X(LO), Y(fmax), X(HI) - X(LO), Y(0) - Y(fmax));
+    g.strokeStyle = GC.line; g.lineWidth = 1; g.beginPath();
+    for (let d = 0; d <= X_MAX; d += 3) { g.moveTo(X(d), Y(0)); g.lineTo(X(d), Y(fmax)); }
+    for (let k = 0; k <= fmax; k += 5) { g.moveTo(X(0), Y(k)); g.lineTo(X(X_MAX), Y(k)); }
+    g.stroke();
+    font(g, 12);
+    for (let d = 0; d <= X_MAX; d += 3) text(g, String(d), X(d), Y(0) + 9, GC.muted, 'center');
+    for (let k = 0; k <= fmax; k += 5) text(g, String(k), X(0) - 4, Y(k), GC.muted, 'right');
+    // 축: 진한 선 + 화살표 (가로 = 깊이, 세로 = 힘)
+    g.strokeStyle = g.fillStyle = GC.text; g.lineWidth = 2; g.beginPath();
+    g.moveTo(X(0), Y(0)); g.lineTo(X(X_MAX) + 8, Y(0)); g.moveTo(X(0), Y(0)); g.lineTo(X(0), Y(fmax) - 10); g.stroke();
+    g.beginPath(); g.moveTo(X(X_MAX) + 12, Y(0)); g.lineTo(X(X_MAX) + 3, Y(0) - 4); g.lineTo(X(X_MAX) + 3, Y(0) + 4); g.fill();
+    g.beginPath(); g.moveTo(X(0), Y(fmax) - 14); g.lineTo(X(0) - 4, Y(fmax) - 5); g.lineTo(X(0) + 4, Y(fmax) - 5); g.fill();
+    font(g, 13, true);
+    text(g, '가로 = 누른 깊이 (mm, 닿은 뒤) →', left + pw / 2, h - 10, GC.text, 'center');
+    text(g, '↑ 세로 = 힘 (N)', X(0) + 8, Y(fmax) - 10, GC.text);
+    g.save(); g.translate(14, top + ph / 2); g.rotate(-Math.PI / 2); text(g, '힘 (N)', 0, 0, GC.text, 'center'); g.restore();
+    // 판정 구간에서 이 점과 기준 사이: 아래(무름) 빨강, 위(단단) 초록
+    if (ref && cur) for (let i = 0; i + 1 < GRID_MM.length; i++) {
+      const g0 = GRID_MM[i], g1 = GRID_MM[i + 1], a0 = cur[i], a1 = cur[i + 1], r0 = ref[i], r1 = ref[i + 1];
+      if (g0 < LO || g1 > HI || [a0, a1, r0, r1].some(v => v == null)) continue;
+      g.fillStyle = a0 + a1 < r0 + r1 ? GC.soft : GC.stiff;
+      g.beginPath(); g.moveTo(X(g0), Y(r0)); g.lineTo(X(g1), Y(r1)); g.lineTo(X(g1), Y(a1)); g.lineTo(X(g0), Y(a0)); g.fill();
+    }
+    function line(curve, color, width, dash, start, end) {
+      if (!curve) return;
+      g.strokeStyle = color; g.lineWidth = width; g.setLineDash(dash || []); g.beginPath();
+      let on = false;
+      GRID_MM.forEach((d, i) => {
+        const v = curve[i];
+        if (d < (start || 0) || d > (end || X_MAX) || v == null) { on = false; return; }
+        if (on) g.lineTo(X(d), Y(v)); else { g.moveTo(X(d), Y(v)); on = true; }
+      });
+      g.stroke(); g.setLineDash([]);
+    }
+    line(ref, GC.ref, 2);
+    line(c.void, GC.void, 2, [6, 4], LO, HI);
+    line(cur, GC.cur, 3);
+    font(g, 15, true);
+    text(g, '① 얼마나 무른가 · ' + (c.title || ''), 10, 12, GC.text);
+    if (c.pct != null) {
+      font(g, 13, true);
+      // 좁은 화면에서 제목과 겹치지 않게 그래프 안 오른쪽 위에 (흰 바탕)
+      const t = '기준보다 ' + Math.abs(c.pct).toFixed(0) + ' % ' + (c.pct >= 0 ? '무름' : '단단함');
+      const tw = g.measureText(t).width;
+      g.fillStyle = 'rgba(255,255,255,.9)'; g.fillRect(left + pw - tw - 10, top + 2, tw + 8, 20);
+      text(g, t, left + pw - 6, top + 12, c.pct >= VOID_PCT ? GC.void : GC.text, 'right');
+    }
+    font(g, 12);
+    text(g, '눌러도 힘이 덜 오르면 무름 · 기준 = 같은 쪽 점들 중간값', 10, 30, GC.muted);
+    font(g, 13);
+    let x = 10;
+    for (const [name, color, kind] of [['이 점', GC.cur, 's'], ['기준', GC.ref, 's'],
+        ['기공 선 −' + VOID_PCT + ' %', GC.void, 'd'], ['무름', GC.soft, 'b'], ['단단', GC.stiff, 'b']]) {
+      let dx = 20;
+      if (kind === 'b') { g.fillStyle = color; g.fillRect(x, 45, 14, 10); dx = 16; }
+      else {
+        g.strokeStyle = color; g.lineWidth = name === '이 점' ? 3 : 2; g.setLineDash(kind === 'd' ? [6, 4] : []);
+        g.beginPath(); g.moveTo(x, 50); g.lineTo(x + 16, 50); g.stroke(); g.setLineDash([]);
+      }
+      text(g, name, x + dx, 50, GC.muted);
+      x += dx + g.measureText(name).width + 12;
+    }
+    font(g, 13);
+    if (c.note || !cur) text(g, c.note || '이 점의 곡선이 없어요 (HMI가 켜진 뒤 잰 점만 있음)', left + pw / 2, top + ph / 2, GC.muted, 'center');
+    else if (!ref) text(g, '기준은 같은 묶음 점이 3개 넘게 모이면 나와요', left + pw / 2, top + 12, GC.muted, 'center');
+  }
+  function drawPairs(c) {
+    const [g, w, h] = ctx2d($('cPair'));
+    font(g, 15, true);
+    text(g, '② 기공 판정 · 붙은 이웃과 함께 무른가', 10, 12, GC.text);
+    font(g, 12);
+    text(g, '붙은 두 점 평균 ' + VOID_PCT + ' % ↑이고 둘 다 ' + MIN_PCT + ' % ↑이면 기공', 10, 30, GC.muted);
+    const rows = (c.rows || []).filter(r => r[1] != null && isFinite(r[1]));
+    if (!rows.length) { text(g, '곡선 %를 셀 수 있는 점이 아직 없어요', w / 2, h / 2, GC.muted, 'center'); return; }
+    const pairs = rows.slice(1), hits = pairs.filter(r => r[1] >= VOID_PCT && r[2] >= MIN_PCT);
+    const best = pairs.length ? pairs.reduce((a, b) => (b[1] > a[1] ? b : a)) : null;
+    const who = r => r[0].replace('+ ', '').replace(' 평균', '');
+    let verdict, color;
+    if (hits.length) {
+      const r = hits.reduce((a, b) => (b[1] > a[1] ? b : a));
+      [verdict, color] = ['→ 기공: ' + who(r) + '과 평균 ' + r[1].toFixed(0) + ' % · 둘 다 무름', GC.void];
+    } else if (!best) [verdict, color] = ['→ 붙은 이웃을 아직 안 쟀어요', GC.muted];
+    else if (best[1] >= VOID_PCT)
+      [verdict, color] = ['→ 정상: ' + who(best) + '과 평균 ' + best[1].toFixed(0) + ' %지만 한쪽이 ' +
+                          best[2].toFixed(0) + ' %뿐 (둘 다 무르지 않음)', GC.ok];
+    else [verdict, color] = ['→ 정상: 가장 무른 짝도 ' + best[1].toFixed(0) + ' %', GC.ok];
+    font(g, 13, true);
+    text(g, verdict, 10, 47, color);
+    font(g, 12);
+    const left = 104, right = 44, top = 60, bottom = 40, pw = Math.max(10, w - left - right);
+    const lo = Math.min(-20, Math.min(...rows.map(r => r[1])) - 5), hi = Math.max(40, Math.max(...rows.map(r => r[1])) + 5);
+    const X = v => left + pw * (v - lo) / (hi - lo), rh = Math.min(22, (h - top - bottom) / rows.length);
+    rows.forEach(([name, v, weak], k) => {
+      const y = top + k * rh, isVoid = k > 0 && v >= VOID_PCT && weak >= MIN_PCT;
+      g.fillStyle = isVoid ? GC.void : (k === 0 ? GC.cur : GC.ref);
+      g.fillRect(Math.min(X(0), X(v)), y + 3, Math.abs(X(v) - X(0)), rh - 6);
+      if (k > 0 && isFinite(weak)) {
+        g.strokeStyle = GC.text; g.lineWidth = 2; g.beginPath(); g.moveTo(X(weak), y + 2); g.lineTo(X(weak), y + rh - 2); g.stroke();
+      }
+      text(g, name, left - 8, y + rh / 2, k === 0 ? GC.text : GC.muted, 'right');
+      text(g, (v >= 0 ? '+' : '') + v.toFixed(0) + '%', X(Math.max(v, 0)) + 4, y + rh / 2, isVoid ? GC.void : GC.muted);
+    });
+    const yb = top + rows.length * rh;
+    g.strokeStyle = GC.muted; g.lineWidth = 1; g.beginPath(); g.moveTo(X(0), top); g.lineTo(X(0), yb); g.stroke();
+    g.strokeStyle = GC.void; g.lineWidth = 2; g.setLineDash([6, 4]); g.beginPath(); g.moveTo(X(VOID_PCT), top - 2); g.lineTo(X(VOID_PCT), yb); g.stroke();
+    g.strokeStyle = GC.muted; g.lineWidth = 1; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(X(MIN_PCT), top - 2); g.lineTo(X(MIN_PCT), yb); g.stroke();
+    g.setLineDash([]);
+    text(g, '평균 ' + VOID_PCT + ' %', X(VOID_PCT) - 6, yb + 7, GC.void);
+    text(g, '약한 쪽 ' + MIN_PCT + ' %', X(MIN_PCT) - 4, yb + 7, GC.muted, 'right');
+    text(g, '막대 = 짝 평균 · 검은 눈금 = 짝에서 덜 무른 점', 10, yb + 24, GC.muted);
+  }
+  let chartKey = '';
+  function renderChart(c) {
+    if (!c) return;
+    const key = JSON.stringify(c) + $('cPress').clientWidth + 'x' + $('cPress').clientHeight;
+    if (key === chartKey) return;           // 바뀐 때만 다시 그림
+    chartKey = key;
+    drawPress(c);
+    drawPairs(c);
+  }
   function renderHome(s) {
     renderQueue(s.queue || []);
+    renderChart(s.chart);
     const r = s.robot;
     renderSim(s);
     if (r) {

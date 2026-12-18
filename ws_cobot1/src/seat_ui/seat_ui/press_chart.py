@@ -107,6 +107,38 @@ def sheet_pcts(curves, edge):
     return out
 
 
+def aligned_ref(cur, ref):
+    """기준(중앙값 곡선)을 이 점의 5 mm 힘에 맞춤 (기울기만 견주게). 못 맞추면 None."""
+    i0 = GRID_MM.index(LO_MM)
+    if not cur or not ref or cur[i0] is None or ref[i0] is None:
+        return None
+    shift = cur[i0] - ref[i0]
+    return [None if v is None else v + shift for v in ref]
+
+
+def void_line(ref):
+    """기공 선: 맞춘 기준에서 5 mm 뒤 기울기를 VOID_PCT만큼 줄인 선 (5~14 mm만 씀)."""
+    if not ref:
+        return None
+    base = ref[GRID_MM.index(LO_MM)]
+    return [None if v is None else base + (1 - VOID_PCT / 100) * (v - base) for v in ref]
+
+
+def pair_rows(cell, pct, pcts, name):
+    """② 그래프 줄: [('이 점 혼자', %, %), ('+ N번 평균', 평균, 약한 쪽), ..] (평균 큰 순). name(칸) = 번호."""
+    rows = []
+    if cell is None or not math.isfinite(pct):
+        return rows
+    rows.append(('이 점 혼자', pct, pct))
+    pairs = []
+    for dr, dc in NEIGHBOURS:
+        k = (cell[0] + dr, cell[1] + dc)
+        v = pcts.get(k, math.nan)
+        if math.isfinite(v):
+            pairs.append((f'+ {name(k)}번 평균', (pct + v) / 2, min(pct, v)))
+    return rows + sorted(pairs, key=lambda r: -r[1])
+
+
 NEIGHBOURS = ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1))
 
 
@@ -132,11 +164,7 @@ class PressChart(QWidget):
 
     def _aligned(self):
         """기준을 이 점의 5 mm 힘에 맞춤 (기울기만 견주게). 못 맞추면 None."""
-        i0 = GRID_MM.index(LO_MM)
-        if not self.cur or not self.ref or self.cur[i0] is None or self.ref[i0] is None:
-            return None
-        shift = self.cur[i0] - self.ref[i0]
-        return [None if v is None else v + shift for v in self.ref]
+        return aligned_ref(self.cur, self.ref)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -226,10 +254,7 @@ class PressChart(QWidget):
 
         if ref:
             line(ref, QPen(QColor(c['ref']), 2))
-            i0 = GRID_MM.index(LO_MM)
-            base = ref[i0]
-            void = [None if v is None else base + (1 - VOID_PCT / 100) * (v - base) for v in ref]
-            line(void, QPen(QColor(c['void']), 2, Qt.DashLine), LO_MM, HI_MM)
+            line(void_line(ref), QPen(QColor(c['void']), 2, Qt.DashLine), LO_MM, HI_MM)
         if self.cur:
             line(self.cur, QPen(QColor(c['cur']), 3))
 

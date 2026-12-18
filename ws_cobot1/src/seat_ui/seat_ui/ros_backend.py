@@ -46,7 +46,7 @@ from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
-from seat_interfaces.action import Home
+from seat_interfaces.action import Home, Mark as MarkAction
 from seat_interfaces.msg import Alarm, CellState, InspectionResult, MeasurePoint
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
@@ -76,6 +76,9 @@ TRIGGERS = {'start': '작업 시작', 'pause': '일시정지', 'resume': '재개
 MOVE_ABS, SYNC_ASYNC, STOP_SOFT = 0, 1, 2     # MoveJoint.mode · sync_type, MoveStop.stop_mode
 TORQUE_CALL_TIMEOUT_S = 1.0   # 이보다 오래 응답이 없으면 다시 묻는다
 TORQUE_KEEP_S = 3.0           # 마지막 토크 값을 보여 주는 시간
+
+
+PEN_DOWN_N = 0.3        # marking.py contact_lost_n: 그리는 중 이보다 작으면 펜이 시트에서 뜸
 
 
 class RosBackend(QObject):
@@ -146,6 +149,10 @@ class RosBackend(QObject):
                               qos_profile_sensor_data)
         n.create_subscription(JointState, self.params['gripper_topic'], self._on_gripper,
                               qos_profile_sensor_data)
+        # 마킹 중 펜 힘 (mark_server 피드백, 약 50 Hz): 웹 시뮬레이션이 실제로 그린 획만 잉크로 남김
+        self.pen_down_t = 0.0
+        n.create_subscription(MarkAction.Impl.FeedbackMessage, '/motion/mark/_action/feedback',
+                              self._on_mark_feedback, reliable)
         if self.params['probe_rt_topic']:
             n.create_subscription(Float64MultiArray, self.params['probe_rt_topic'],
                                   self._on_probe, qos_profile_sensor_data)
@@ -454,6 +461,12 @@ class RosBackend(QObject):
             # 이 점은 끝남: 다음 점을 셈 (같은 스레드라 순서 그대로). 곡선은 점 상세 그래프용
             d['trace'] = self.live.new_point()
         self.point.emit(d)
+
+    def _on_mark_feedback(self, m):
+        """펜이 시트에 닿아 있음 = 마킹 힘이 PEN_DOWN_N 이상 (marking contact_lost_n). 마지막 시각만 둠."""
+        f = m.feedback.force_n
+        if math.isfinite(f) and f >= PEN_DOWN_N:
+            self.pen_down_t = time.monotonic()
 
     def _on_probe(self, m):
         """/rt_topic/seat_probe 100 Hz. live.wanted가 꺼져 있으면 바로 돌아갑니다."""

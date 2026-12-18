@@ -38,7 +38,8 @@ from .guide import guide, notice
 from .judge_help import method_parts, point_reasons, reason_html, sheet_html
 from .live import DEPTH_MM, FORCE_BAR_N, meter
 from .press_chart import (
-    curve_pct, NEIGHBOURS, PairChart, PressChart, resample, sheet_pcts,
+    aligned_ref, curve_pct, median_curve, pair_rows, PairChart, PressChart, resample,
+    sheet_pcts, void_line,
 )
 from .widgets import (
     ArrowCombo, CELL_AT, dot_icon, GradeTile, JointSlider, label, Lamp, panel, ResultView,
@@ -89,6 +90,7 @@ LIVE_STALE_S = 1.0      # 실시간 최대 힘 · 깊이가 이만큼 안 오면
 SIDE_GROW_S = 1.0       # 점 상세 글자를 다시 키우기 전에 기다리는 시간
 GRADE_CODE_WEB = {PASS: 'pass', REWORK: 'rework', FAIL: 'fail', MANUAL: 'manual'}   # 웹 등급 색
 LIVE_CODE = {READY: 'ready', RUNNING: 'running', PAUSED: 'paused', ERROR: 'error', ESTOP: 'estop'}
+PEN_DOWN_S = 0.15       # 웹 잉크: 마킹 힘이 이 시간 안에 0.3 N 넘었으면 펜이 닿음 (관절 10 Hz)
 WEB_EVERY = 1           # 웹 값은 화면 갱신(0.25초)마다 (웹 화면도 0.25초마다 읽음: 누르는 동작이 보이게)
 SCROLL_BG = f'QScrollArea, QScrollArea > QWidget > QWidget {{background:{PANEL};}}'
 LEVEL_TEXT_COLOR = {INFO: '#1D4ED8', WARN: '#B45309', ERR: '#B91C1C'}
@@ -1650,7 +1652,7 @@ class MainPage(QWidget):
 
     def _web_sample(self, m):
         """
-        웹 시뮬레이션 재생용 자세 하나: [시각, J1~J6 rad, RG2 손가락 rad, 단계, 수동 조작 0/1].
+        웹 시뮬레이션 재생용 자세 하나: [시각, J1~J6 rad, RG2 손가락 rad, 단계, 수동 조작 0/1 (, 펜 닿음 0/1: 실제 셀만)].
 
         관절이 올 때마다 (실제 셀 10 Hz) 넘겨, 웹이 0.25초 읽기 사이의 움직임도 그대로 그립니다.
         손가락은 마지막 그리퍼 값 (JOINT_STALE_S 넘으면 None). 관절이 모자라면 넘기지 않음.
@@ -1662,8 +1664,13 @@ class MainPage(QWidget):
         if g and g.get('position') and time.monotonic() - self.grip_rx <= JOINT_STALE_S:
             v = g['position'][0]
             finger = round(v, 5) if v is not None and math.isfinite(v) else None
-        self.web_state.push_sample([round(time.time(), 3), *[round(v, 5) for v in q[:6]], finger,
-                                    int(self.cell.get('step') or 0), int(self.manual_armed)])
+        step = int(self.cell.get('step') or 0)
+        sample = [round(time.time(), 3), *[round(v, 5) for v in q[:6]], finger, step,
+                  int(self.manual_armed)]
+        t = getattr(self.backend, 'pen_down_t', None)     # 실제 셀만: 마킹 힘으로 본 펜 닿음
+        if t is not None:
+            sample.append(int(step == 8 and time.monotonic() - t < PEN_DOWN_S))
+        self.web_state.push_sample(sample)
 
     def on_probe(self, snap):
         """
@@ -1937,7 +1944,8 @@ class MainPage(QWidget):
     def _push_web(self):
         self.web_state.set_data(
             state_text=STATE_TEXT[self.cell['state']], queue=self._queue(),
-            cell=self._web_cell(), robot=self._web_robot(), bar=self._web_bar())
+            cell=self._web_cell(), robot=self._web_robot(), bar=self._web_bar(),
+            chart=self._web_chart())
 
     def _apply_buttons(self):
         st, ok = self.cell['state'], self.link_ok
@@ -2153,8 +2161,18 @@ class MainPage(QWidget):
 
     def _refresh_chart(self):
         """그래프 2개: 현재 점 탭은 지금 누르는 점(실시간), 점 상세는 고른 칸."""
+        title, cur, group, note, pct, rows = self._chart_spec(self.side_tab == TAB_NOW)
+        self.chart.set_data(title, cur, group, note, pct)
+        self.pair_chart.set_data('② 기공 판정 · 붙은 이웃과 함께 무른가', rows)
+
+    def _chart_spec(self, now):
+        """
+        그래프 2개의 값: (제목, 이 점 곡선, 같은 묶음 곡선들, 안내, 곡선 %, ② 줄).
+
+        now = 현재 점 탭 (지금 누르는 점, 실시간). 웹 화면은 늘 now로 같은 값을 그립니다.
+        """
         live = None
-        if self.side_tab == TAB_NOW:
+        if now:
             rec = self.records.get(self.live_item)
             cell = self._pressing(rec)
             lv = self._live_now()
@@ -2189,18 +2207,26 @@ class MainPage(QWidget):
                 pct = curve_pct(live, group + [live])
             else:
                 pct = pcts.get(cell, math.nan)
-        self.chart.set_data(title, cur, group, note, pct)
-        rows = []
-        if cell is not None and math.isfinite(pct):
-            rows.append(('이 점 혼자', pct, pct))
-            pairs = []
-            for dr, dc in NEIGHBOURS:
-                k = (cell[0] + dr, cell[1] + dc)
-                v = pcts.get(k, math.nan)
-                if math.isfinite(v):
-                    pairs.append((f'+ {DENSE_ORDER[k] + 1}번 평균', (pct + v) / 2, min(pct, v)))
-            rows += sorted(pairs, key=lambda r: -r[1])
-        self.pair_chart.set_data('② 기공 판정 · 붙은 이웃과 함께 무른가', rows)
+        rows = pair_rows(cell, pct, pcts, lambda k: DENSE_ORDER[k] + 1)
+        return title, cur, group, note, pct, rows
+
+    def _web_chart(self):
+        """
+        웹 그래프 2개: HMI 현재 점 탭과 같은 값 (지금 누르는 점은 실시간).
+
+        cur · ref · void = GRID_MM(0~16 mm, 0.5 mm) 위 힘 N (없는 칸 None). ref는 이 점의 5 mm 힘에
+        맞춘 같은 묶음 중앙값, void는 기공 선. rows = [이름, 평균 %, 약한 쪽 %].
+        """
+        title, cur, group, note, pct, rows = self._chart_spec(True)
+        curves = [g for g in group if g]
+        ref = aligned_ref(cur, median_curve(curves)) if len(curves) >= 3 else None
+
+        def nums(curve):
+            return None if not curve else [None if v is None else round(v, 2) for v in curve]
+        return {'title': title, 'note': note, 'cur': nums(cur), 'ref': nums(ref),
+                'void': nums(void_line(ref)), 'pct': round(pct, 1) if math.isfinite(pct) else None,
+                'has_group': len(curves) >= 3,
+                'rows': [[n, round(a, 1), round(w, 1)] for n, a, w in rows]}
 
     def _sheet_head(self, rec):
         now = rec['item'] == self.live_item and not rec['done']

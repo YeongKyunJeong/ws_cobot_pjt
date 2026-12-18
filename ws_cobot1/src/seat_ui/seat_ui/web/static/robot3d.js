@@ -350,7 +350,7 @@ const RobotView = (() => {
       if (this.paused) { this.paused = false; this.glide = GLIDE_S; }
       for (let i = 0; i < 6; i++) if (typeof s[1 + i] === 'number') this.goal['joint_' + (i + 1)] = s[1 + i];
       if (typeof s[7] === 'number') this.goal.rg2_finger_joint = s[7];
-      this._update(s[8]);
+      this._update(s[8], s[10]);
     }
 
     /** 스폰지를 누르는 몸 (그리퍼 링크 메시 · 펜): 꼭짓점 · 삼각형을 CPU에도 둠 */
@@ -632,7 +632,7 @@ const RobotView = (() => {
      * 값이 띄엄띄엄 오면 닫힘이 보일 때 손이 벌써 들렸을 수 있음: 최근 자세 몇 개 중 곁이었던 자세로 집음.
      * step = 그 자세 때의 단계 (잉크는 스폰지가 있을 때만).
      */
-    _update(step) {
+    _update(step, down) {
       const L6 = this.pose('link_6');
       if (!L6) return;
       const tcp = mul(new Float32Array(L6), tr(0, 0, CELL.tcp)), at = apply(tcp, [0, 0, 0]);
@@ -657,10 +657,14 @@ const RobotView = (() => {
         const T = this.recent.find(R => dist(apply(R, [0, 0, 0]), apply(pen.T, [0, 0, 0])) < 0.03);
         if (T) Object.assign(pen, {held: true, rel: mul(inv(T), pen.T)});
       }
-      // 잉크: 펜 끝이 스폰지 윗면에 닿음 (스폰지가 있을 때)
-      if (pen.held && spongeOn(step)) {
-        const p = apply(this.spongeBack, apply(mul(tcp, pen.rel), [0, 0, CELL.penTip])), side = CELL.sheet[2];
-        if (p[0] >= 0 && p[0] <= side && p[1] >= 0 && p[1] <= side && p[2] <= INK_MM / 1000) {
+      // 잉크: 기록에 펜 닿음(down, 12-18 · HMI가 마킹 힘으로 판단)이 있으면 그대로 따름 (실제 시트 높이가
+      // 모델 윗면과 달라도 실제로 그린 획만 남김). 없으면(옛 HMI · 데모) 펜 끝이 윗면 INK_MM 안일 때.
+      const real = typeof down === 'number';
+      if ((pen.held || (real && down)) && spongeOn(step)) {
+        const rel = pen.held ? pen.rel : I();
+        const p = apply(this.spongeBack, apply(mul(tcp, rel), [0, 0, CELL.penTip])), side = CELL.sheet[2];
+        const touch = real ? down === 1 : p[2] <= INK_MM / 1000;
+        if (p[0] >= 0 && p[0] <= side && p[1] >= 0 && p[1] <= side && touch) {
           const line = this.inkOpen ? this.ink[this.ink.length - 1] : null, last = line && line[line.length - 1];
           if (!line) { this.ink.push([[p[0], p[1]]]); this.inkOpen = true; }
           else if (Math.hypot(p[0] - last[0], p[1] - last[1]) > 0.001) line.push([p[0], p[1]]);

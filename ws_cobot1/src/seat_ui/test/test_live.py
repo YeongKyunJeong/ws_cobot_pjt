@@ -207,3 +207,30 @@ def test_a_move_far_past_a_press_depth_is_dropped():
     p = LivePress()
     stroke(p, 0.0, top=185.0, contact=170.0, peak=8.0, depth=42.0)
     assert not p.trace and math.isnan(p.depth)
+
+
+def test_web_chart_is_the_current_point_chart(qt):
+    # 12-18: the web page draws the same two charts as the 현재 점 tab, live
+    p = measuring_page()
+    trace = [(0.5 * k, 1.2 * 0.5 * k) for k in range(1, 30)]
+    p.on_probe({'force': 14.8, 'max_force': 15.2, 'depth': 9.4, 'pressed': True,
+                'contact': True, 'trace': trace})
+    c = p._web_chart()
+    assert c['title'].startswith('지금 누르는 점') and c['title'].endswith('실시간')
+    assert len(c['cur']) == 33 and c['cur'][10] == pytest.approx(6.0, abs=0.1)
+    assert set(c) >= {'ref', 'void', 'pct', 'rows', 'note'}
+
+
+def test_web_samples_carry_pen_down_while_drawing(qt):
+    import time as _time
+    p = measuring_page()
+    p.backend.pen_down_t = _time.monotonic()
+    got = []
+    p.web_state = type('W', (), {'push_sample': lambda self, s: got.append(s),
+                                 'active': lambda self: True})()
+    m = {'name': [f'joint_{k}' for k in range(1, 7)], 'position': [0.0] * 6}
+    p.cell['step'] = 8
+    p._web_sample(m)
+    p.cell['step'] = 4
+    p._web_sample(m)
+    assert got[0][-1] == 1 and got[1][-1] == 0
