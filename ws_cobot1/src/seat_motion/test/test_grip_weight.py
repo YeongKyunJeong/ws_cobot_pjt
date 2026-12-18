@@ -1,3 +1,4 @@
+import itertools
 import json
 from unittest.mock import MagicMock, patch
 
@@ -8,12 +9,12 @@ from seat_motion.motion_server_VR19 import LIFT_STEP, MotionServer, TILT_PREFIX
 
 
 @pytest.mark.parametrize('sign', [-1, 1])
-@pytest.mark.parametrize('grams', [0, 119, 120, 121, 200])
+@pytest.mark.parametrize('grams', [0, 79, 80.5, 81, 120, 200])
 def test_cutoff(grams, sign):
     empty = 4.2
     ref = empty + sign * 1.176798
     fz = empty + sign * (grams * .00980665)
-    if grams < 120:
+    if grams < gw.MIN_G:
         with pytest.raises(gw.WeightFault):
             gw.judge(fz, empty, ref)
     else:
@@ -47,7 +48,8 @@ def test_sample(noise):
     g.node = MagicMock()
     g.node.state.call.return_value.robot_state = 1
     now = [100.]
-    values = iter([3.] * 9 + [3. + noise])
+    # 12-18: the window slides, so a swing has to last to fail
+    values = itertools.chain([3.] * 9, itertools.cycle([3. + noise, 3.]))
 
     def tick(seconds):
         now[0] += seconds
@@ -103,3 +105,20 @@ def test_calibration_pose():
     point.data = POINTS['transfer'][0]
     with pytest.raises(gw.WeightFault):
         g.lift_pose()
+
+
+def test_sample_waits_for_the_swing_to_settle():
+    # 12-18: +-0.3 N swing for 0.5 s after the lift (12-18 11:56 run), then steady
+    g = gw.GripWeight.__new__(gw.GripWeight)
+    g.node = MagicMock()
+    g.node.state.call.return_value.robot_state = 1
+    now = [100.]
+    values = itertools.chain([6.5, 5.9] * 5, itertools.repeat(6.1))
+
+    def tick(seconds):
+        now[0] += seconds
+        if seconds == .05:
+            g.frame = (now[0], 356., next(values))
+
+    with patch.object(gw, 'time', lambda: now[0]), patch.object(gw, 'sleep', tick):
+        assert g.sample(lambda: None) == pytest.approx(6.1)

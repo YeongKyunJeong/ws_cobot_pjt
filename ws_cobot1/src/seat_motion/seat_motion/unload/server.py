@@ -32,9 +32,11 @@ def unload_limits(step, scale, fast):
         limits = (9., 3.75)
         if fast:
             limits = {
-                'push': (80., 50.), 'push_end': (80., 30.),
-                'clear': (80., 65.), 'grasp': (80., 40.),
-                'lift': (80., 32.), 'transfer': (80., 65.), 'pass': (80., 45.),
+                # 12-18: about +25 % acceleration off the contact moves
+                # (was push 50, clear 65, grasp 40, lift 32, transfer 65, pass 45).
+                'push': (80., 62.), 'push_end': (80., 30.),
+                'clear': (80., 80.), 'grasp': (80., 50.),
+                'lift': (80., 40.), 'transfer': (80., 80.), 'pass': (80., 56.),
             }[step.reference]
             if step.reference == 'grasp' and step.target == POINTS['grasp'][0]:
                 limits = (80., 15.)
@@ -234,8 +236,10 @@ class UnloadServer:
             verify_joints(actual, previous)
         if step.command == 'line':
             n.call_driver(n.line, MoveLine.Request(
-                pos=list(target), ref=0, vel=[velocity, 7.5*scale],
-                acc=[acceleration, 5.*scale]))
+                pos=list(target), ref=0,
+                # 12-18: tool turn 7.5 deg/s, 5 deg/s^2 -> 15, 10 with fast_motion
+                vel=[velocity, (15. if n.fast_motion else 7.5)*scale],
+                acc=[acceleration, (10. if n.fast_motion else 5.)*scale]))
         elif step.command == 'jx' and step.reference in ('push', 'push_end'):
             # Explicit joint targets preserve the taught positive wrist turn.
             n.call_driver(n.axes, MoveJoint.Request(

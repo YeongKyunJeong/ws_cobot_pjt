@@ -1,5 +1,6 @@
 """Stationary lift check using the same RT frames as seat inspection."""
 import json
+from collections import deque
 import math
 from pathlib import Path
 from statistics import median
@@ -25,8 +26,11 @@ def calibration_source(path):
 
 TOPIC = '/rt_topic/seat_probe'
 POSES = ('load_1', 'load_2', 'unload')
-MIN_G = 120
+REF_G = 120             # the calibration weight (ref120_n)
+MIN_G = 80              # 12-18: pass mark. Held cushions read 104.8-140 g (unload low,
+                        # off-centre), empty ~6 g: 80 g keeps a wide margin both ways
 MAX_AGE = .15
+SETTLE_MAX_S = 2.2      # 12-18: stop sliding the window after this (3 s limit)
 
 
 class WeightFault(RuntimeError):
@@ -48,7 +52,7 @@ def calibration(path, pose):
 
 def judge(fz, empty, ref):
     # Preserve direction. An upward contact must not look like a payload.
-    grams = MIN_G * ((fz - empty) / (ref - empty))
+    grams = REF_G * ((fz - empty) / (ref - empty))
     if not math.isfinite(grams) or grams < MIN_G:
         raise WeightFault(f'추정 {grams:.2f} g, 기준 {MIN_G} g 미달 (Fz {fz:.3f} N)')
     return grams
@@ -140,20 +144,31 @@ class GripWeight:
         sleep(.30)
         start = time()
         stamp = start
-        z, forces = [], []
-        for _ in range(10):
+        # 12-18: a sliding window of the last 10 frames. The cell lifts faster
+        # than the 80 % calibration and the cushion swung +-0.3 N for ~1 s after the
+        # stop (12-18 11:56 run, Fz range 0.585 N): wait until one window is steady,
+        # up to the same 3 s limit. Same limits; a steady first window is unchanged.
+        window = deque(maxlen=10)
+        while True:
             sleep(.05)
             running()
             stamp, height, force = self.wait_fresh(stamp)
-            z.append(height)
-            forces.append(force)
+            window.append((stamp, height, force))
+            if len(window) < 10:
+                continue
+            z = [w[1] for w in window]
+            forces = [w[2] for w in window]
+            if ((stamp - window[0][0] >= .40 and max(z) - min(z) <= .5
+                    and max(forces) - min(forces) <= .50) or time() - start > SETTLE_MAX_S):
+                break
+        first = window[0][0]
         idle()
         running()
-        if (time() - start > 3.0 or stamp - start < .40 or time() - stamp > MAX_AGE
+        if (time() - start > 3.0 or stamp - first < .40 or time() - stamp > MAX_AGE
                 or max(z) - min(z) > .5 or max(forces) - min(forces) > .50):
             raise WeightFault(f'인양 측정 불안정 · Z 편차 {max(z)-min(z):.3f} mm, '
                               f'Fz 편차 {max(forces)-min(forces):.3f} N, '
-                              f'경과 {time()-start:.3f}초, 표본 구간 {stamp-start:.3f}초, '
+                              f'경과 {time()-start:.3f}초, 표본 구간 {stamp-first:.3f}초, '
                               f'마지막 수신 지연 {time()-stamp:.3f}초')
         return median(forces)
 

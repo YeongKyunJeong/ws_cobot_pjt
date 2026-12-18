@@ -149,7 +149,14 @@ for _axis in ('1차', '2차'):
 # Line moves turn the tool at 10 deg/s, 20 deg/s^2 (x scale). With fast_motion
 # '2차 상공' turns about 90 degrees around Z and took 9 s at that limit (joints
 # under 9 deg/s, 12-17 bag); 60 deg/s keeps the joints under ~55 deg/s.
-FAST_LINE_ROTATION = {'2차 상공': (60., 120.)}
+FAST_LINE_ROTATION = {'2차 상공': (60., 120.),
+                      # 12-18: the carry turns the tool ~80 deg; at 10 deg/s it
+                      # took 8.0 s (12-18 10:01 run). 30 deg/s ~ 3.5 s.
+                      CARRY: (30., 60.)}
+# 12-18: the tilt spline (cushion held) was 8.7 s at 10 deg/s, 20 deg/s^2,
+# about 80 deg of turn (t = turn/v + v/a). 28 deg/s, 60 deg/s^2 gave 5.4 s (12-18
+# 12:02 run, not the 3.3 s computed): 45 deg/s, 100 deg/s^2 for 3-4 s.
+FAST_TILT_ROTATION = (45., 100.)
 
 
 def line_rotation(label, scale, *, fast=False):
@@ -620,13 +627,13 @@ class MotionServer(Node):
                     if holding and target == OPEN:
                         if last_pose is None:
                             raise RuntimeError('배치 위치 확인 전 개방 금지')
-                        sleep(0.6)
+                        sleep(0.4)              # 12-18: was 0.6
                         self.verify_pose(PLACE_STEP, last_pose)
                         verify_idle(gripper, '개방 직전')
                     self.check_cancel()
                     gripper.set_width(target, grip_force_n=self.grip_force)
                     if holding and target == OPEN:
-                        sleep(0.8)
+                        sleep(0.5)              # 12-18: was 0.8
                 holding = target == CLOSE
                 continue
 
@@ -641,9 +648,11 @@ class MotionServer(Node):
             velocity, acceleration = load_limits(label, speed, scale, fast=self.fast_motion)
             if label.startswith(TILT_PREFIX):
                 self.get_logger().info(f'연속 기울임 MoveSX {len(tilt_points)}점')
+                turn, turn_acc = FAST_TILT_ROTATION if self.fast_motion else (10.0, 20.0)
                 self.call_driver(self.spline, MoveSplineTask.Request(
                     pos=tilt_points, pos_cnt=len(tilt_points), ref=0, mode=0,
-                    vel=[velocity, 10.0*scale], acc=[acceleration, 20.0*scale], opt=0, sync_type=0))
+                    vel=[velocity, turn*scale], acc=[acceleration, turn_acc*scale],
+                    opt=0, sync_type=0))
                 tilt_points = []
             elif label in JOINT_STEPS:
                 expected, goal = self.transitions[label]
